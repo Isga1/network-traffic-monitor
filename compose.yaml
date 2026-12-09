@@ -1,0 +1,18 @@
+services:
+  panel:
+    build: .
+    ports:
+      - "127.0.0.1:8765:8000"
+    volumes:
+      - monitor-data:/app/data
+    environment:
+      MAX_UPLOAD_BYTES: "134217728"
+      RAW_QUOTA_BYTES: "1073741824"
+      RAW_RETENTION_DAYS: "7"
+      ANALYSIS_TIMEOUT_SECONDS: "300"
+    init: true
+    stop_grace_period: 6m
+    restart: unless-stopped
+
+volumes:
+  monitor-data:

@@ -1,0 +1,85 @@
+import { expect, test } from "@playwright/test";
+import { fileURLToPath } from "node:url";
+
+test("上传、解析、曲线、筛选、分页、历史和窄屏布局", async ({ page }) => {
+  const consoleErrors: string[] = [];
+  page.on("pageerror", (error) => consoleErrors.push(error.message));
+  await page.goto("/");
+  await expect(
+    page.getByRole("heading", { name: "离线流量分析" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "导入抓包文件", exact: true }).click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await page
+    .locator("input[type=file]")
+    .setInputFiles(
+      fileURLToPath(
+        new URL("../../document/testdata/tcp-baseline.pcapng", import.meta.url),
+      ),
+    );
+  await page.getByLabel("来源标签").fill("浏览器验收");
+  await page.getByLabel("本机 IP", { exact: false }).fill("172.18.19.4");
+  await page.getByRole("button", { name: "开始导入" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.locator(".job-notice")).toContainText("导入完成", {
+    timeout: 30000,
+  });
+  await expect(page.locator(".metric-value").first()).toContainText("1,379");
+  await expect(page.locator(".metric-value").nth(2)).toContainText("36");
+  await expect(page.locator(".flow-table tbody tr")).toHaveCount(10);
+  await expect(page.locator(".traffic-chart svg")).toBeVisible();
+  await page.getByRole("button", { name: "下一页会话" }).click();
+  await expect(page.locator(".flows-panel .table-footer")).toContainText(
+    "11–20",
+  );
+  await page.getByLabel("筛选协议", { exact: true }).selectOption("UDP");
+  await page.getByRole("button", { name: "筛选", exact: true }).click();
+  await expect(page.locator(".flows-panel .empty")).toContainText(
+    "没有符合条件",
+  );
+  await page.getByRole("button", { name: "重置 1" }).click();
+  await expect(page.locator(".flow-table tbody tr")).toHaveCount(10);
+  await page.getByLabel("筛选 IP 地址", { exact: true }).fill("192.0.2.1");
+  await page.getByRole("button", { name: "筛选", exact: true }).click();
+  await expect(page.locator(".flows-panel .count-pill")).toHaveText("0");
+  await page.getByRole("button", { name: "重置 1" }).click();
+  await page.getByLabel("曲线包方向").selectOption("inbound");
+  await expect(page.locator(".chart-footer")).toContainText("入站");
+  await page.getByRole("button", { name: "包数", exact: true }).click();
+  await expect(page.locator(".chart-unit")).toHaveText("包 / s");
+  await page.getByRole("button", { name: "历史批次", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "历史批次", exact: true }),
+  ).toBeVisible();
+  await expect(page.locator(".history-panel tbody tr").first()).toContainText(
+    "浏览器验收",
+  );
+  await page
+    .getByRole("button", { name: "查看分析", exact: true })
+    .first()
+    .click();
+  await expect(page.locator(".metric-value").first()).toContainText("1,379");
+  await page.reload();
+  await expect(page.locator(".metric-value").first()).toContainText("1,379");
+  await page.screenshot({
+    path: "../artifacts/analysis-desktop.png",
+    fullPage: true,
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(
+    page.getByRole("heading", { name: "离线流量分析" }),
+  ).toBeVisible();
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth,
+    ),
+  ).toBeTruthy();
+  await page.screenshot({
+    path: "../artifacts/analysis-mobile.png",
+    fullPage: true,
+  });
+  await page.getByRole("button", { name: "导入抓包文件", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(consoleErrors).toEqual([]);
+});

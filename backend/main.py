@@ -1,0 +1,337 @@
+import asyncio
+import ipaddress
+import json
+import logging
+import math
+import time
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Literal
+from uuid import uuid4
+
+from fastapi import FastAPI, File, Form, Query, UploadFile
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException
+
+from .config import ROOT, Settings
+from .core.analyzer import check_tshark
+from .db import Database
+from .models import CaptureSummary, Direction, FlowSummary, ImportStatus, Page, TrafficPage
+from .service import ImportService, maintain_storage, recover_orphan_files
+
+logger = logging.getLogger(__name__)
+MAGIC = {b"\xd4\xc3\xb2\xa1", b"\xa1\xb2\xc3\xd4", b"\x4d\x3c\xb2\xa1", b"\xa1\xb2\x3c\x4d", b"\x0a\x0d\x0d\x0a"}
+
+
+class APIError(Exception):
+    def __init__(self, status: int, code: str, message: str):
+        self.status, self.code, self.message = status, code, message
+
+
+class UploadBodyLimit:
+    def __init__(self, app, max_bytes: int):
+        self.app, self.max_bytes = app, max_bytes
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["method"] != "POST" or scope["path"] != "/api/v1/imports":
+            return await self.app(scope, receive, send)
+        consumed = 0
+
+        async def limited_receive():
+            nonlocal consumed
+            message = await receive()
+            consumed += len(message.get("body", b""))
+            if consumed > self.max_bytes:
+                raise HTTPException(status_code=413, detail="上传请求超过大小限制")
+            return message
+        await self.app(scope, limited_receive, send)
+
+
+def utc(value: float | None) -> str | None:
+    return datetime.fromtimestamp(value, timezone.utc).isoformat().replace("+00:00", "Z") if value is not None else None
+
+
+def normalize_ip(value: str) -> str:
+    try:
+        return str(ipaddress.ip_address(value))
+    except ValueError as error:
+        raise APIError(422, "INVALID_IP", f"无效的 IP 地址：{value}") from error
+
+
+def time_range(start: datetime | None, end: datetime | None, whole_seconds: bool = False):
+    for value in (start, end):
+        if value is not None and (value.tzinfo is None or value.utcoffset() is None):
+            raise APIError(422, "INVALID_TIME", "时间必须包含时区，例如 2026-01-01T00:00:00Z")
+        if whole_seconds and value is not None and value.microsecond:
+            raise APIError(422, "INVALID_TIME", "秒级曲线的 start、end 必须对齐整秒")
+    if start and end and start >= end:
+        raise APIError(422, "INVALID_TIME_RANGE", "start 必须早于 end（end 不包含）")
+    return start.timestamp() if start else None, end.timestamp() if end else None
+
+
+def capture_summary(row) -> dict:
+    return {
+        "capture_id": row["id"], "import_id": row["import_id"], "filename": row["filename"],
+        "source_type": row["source_type"], "source_label": row["source_label"], "interface": row["interface"],
+        "local_ips": json.loads(row["local_ips"]), "file_size": row["file_size"],
+        "raw_available": row["raw_path"] is not None, "status": row["status"],
+        **{name: utc(row[name]) for name in ("created_at", "completed_at", "start_time", "end_time")},
+        **{name: row[name] for name in ("total_packet_count", "analyzed_packet_count", "total_byte_count",
+                                      "analyzed_byte_count", "flow_count")},
+        "skipped_packet_count": row["total_packet_count"] - row["analyzed_packet_count"],
+    }
+
+
+def import_summary(row) -> dict:
+    return {"import_id": row["import_id"], "status": row["status"], "filename": row["filename"],
+            "capture_id": row["id"] if row["status"] == "completed" else None,
+            "processed_packets": row["processed_packets"], "created_at": utc(row["created_at"]),
+            "error": {"code": row["error_code"], "message": row["error_message"]} if row["error_code"] else None}
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or Settings()
+    database = Database(settings.data_dir / "monitor.sqlite3")
+
+    @asynccontextmanager
+    async def lifespan(application: FastAPI):
+        (settings.data_dir / "captures").mkdir(parents=True, exist_ok=True)
+        database.initialize()
+        database.recover_interrupted()
+        recover_orphan_files(settings, database)
+        application.state.tshark = check_tshark(settings.tshark_path)
+        if not application.state.tshark["available"]:
+            logger.warning(application.state.tshark["message"])
+        maintain_storage(settings, database)
+        application.state.imports = ImportService(settings, database)
+        application.state.upload_lock = asyncio.Lock()
+
+        async def cleanup_loop():
+            while True:
+                await asyncio.sleep(3600)
+                async with application.state.upload_lock:
+                    try:
+                        maintain_storage(settings, database)
+                    except OSError:
+                        logger.exception("Raw capture cleanup failed")
+
+        cleanup = asyncio.create_task(cleanup_loop())
+        try:
+            yield
+        finally:
+            cleanup.cancel()
+            try:
+                await cleanup
+            except asyncio.CancelledError:
+                pass
+            application.state.imports.close()
+
+    app = FastAPI(title="流量观测台", version="0.1.0", lifespan=lifespan,
+                  description="P0：离线 PCAP/PCAPNG 导入、双向五元组与秒级流量分析。")
+    app.add_middleware(UploadBodyLimit, max_bytes=settings.max_upload_bytes + 1024**2)
+    app.state.database, app.state.settings = database, settings
+
+    @app.exception_handler(APIError)
+    async def api_error(_request, error):
+        return JSONResponse(status_code=error.status, content={"error": {"code": error.code, "message": error.message}})
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(_request, error):
+        details = [{"field": ".".join(map(str, item["loc"])), "message": item["msg"]} for item in error.errors()]
+        return JSONResponse(status_code=422, content={"error": {
+            "code": "INVALID_PARAMETER", "message": "请求参数无效", "details": details}})
+
+    @app.exception_handler(HTTPException)
+    async def http_error(_request, error):
+        return JSONResponse(status_code=error.status_code, content={"error": {
+            "code": {404: "NOT_FOUND", 413: "FILE_TOO_LARGE"}.get(error.status_code, "HTTP_ERROR"),
+            "message": str(error.detail)}})
+
+    @app.exception_handler(Exception)
+    async def internal_error(_request, error):
+        logger.error("Request failed", exc_info=(type(error), error, error.__traceback__))
+        return JSONResponse(status_code=500, content={"error": {
+            "code": "INTERNAL_ERROR", "message": "服务内部错误，请查看服务日志"}})
+
+    def completed_capture(capture_id: str):
+        with database.connect() as connection:
+            row = connection.execute("SELECT * FROM captures WHERE id=? AND status='completed'", (capture_id,)).fetchone()
+        if not row:
+            raise APIError(404, "CAPTURE_NOT_FOUND", "未找到已完成的抓包批次")
+        return row
+
+    @app.get("/api/v1/health", tags=["系统"])
+    def health():
+        tool = app.state.tshark
+        return {"status": "ok" if tool["available"] else "degraded", "analysis_ready": tool["available"],
+                "tshark": tool, "limits": {"max_upload_bytes": settings.max_upload_bytes,
+                "raw_quota_bytes": settings.raw_quota_bytes, "raw_retention_days": settings.raw_retention_days}}
+
+    @app.post("/api/v1/imports", status_code=202, response_model=ImportStatus, tags=["离线导入"])
+    async def upload_capture(file: UploadFile = File(...), local_ips: list[str] = Form(default=[]),
+                             source_label: str = Form(default="", max_length=120)):
+        try:
+            if not app.state.tshark["available"]:
+                raise APIError(503, "TSHARK_UNAVAILABLE", app.state.tshark["message"])
+            ips = sorted({normalize_ip(value.strip()) for value in local_ips if value.strip()})
+            if len(ips) > 64:
+                raise APIError(422, "INVALID_IP", "本机 IP 最多支持 64 个")
+            filename = (file.filename or "").replace("\\", "/").rsplit("/", 1)[-1]
+            suffix = Path(filename).suffix.lower()
+            if suffix not in (".pcap", ".pcapng"):
+                raise APIError(422, "UNSUPPORTED_FILE", "请上传 .pcap 或 .pcapng 文件")
+            if len(filename) > 255:
+                raise APIError(422, "INVALID_FILENAME", "文件名不能超过 255 个字符")
+            if file.size is not None and file.size > settings.max_upload_bytes:
+                raise APIError(413, "FILE_TOO_LARGE", f"单文件不能超过 {settings.max_upload_bytes // 1024**2} MiB")
+            if await file.read(4) not in MAGIC:
+                raise APIError(422, "INVALID_CAPTURE", "文件头不是有效的 PCAP/PCAPNG 格式")
+            await file.seek(0)
+            capture_id, import_id = str(uuid4()), str(uuid4())
+            raw_path = f"captures/{capture_id}{suffix}"
+            target = settings.data_dir / raw_path
+            async with app.state.upload_lock:
+                reserve_bytes = file.size if file.size is not None else settings.max_upload_bytes
+                if not maintain_storage(settings, database, reserve_bytes):
+                    raise APIError(507, "STORAGE_QUOTA_EXCEEDED", "原包存储配额不足，请稍后重试或增加配额")
+                try:
+                    size = 0
+                    with target.open("xb") as output:
+                        while chunk := await file.read(1024**2):
+                            size += len(chunk)
+                            if size > settings.max_upload_bytes:
+                                raise APIError(413, "FILE_TOO_LARGE", "文件超过单文件大小限制")
+                            output.write(chunk)
+                    with database.connect() as connection:
+                        connection.execute(
+                            "INSERT INTO captures (id, import_id, filename, source_label, local_ips, raw_path, "
+                            "file_size, created_at, status) VALUES (?,?,?,?,?,?,?,?, 'queued')",
+                            (capture_id, import_id, filename, source_label.strip(), json.dumps(ips), raw_path, size, time.time()),
+                        )
+                        row = connection.execute("SELECT * FROM captures WHERE id=?", (capture_id,)).fetchone()
+                except Exception:
+                    target.unlink(missing_ok=True)
+                    raise
+                app.state.imports.submit(capture_id, raw_path, ips)
+            return import_summary(row)
+        finally:
+            await file.close()
+
+    @app.get("/api/v1/imports", response_model=Page[ImportStatus], tags=["离线导入"])
+    def list_imports(limit: int = Query(20, ge=1, le=200), offset: int = Query(0, ge=0)):
+        with database.connect() as connection:
+            total = connection.execute("SELECT COUNT(*) FROM captures").fetchone()[0]
+            rows = connection.execute("SELECT * FROM captures ORDER BY created_at DESC, id LIMIT ? OFFSET ?",
+                                      (limit, offset)).fetchall()
+        return {"items": [import_summary(row) for row in rows], "total": total, "limit": limit, "offset": offset}
+
+    @app.get("/api/v1/imports/{import_id}", response_model=ImportStatus, tags=["离线导入"])
+    def get_import(import_id: str):
+        with database.connect() as connection:
+            row = connection.execute("SELECT * FROM captures WHERE import_id=?", (import_id,)).fetchone()
+        if not row:
+            raise APIError(404, "IMPORT_NOT_FOUND", "未找到导入任务")
+        return import_summary(row)
+
+    @app.get("/api/v1/captures", response_model=Page[CaptureSummary], tags=["历史批次"])
+    def list_captures(limit: int = Query(20, ge=1, le=200), offset: int = Query(0, ge=0)):
+        with database.connect() as connection:
+            total = connection.execute("SELECT COUNT(*) FROM captures WHERE status='completed'").fetchone()[0]
+            rows = connection.execute("SELECT * FROM captures WHERE status='completed' "
+                                      "ORDER BY created_at DESC, id LIMIT ? OFFSET ?", (limit, offset)).fetchall()
+        return {"items": [capture_summary(row) for row in rows], "total": total, "limit": limit, "offset": offset}
+
+    @app.get("/api/v1/captures/{capture_id}", response_model=CaptureSummary, tags=["历史批次"])
+    def get_capture(capture_id: str):
+        return capture_summary(completed_capture(capture_id))
+
+    @app.get("/api/v1/captures/{capture_id}/flows", response_model=Page[FlowSummary], tags=["分析结果"])
+    def get_flows(capture_id: str, ip: str | None = None, port: int | None = Query(None, ge=0, le=65535),
+                  protocol: Literal["TCP", "UDP"] | None = None, direction: Direction | None = None,
+                  start: datetime | None = None, end: datetime | None = None,
+                  limit: int = Query(20, ge=1, le=200), offset: int = Query(0, ge=0)):
+        completed_capture(capture_id)
+        start_at, end_at = time_range(start, end)
+        conditions, params = ["capture_id=?"], [capture_id]
+        if ip is not None:
+            conditions.append("(a_ip=? OR b_ip=?)")
+            address = normalize_ip(ip)
+            params.extend((address, address))
+        if port is not None:
+            conditions.append("(a_port=? OR b_port=?)")
+            params.extend((port, port))
+        for name, value in (("protocol", protocol), ("direction", direction)):
+            if value is not None:
+                conditions.append(f"{name}=?")
+                params.append(value)
+        if start_at is not None:
+            conditions.append("end_time>=?")
+            params.append(start_at)
+        if end_at is not None:
+            conditions.append("start_time<?")
+            params.append(end_at)
+        where = " AND ".join(conditions)
+        with database.connect() as connection:
+            total = connection.execute(f"SELECT COUNT(*) FROM flows WHERE {where}", params).fetchone()[0]
+            rows = connection.execute(f"SELECT * FROM flows WHERE {where} ORDER BY start_time, id LIMIT ? OFFSET ?",
+                                      [*params, limit, offset]).fetchall()
+        items = []
+        for row in rows:
+            item = dict(row)
+            item["flow_id"] = item.pop("id")
+            item.pop("capture_id")
+            item.update(start_time=utc(row["start_time"]), end_time=utc(row["end_time"]),
+                        packet_count=row["a_to_b_packets"] + row["b_to_a_packets"],
+                        byte_count=row["a_to_b_bytes"] + row["b_to_a_bytes"])
+            items.append(item)
+        return {"items": items, "total": total, "limit": limit, "offset": offset}
+
+    @app.get("/api/v1/captures/{capture_id}/traffic", response_model=TrafficPage, tags=["分析结果"])
+    def get_traffic(capture_id: str, start: datetime | None = None, end: datetime | None = None,
+                    direction: Direction | None = None, limit: int = Query(3600, ge=1, le=10000),
+                    offset: int = Query(0, ge=0)):
+        capture = completed_capture(capture_id)
+        start_at, end_at = time_range(start, end, whole_seconds=True)
+        first = math.floor(capture["start_time"]) if capture["start_time"] is not None else None
+        last = math.floor(capture["end_time"]) + 1 if capture["end_time"] is not None else None
+        low = max(first, int(start_at)) if first is not None and start_at is not None else first
+        high = min(last, int(end_at)) if last is not None and end_at is not None else last
+        total = max(0, high - low) if low is not None and high is not None else 0
+        items = []
+        if total and offset < total:
+            page_low, page_high = low + offset, min(high, low + offset + limit)
+            sql = "SELECT bucket_start, SUM(packet_count) AS packets, SUM(byte_count) AS bytes FROM traffic_buckets "
+            sql += "WHERE capture_id=? AND bucket_start>=? AND bucket_start<?"
+            params = [capture_id, page_low, page_high]
+            if direction:
+                sql += " AND direction=?"
+                params.append(direction)
+            with database.connect() as connection:
+                rows = connection.execute(sql + " GROUP BY bucket_start", params).fetchall()
+            counts = {row["bucket_start"]: (row["packets"], row["bytes"]) for row in rows}
+            items = [{"bucket_start": utc(second), "packet_count": counts.get(second, (0, 0))[0],
+                      "byte_count": counts.get(second, (0, 0))[1]} for second in range(page_low, page_high)]
+        return {"items": items, "total": total, "limit": limit, "offset": offset, "direction": direction,
+                "coverage_start": utc(first), "coverage_end": utc(last), "interval_seconds": 1}
+
+    # The production frontend and API share one origin; development uses Vite's proxy.
+    frontend = ROOT / "frontend/dist"
+    if (frontend / "index.html").is_file():
+        if (frontend / "assets").is_dir():
+            app.mount("/assets", StaticFiles(directory=frontend / "assets"), name="assets")
+
+        @app.get("/", include_in_schema=False)
+        def index():
+            return FileResponse(frontend / "index.html")
+
+        @app.get("/favicon.svg", include_in_schema=False)
+        def favicon():
+            return FileResponse(frontend / "favicon.svg")
+
+    return app
+
+
+app = create_app()

@@ -1,0 +1,181 @@
+import ipaddress
+import math
+import subprocess
+import tempfile
+import threading
+from dataclasses import dataclass, field
+from decimal import Decimal, ROUND_FLOOR
+from pathlib import Path
+from typing import Callable
+
+FIELDS = (
+    "frame.time_epoch", "frame.len", "ip.src", "ip.dst", "ipv6.src", "ipv6.dst",
+    "tcp.srcport", "tcp.dstport", "udp.srcport", "udp.dstport",
+    "tcp.flags.syn", "tcp.flags.ack", "frame.protocols",
+)
+
+
+class AnalysisError(Exception):
+    def __init__(self, code: str, message: str):
+        self.code = code
+        super().__init__(message)
+
+
+def packet_direction(source: str, destination: str, local_ips: set[str]) -> str:
+    source_local, destination_local = source in local_ips, destination in local_ips
+    if source_local == destination_local:
+        return "unknown"
+    return "outbound" if source_local else "inbound"
+
+
+def endpoint_key(endpoint: tuple[str, int]):
+    address = ipaddress.ip_address(endpoint[0])
+    return address.version, int(address), endpoint[1]
+
+
+@dataclass
+class Flow:
+    protocol: str
+    a: tuple[str, int]
+    b: tuple[str, int]
+    start_time: float
+    end_time: float
+    a_to_b_packets: int = 0
+    a_to_b_bytes: int = 0
+    b_to_a_packets: int = 0
+    b_to_a_bytes: int = 0
+    initiators: set[tuple[str, int]] = field(default_factory=set)
+
+    def direction(self, local_ips: set[str]) -> str:
+        if len(self.initiators) != 1:
+            return "unknown"
+        source = next(iter(self.initiators))
+        target = self.b if source == self.a else self.a
+        return packet_direction(source[0], target[0], local_ips)
+
+
+@dataclass
+class Analysis:
+    total_packets: int = 0
+    analyzed_packets: int = 0
+    total_bytes: int = 0
+    analyzed_bytes: int = 0
+    start_time: float | None = None
+    end_time: float | None = None
+    flows: dict = field(default_factory=dict)
+    buckets: dict = field(default_factory=dict)
+
+
+def check_tshark(executable: str | None) -> dict:
+    if not executable:
+        return {"available": False, "version": None, "message": "未找到 TShark，请安装 Wireshark 或设置 TSHARK_PATH"}
+    try:
+        result = subprocess.run([executable, "--version"], capture_output=True, text=True,
+                                encoding="utf-8", errors="replace", timeout=10)
+        if result.returncode:
+            raise OSError("TShark 无法启动")
+        return {"available": True, "version": result.stdout.splitlines()[0], "message": None}
+    except (OSError, subprocess.SubprocessError) as error:
+        return {"available": False, "version": None, "message": f"TShark 不可用：{error}"}
+
+
+def analyze_capture(path: Path, executable: str, local_ips: set[str], timeout: float = 300,
+                    progress: Callable[[int], None] | None = None) -> Analysis:
+    command = [executable, "-n", "-l", "-r", str(path), "-T", "fields", "-E", "occurrence=l",
+               "-o", "ip.defragment:FALSE", "-o", "ipv6.defragment:FALSE",
+               "-o", "tcp.desegment_tcp_streams:FALSE"]
+    for name in FIELDS:
+        command.extend(["-e", name])
+    result = Analysis()
+    timed_out = threading.Event()
+    # stderr goes to disk to avoid a full pipe deadlocking the streaming reader.
+    with tempfile.TemporaryFile() as stderr:
+        try:
+            process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=stderr,
+                                       text=True, encoding="utf-8", errors="replace")
+        except OSError as error:
+            raise AnalysisError("TSHARK_UNAVAILABLE", f"TShark 无法启动：{error}") from error
+
+        def expire():
+            timed_out.set()
+            try:
+                process.kill()
+            except OSError:
+                pass
+
+        timer = threading.Timer(timeout, expire)
+        timer.daemon = True
+        timer.start()
+        try:
+            assert process.stdout is not None
+            for line in process.stdout:
+                values = line.rstrip("\r\n").split("\t")
+                if len(values) != len(FIELDS):
+                    raise AnalysisError("INVALID_FRAME", "TShark 返回了不完整的帧信息")
+                frame = dict(zip(FIELDS, values))
+                precise_time = Decimal(frame["frame.time_epoch"])
+                timestamp, length = float(precise_time), int(frame["frame.len"])
+                if not math.isfinite(timestamp) or length < 0:
+                    raise AnalysisError("INVALID_FRAME", "抓包文件包含无效的帧时间或长度")
+                second = int(precise_time.to_integral_value(rounding=ROUND_FLOOR))
+                # A nanosecond timestamp can round up to the next second as a float.
+                # Preserve the exact UTC bucket and keep persisted coverage in that second.
+                if math.floor(timestamp) != second:
+                    timestamp = math.nextafter(timestamp, -math.inf)
+                result.total_packets += 1
+                result.total_bytes += length
+                result.start_time = timestamp if result.start_time is None else min(timestamp, result.start_time)
+                result.end_time = timestamp if result.end_time is None else max(timestamp, result.end_time)
+                if progress and result.total_packets % 1000 == 0:
+                    progress(result.total_packets)
+                layers = frame["frame.protocols"].split(":")
+                # Keep endpoints from the same, innermost IP layer for tunneled packets.
+                network_index = next((index for index in range(len(layers) - 1, -1, -1)
+                                      if layers[index] in ("ip", "ipv6")), None)
+                if network_index is None:
+                    continue
+                network = layers[network_index]
+                transport = next((layer for layer in layers[network_index + 1:] if layer in ("tcp", "udp")), None)
+                if not transport:
+                    continue
+                source_ip, destination_ip = frame[f"{network}.src"], frame[f"{network}.dst"]
+                source_port, destination_port = frame[f"{transport}.srcport"], frame[f"{transport}.dstport"]
+                if not all((source_ip, destination_ip, source_port, destination_port)):
+                    continue
+                source = (str(ipaddress.ip_address(source_ip)), int(source_port))
+                destination = (str(ipaddress.ip_address(destination_ip)), int(destination_port))
+                a, b = sorted((source, destination), key=endpoint_key)
+                key = (transport.upper(), a, b)
+                flow = result.flows.get(key)
+                if flow is None:
+                    flow = result.flows[key] = Flow(transport.upper(), a, b, timestamp, timestamp)
+                flow.start_time, flow.end_time = min(flow.start_time, timestamp), max(flow.end_time, timestamp)
+                if source == a:
+                    flow.a_to_b_packets += 1
+                    flow.a_to_b_bytes += length
+                else:
+                    flow.b_to_a_packets += 1
+                    flow.b_to_a_bytes += length
+                if transport == "tcp" and frame["tcp.flags.syn"].lower() in ("1", "true") and frame["tcp.flags.ack"].lower() in ("0", "false"):
+                    flow.initiators.add(source)
+                direction = packet_direction(source[0], destination[0], local_ips)
+                bucket = result.buckets.setdefault((second, direction), [0, 0])
+                bucket[0] += 1
+                bucket[1] += length
+                result.analyzed_packets += 1
+                result.analyzed_bytes += length
+            return_code = process.wait()
+            if timed_out.is_set():
+                raise AnalysisError("ANALYSIS_TIMEOUT", f"解析超过 {timeout:g} 秒，请缩小文件或调整解析超时")
+            if return_code:
+                stderr.seek(0)
+                detail = stderr.read(4096).decode("utf-8", errors="replace").strip()
+                raise AnalysisError("INVALID_CAPTURE", f"抓包文件解析失败：{detail or 'TShark 异常退出'}")
+            return result
+        finally:
+            timer.cancel()
+            if process.poll() is None:
+                process.kill()
+            process.wait()
+            if process.stdout:
+                process.stdout.close()

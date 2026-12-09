@@ -1,0 +1,107 @@
+# 网络流量分析系统后端接口设计
+
+本稿配合现有开发工作表使用。架构沿用已经讨论的「中心面板 + 节点 Agent」。下文的 `/api/v1` 前缀、字段名和状态枚举是建议契约。项目已有接口时，可保留命名习惯并实现相同语义。
+
+## 服务职责与数据位置
+
+| 组件 | 职责 | 数据 |
+|---|---|---|
+| 面板后端 `panel` | 提供 Web 和 CLI 使用的 API，管理已登记节点，转发远程抓包任务与查询，处理手工上传的 PCAP | 本地导入任务、抓包结果、SQLite、节点配置和限额保留的 PCAP |
+| 节点后端 `agent` | 自检抓包工具，管理本机 `dumpcap` 子进程，调用 TShark 解析，提供本机结果查询 | 本地抓包任务、SQLite 和限额保留的 PCAP |
+| 共用分析模块 | 逐帧读取解析字段、归并双向流、生成秒级统计，后续复用异常规则 | 作为 Python 模块在面板和 Agent 内使用，由调用方写入自己的存储 |
+| Web 与 CLI | 调用统一接口创建任务并查看结果 | CLI 和 Web 使用同一套授权与统计规则 |
+
+手工上传默认交给面板，上传时可附上来源标签和抓包时的本机 IP。远程抓包由指定节点处理，面板按节点 ID 转发查询。节点离线时显示该节点暂不可查，面板本地导入和其他可达节点照常工作。优先部署方式为 Docker 运行面板、裸机运行 Agent；两者分别部署，共用分析代码。
+
+## 交付阶段
+
+以下阶段按交付顺序划分。P0 及 P0.5 聚焦离线导入；P1 再扩展到远程采集、多节点查询和阈值告警。技术栈、容量基线、节点令牌和部署形态遵循 `network-traffic-workplan.md` 的“项目与交付约定”。用户登录方案、应用层统计范围及 Web/CLI 的阶段细节仍待确认。
+
+| 阶段 | 交付内容 |
+|---|---|
+| P0 | 离线 PCAP/PCAPNG 上传、导入状态、历史批次、双向流筛选和秒级曲线。用 `document/testdata/tcp-baseline.pcapng` 验收 1,379 个包、36 组双向五元组，并验证重启后仍能查询。 |
+| P0.5 | 对已解析完成的离线导入提供包列表、协议字段和 Hex 查询。 |
+| P1 | 远程采集、多节点查询和阈值告警；节点抓包完成后复用 P0.5 包查询能力。抓包进行中只展示任务状态。 |
+
+## P0　面板离线导入与结果查询
+
+以下路径省略统一前缀 `/api/v1`。
+
+| 方法 | 路径 | 请求与响应 |
+|---|---|---|
+| POST | `/imports` | `multipart/form-data`，必填 `file`，可选 `local_ips`（可重复字段）和 `source_label`。保存文件并返回 `202`、`import_id` 和初始状态。 |
+| GET | `/imports/{import_id}` | 查任务进度。成功时返回 `capture_id`，失败时返回可读错误。 |
+| GET | `/captures` | 分页返回已完成的本地抓包记录。 |
+| GET | `/captures/{capture_id}` | 返回名称、来源、首末包时间、总包数和纳入统计的包数等摘要。 |
+| GET | `/captures/{capture_id}/flows` | 按 `ip`、`port`、`protocol`、`direction` 筛选双向流，支持分页。 |
+| GET | `/captures/{capture_id}/traffic` | 按 `start`、`end` 和 `direction` 查询逐秒包数与字节数。 |
+
+导入状态依次为 `queued → analyzing → completed`，出错进入 `failed`。文件保存后在后台解析，流和时间窗与成功状态一起提交。失败时，接口可以查到错误，历史结果列表里不会出现该次导入的半成品。
+
+## P0.5　离线包级查询
+
+仅针对已成功解析的本地离线导入。包列表提供分页和现有约定中的时间、会话、IP、端口、协议筛选；包详情提供协议字段、帧长和实际捕获长度；字节接口提供 Hex/ASCII 所需的实际捕获字节。逐包索引与原始 PCAP 同期保留；原始文件过期清理时，删除对应逐包索引，但保留流、时间窗等汇总数据。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/captures/{capture_id}/packets` | 分页包列表，可按时间范围、会话、IP、端口和协议筛选。 |
+| GET | `/captures/{capture_id}/packets/{packet_id}` | 单包协议字段、帧长和实际捕获长度。 |
+| GET | `/captures/{capture_id}/packets/{packet_id}/bytes` | 实际捕获的字节，供页面渲染 Hex 和 ASCII。 |
+
+## P1　远程采集、多节点查询与阈值告警
+
+| 方法 | 面板路径 | Agent 路径或处理方式 |
+|---|---|---|
+| GET | `/nodes` | 面板返回已登记节点及可达状态 |
+| POST | `/nodes` | 管理员登记名称、管理地址和节点凭据，面板保管凭据 |
+| GET | `/nodes/{node_id}/health` | `/health`，返回工具版本、解析就绪和抓包就绪等状态 |
+| GET | `/nodes/{node_id}/capture/interfaces` | `/capture/interfaces`，返回节点允许抓包的网卡 |
+| POST | `/nodes/{node_id}/capture/jobs` | `/capture/jobs`，创建抓包任务 |
+| GET | `/nodes/{node_id}/capture/jobs/{job_id}` | `/capture/jobs/{job_id}`，查询任务状态和结果 ID |
+| POST | `/nodes/{node_id}/capture/jobs/{job_id}/stop` | `/capture/jobs/{job_id}/stop`，请求提前结束 |
+| GET | `/nodes/{node_id}/captures` | `/captures`，列出该节点的抓包历史 |
+| GET | `/nodes/{node_id}/captures/{capture_id}` | `/captures/{capture_id}`，查节点结果摘要 |
+| GET | `/nodes/{node_id}/captures/{capture_id}/flows` | `/captures/{capture_id}/flows`，与本地流查询共用响应结构 |
+| GET | `/nodes/{node_id}/captures/{capture_id}/traffic` | `/captures/{capture_id}/traffic`，与本地曲线查询共用响应结构 |
+| GET | `/nodes/{node_id}/captures/{capture_id}/packets` | 已完成节点抓包的分页包列表，复用 P0.5 查询条件和响应结构 |
+| GET | `/nodes/{node_id}/captures/{capture_id}/packets/{packet_id}` | 节点抓包的单包协议字段、帧长和实际捕获长度 |
+| GET | `/nodes/{node_id}/captures/{capture_id}/packets/{packet_id}/bytes` | 节点抓包的实际捕获字节，供页面渲染 Hex 和 ASCII |
+
+P1 中已完成的节点抓包应复用 P0.5 的包列表、协议字段和 Hex 查询语义，并由 `node_id` 与 `capture_id` 确定数据归属。节点抓包尚未完成时只返回任务状态，不提供该批次的包级查询。阈值告警至少需要关联规则、触发时间窗、阈值、观测值和批次；通知渠道和规则管理接口另行明确。
+
+面板根据已登记的节点 ID 选定目的地址，使用节点专属凭据调用 Agent 的固定路由。抓包由 Agent 本地执行，面板无需节点的 SSH 权限。浏览器和 CLI 默认操作面板 API。CLI 可在有节点访问权限和凭据时直接调用 Agent。第一版优先使用可互通的管理网络和 HTTPS。节点只能主动连出时，可后续增加领任务通道。那时还需为历史查询单独提供回程通道，单靠领取任务的轮询接口无法直接转发查询。
+
+### 启动、停止与异常处理
+
+示例请求体
+
+```json
+{
+  "request_id": "b00f4fcb-af1b-4812-bace-e180d4f4d27a",
+  "interface": "eth0",
+  "profile": "https-baseline",
+  "duration_seconds": 60
+}
+```
+
+- `interface` 从节点许可的网卡里选择。`profile` 由节点映射为预设 BPF，例如 `tcp and port 443`。节点限定时长和输出大小，自行生成文件路径，并以固定的可执行文件和参数数组调用 `dumpcap`。
+- 每个节点第一版只允许一个等待或进行中的抓包任务。同一节点和同一 `request_id` 的相同请求返回原任务。复用 ID 却更改参数，或者发起不同任务但节点正忙，返回 `409`。同一次页面操作重试时复用原 ID。
+- 正常状态为 `queued → capturing → analyzing → completed`。停止正在抓包的任务时，Agent 先结束自己管理的子进程并等待文件关闭。已有可解析文件时照常入库，成功响应带 `end_reason: "stopped"`。任务还在排队时可以取消，状态为 `cancelled`。异常退出进入 `failed`。
+- 任务成功时带 `capture_id`。第一版一次任务对应一个抓包批次。以后需要边抓边出图时，可在同一任务下按片段提交结果，另行定义片段查询和进度。
+- 面板收到节点连接失败或超时，分别返回可辨认的节点不可用或超时错误。页面保留节点和任务 ID，后续可重新查状态。曾经启动的任务不会因为面板的一次请求超时被判定为失败。
+
+## 查询字段与错误口径
+
+| 项目 | 约定 |
+|---|---|
+| 时间范围 | API 使用 UTC 时间戳，建议统一为 RFC 3339 字符串。`start` 包含，`end` 不包含。按帧的采集时间统计。 |
+| 流列表 | 返回 A/B 端 IP 和端口、协议、首末包时间、双向包数与字节数，以及能判定时的会话发起方向。用 `limit` 和 `offset` 分页并固定排序。同一记录按批次内双向五元组聚合。 |
+| 方向 | `inbound`、`outbound`、`unknown`。流列表筛会话发起方向，曲线筛每个包的方向。省略 `direction` 表示查询全部。 |
+| 曲线 | 每点至少返回 `bucket_start`、`packet_count`、`byte_count`，时间粒度为一秒。只在已完成且有覆盖的范围内补零，缺测或未到的数据保留为缺口。 |
+| 计数口径 | 包总数和纳入统计的包数分别返回。流与曲线统计范围统一，字节数使用记录的原始帧长度。 |
+| ID | `import_id`、`job_id` 对应后台任务。`capture_id` 对应已入库的结果。节点历史由 `node_id` 和 `capture_id` 一起定位。 |
+| 错误 | 建议统一为 `{"error":{"code":"CAPTURE_BUSY","message":"该节点已有抓包任务"}}`。区分参数无效、未授权、文件过大、任务冲突、节点不可用和上游超时。 |
+
+P1 的告警提供只读查询：本地结果使用 `GET /captures/{capture_id}/alerts`，节点结果使用 `GET /nodes/{node_id}/captures/{capture_id}/alerts`。至少返回规则、触发时间窗、阈值、观测值和批次 ID。中心跨节点告警汇总后续再定。
+
+

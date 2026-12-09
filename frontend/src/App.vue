@@ -1,0 +1,1230 @@
+<script setup lang="ts">
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref } from "vue";
+import Icon from "./components/AppIcon.vue";
+import TrafficChart from "./components/TrafficChart.vue";
+import {
+  request,
+  query,
+  number,
+  bytes,
+  date,
+  directions,
+  states,
+  type Capture,
+  type Page,
+  type ImportJob,
+  type Flow,
+  type TrafficPage,
+  type Health,
+  type Direction,
+} from "./api";
+
+const view = ref<"analysis" | "history" | "tasks">("analysis");
+const recentCaptures = ref<Capture[]>([]);
+const health = ref<Health | null>(null);
+const connectionError = ref(""),
+  error = ref("");
+const history = ref<Page<Capture>>({
+  items: [],
+  total: 0,
+  limit: 10,
+  offset: 0,
+});
+const jobs = ref<Page<ImportJob>>({
+  items: [],
+  total: 0,
+  limit: 10,
+  offset: 0,
+});
+const capture = ref<Capture | null>(null),
+  selectedId = ref("");
+const loading = ref(true),
+  captureLoading = ref(false),
+  flowLoading = ref(false),
+  trafficLoading = ref(false);
+const flows = ref<Page<Flow>>({ items: [], total: 0, limit: 10, offset: 0 });
+const traffic = ref<TrafficPage | null>(null);
+const filters = reactive({ ip: "", port: "", protocol: "", direction: "" });
+const appliedFilters = reactive({
+  ip: "",
+  port: "",
+  protocol: "",
+  direction: "",
+});
+const range = reactive({ start: "", end: "" }),
+  appliedRange = reactive({ start: "", end: "" });
+const trafficDirection = ref(""),
+  metric = ref<"bytes" | "packets">("bytes");
+const showUpload = ref(false),
+  uploadBusy = ref(false),
+  uploadError = ref("");
+const file = ref<File | null>(null),
+  fileInput = ref<HTMLInputElement | null>(null);
+const sourceLabel = ref(""),
+  localIps = ref(""),
+  dragging = ref(false);
+const currentJob = ref<ImportJob | null>(null),
+  modal = ref<HTMLElement | null>(null);
+let previousFocus: HTMLElement | null = null;
+let poll: ReturnType<typeof setInterval> | undefined;
+let polling = false,
+  disposed = false;
+let summaryVersion = 0,
+  flowVersion = 0,
+  trafficVersion = 0;
+const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+const pending = computed(
+  () =>
+    currentJob.value &&
+    ["queued", "analyzing"].includes(currentJob.value.status),
+);
+const activeFilters = computed(
+  () => Object.values(appliedFilters).filter(Boolean).length,
+);
+const duration = computed(() =>
+  capture.value?.start_time && capture.value.end_time
+    ? Math.max(
+        0,
+        (Date.parse(capture.value.end_time) -
+          Date.parse(capture.value.start_time)) /
+          1000,
+      ).toFixed(2)
+    : "0.00",
+);
+const peak = computed(
+  () =>
+    traffic.value?.items.reduce(
+      (max, item) => Math.max(max, item.byte_count),
+      0,
+    ) || 0,
+);
+const visiblePackets = computed(
+  () =>
+    traffic.value?.items.reduce((sum, item) => sum + item.packet_count, 0) || 0,
+);
+const message = (value: unknown) =>
+  value instanceof Error ? value.message : "请求失败，请稍后重试";
+
+async function loadHistory(offset = history.value.offset) {
+  history.value = await request<Page<Capture>>(
+    `/captures${query({ limit: 10, offset })}`,
+  );
+  if (offset === 0) recentCaptures.value = history.value.items.slice(0, 4);
+}
+async function loadJobs(offset = jobs.value.offset) {
+  jobs.value = await request<Page<ImportJob>>(
+    `/imports${query({ limit: 10, offset })}`,
+  );
+}
+async function run(action: () => Promise<unknown>) {
+  error.value = "";
+  try {
+    await action();
+  } catch (reason) {
+    error.value = message(reason);
+  }
+}
+function timeParams() {
+  return { start: appliedRange.start, end: appliedRange.end };
+}
+async function loadFlows(offset = 0) {
+  const id = selectedId.value,
+    version = ++flowVersion;
+  if (!id) return;
+  flowLoading.value = true;
+  try {
+    const data = await request<Page<Flow>>(
+      `/captures/${id}/flows${query({ ...appliedFilters, ...timeParams(), limit: 10, offset })}`,
+    );
+    if (id === selectedId.value && version === flowVersion) flows.value = data;
+  } finally {
+    if (version === flowVersion) flowLoading.value = false;
+  }
+}
+async function loadTraffic(offset = 0) {
+  const id = selectedId.value,
+    version = ++trafficVersion;
+  if (!id) return;
+  trafficLoading.value = true;
+  try {
+    const data = await request<TrafficPage>(
+      `/captures/${id}/traffic${query({ ...timeParams(), direction: trafficDirection.value, limit: 3600, offset })}`,
+    );
+    if (id === selectedId.value && version === trafficVersion)
+      traffic.value = data;
+  } finally {
+    if (version === trafficVersion) trafficLoading.value = false;
+  }
+}
+async function selectCapture(id: string) {
+  const version = ++summaryVersion;
+  selectedId.value = id;
+  view.value = "analysis";
+  capture.value = null;
+  traffic.value = null;
+  flows.value = { items: [], total: 0, limit: 10, offset: 0 };
+  Object.assign(filters, { ip: "", port: "", protocol: "", direction: "" });
+  Object.assign(appliedFilters, filters);
+  Object.assign(range, { start: "", end: "" });
+  Object.assign(appliedRange, range);
+  trafficDirection.value = "";
+  captureLoading.value = true;
+  await run(async () => {
+    try {
+      const data = await request<Capture>(`/captures/${id}`);
+      if (version !== summaryVersion) return;
+      capture.value = data;
+      await Promise.all([loadFlows(), loadTraffic()]);
+    } finally {
+      if (version === summaryVersion) captureLoading.value = false;
+    }
+  });
+}
+async function applyFilters() {
+  if (
+    filters.port &&
+    (!/^\d+$/.test(filters.port) || Number(filters.port) > 65535)
+  ) {
+    error.value = "端口请输入 0–65535 之间的整数";
+    return;
+  }
+  Object.assign(appliedFilters, filters, { ip: filters.ip.trim() });
+  await run(() => loadFlows());
+}
+async function resetFilters() {
+  Object.assign(filters, { ip: "", port: "", protocol: "", direction: "" });
+  await applyFilters();
+}
+async function applyRange(reset = false) {
+  if (reset) Object.assign(range, { start: "", end: "" });
+  if (range.start && range.end && range.start >= range.end) {
+    error.value = "开始时间必须早于结束时间";
+    return;
+  }
+  Object.assign(appliedRange, {
+    start: range.start ? new Date(range.start).toISOString() : "",
+    end: range.end ? new Date(range.end).toISOString() : "",
+  });
+  await run(() => Promise.all([loadFlows(), loadTraffic()]));
+}
+function chooseFile(chosen?: File) {
+  uploadError.value = "";
+  if (!chosen) return;
+  if (!/\.pcap(ng)?$/i.test(chosen.name)) {
+    uploadError.value = "请选择 PCAP 或 PCAPNG 文件";
+    return;
+  }
+  if (health.value && chosen.size > health.value.limits.max_upload_bytes) {
+    uploadError.value = `单文件不能超过 ${bytes(health.value.limits.max_upload_bytes)}`;
+    return;
+  }
+  file.value = chosen;
+}
+function fileChange(event: Event) {
+  chooseFile((event.target as HTMLInputElement).files?.[0]);
+}
+function dropFile(event: DragEvent) {
+  dragging.value = false;
+  if (!uploadBusy.value) chooseFile(event.dataTransfer?.files[0]);
+}
+async function openUpload() {
+  previousFocus = document.activeElement as HTMLElement;
+  showUpload.value = true;
+  uploadError.value = "";
+  await nextTick();
+  modal.value?.focus();
+}
+function closeUpload() {
+  if (uploadBusy.value) return;
+  showUpload.value = false;
+  previousFocus?.focus();
+}
+function trapFocus(event: KeyboardEvent) {
+  if (event.key === "Escape") closeUpload();
+  if (event.key !== "Tab") return;
+  const nodes = modal.value?.querySelectorAll<HTMLElement>(
+    'button:not(:disabled), input:not(:disabled), [tabindex="0"]',
+  );
+  if (!nodes?.length) return;
+  const first = nodes[0]!,
+    last = nodes[nodes.length - 1]!;
+  if (
+    event.shiftKey &&
+    (document.activeElement === first || document.activeElement === modal.value)
+  ) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault();
+    first.focus();
+  }
+}
+async function upload() {
+  if (!file.value || uploadBusy.value) return;
+  uploadBusy.value = true;
+  uploadError.value = "";
+  const data = new FormData();
+  data.append("file", file.value);
+  data.append("source_label", sourceLabel.value);
+  localIps.value
+    .split(/[,，\s]+/)
+    .filter(Boolean)
+    .forEach((ip) => data.append("local_ips", ip));
+  try {
+    currentJob.value = await request<ImportJob>("/imports", {
+      method: "POST",
+      body: data,
+      signal: AbortSignal.timeout(180000),
+    });
+    uploadBusy.value = false;
+    closeUpload();
+    file.value = null;
+    await loadJobs(0);
+  } catch (reason) {
+    uploadError.value = message(reason);
+  } finally {
+    uploadBusy.value = false;
+  }
+}
+async function refresh() {
+  loading.value = true;
+  await run(async () => {
+    health.value = await request<Health>("/health");
+    connectionError.value = "";
+    await Promise.all([loadHistory(), loadJobs()]);
+    if (!selectedId.value && history.value.items[0])
+      await selectCapture(history.value.items[0].capture_id);
+  });
+  loading.value = false;
+}
+async function pollJobs() {
+  if (polling || disposed) return;
+  polling = true;
+  try {
+    if (
+      currentJob.value &&
+      ["queued", "analyzing"].includes(currentJob.value.status)
+    ) {
+      currentJob.value = await request<ImportJob>(
+        `/imports/${currentJob.value.import_id}`,
+      );
+      if (disposed) return;
+      if (
+        currentJob.value.status === "completed" &&
+        currentJob.value.capture_id
+      ) {
+        await Promise.all([loadHistory(0), loadJobs(0)]);
+        await selectCapture(currentJob.value.capture_id);
+      }
+    }
+    if (
+      view.value === "tasks" ||
+      jobs.value.items.some((job) =>
+        ["queued", "analyzing"].includes(job.status),
+      )
+    ) {
+      const wasPending = jobs.value.items.some((job) =>
+        ["queued", "analyzing"].includes(job.status),
+      );
+      await loadJobs();
+      if (wasPending) await loadHistory();
+    }
+    connectionError.value = "";
+  } catch (reason) {
+    connectionError.value = `状态刷新失败：${message(reason)}`;
+  } finally {
+    polling = false;
+  }
+}
+onMounted(async () => {
+  await refresh();
+  const restored = jobs.value.items.find((job) =>
+    ["queued", "analyzing"].includes(job.status),
+  );
+  if (restored) currentJob.value = restored;
+  poll = setInterval(() => {
+    void pollJobs();
+  }, 1500);
+});
+onUnmounted(() => {
+  disposed = true;
+  if (poll) clearInterval(poll);
+});
+</script>
+
+<template>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <a class="brand" href="#" @click.prevent="view = 'analysis'"
+        ><span class="brand-mark"><Icon name="pulse" :size="25" /></span
+        ><span>流量观测台<small>NETWORK OBSERVATORY</small></span></a
+      >
+      <div class="workspace-label">工作空间 <span>本地</span></div>
+      <nav class="primary-nav" aria-label="主导航">
+        <button
+          aria-label="流量分析"
+          :class="{ active: view === 'analysis' }"
+          @click="view = 'analysis'"
+        >
+          <Icon name="dashboard" />流量分析<Icon
+            class="nav-arrow"
+            name="chevron"
+            :size="15"
+          />
+        </button>
+        <button
+          aria-label="历史批次"
+          :class="{ active: view === 'history' }"
+          @click="
+            view = 'history';
+            run(() => loadHistory());
+          "
+        >
+          <Icon name="history" />历史批次<span class="nav-count">{{
+            history.total
+          }}</span>
+        </button>
+        <button
+          aria-label="导入任务"
+          :class="{ active: view === 'tasks' }"
+          @click="
+            view = 'tasks';
+            run(() => loadJobs());
+          "
+        >
+          <Icon name="tasks" />导入任务<span
+            v-if="pending"
+            class="status-dot"
+          />
+        </button>
+      </nav>
+      <div class="sidebar-section">
+        <span>最近导入</span
+        ><button
+          class="icon-button"
+          aria-label="刷新历史"
+          @click="run(() => loadHistory(0))"
+        >
+          <Icon name="refresh" :size="14" />
+        </button>
+      </div>
+      <div class="recent-list">
+        <button
+          v-for="item in recentCaptures"
+          :key="item.capture_id"
+          class="recent-item"
+          :class="{ selected: selectedId === item.capture_id }"
+          @click="selectCapture(item.capture_id)"
+        >
+          <Icon name="file" :size="17" /><span
+            ><strong :title="item.filename">{{ item.filename }}</strong
+            ><small>{{ date(item.created_at) }}</small></span
+          >
+        </button>
+        <p v-if="!recentCaptures.length" class="sidebar-empty">
+          导入后，在这里快速访问
+        </p>
+      </div>
+      <div class="sidebar-bottom">
+        <div class="local-node">
+          <span class="node-icon"><Icon name="network" :size="20" /></span
+          ><span
+            >本地分析节点<small
+              ><i
+                class="status-dot"
+                :class="{ offline: !health?.analysis_ready }"
+              />{{
+                health?.analysis_ready ? "解析服务就绪" : "解析服务未就绪"
+              }}</small
+            ></span
+          >
+        </div>
+        <div class="version">离线分析工作空间 <span>v0.1.0</span></div>
+      </div>
+    </aside>
+
+    <div class="main-shell">
+      <header class="topbar">
+        <div class="breadcrumb">
+          工作空间<Icon name="chevron" :size="13" /><strong>{{
+            view === "analysis"
+              ? "流量分析"
+              : view === "history"
+                ? "历史批次"
+                : "导入任务"
+          }}</strong>
+        </div>
+        <div class="topbar-right">
+          <span class="service-status"
+            ><i
+              class="status-dot"
+              :class="{ offline: !health?.analysis_ready }"
+            />{{ health?.analysis_ready ? "分析引擎在线" : "服务待检查" }}</span
+          ><span class="avatar">本</span>
+        </div>
+      </header>
+      <main>
+        <div class="page-heading">
+          <div>
+            <div class="eyebrow">TRAFFIC INSIGHTS</div>
+            <h1>
+              {{
+                view === "analysis"
+                  ? "离线流量分析"
+                  : view === "history"
+                    ? "历史批次"
+                    : "导入任务"
+              }}
+            </h1>
+            <p>
+              {{
+                view === "analysis"
+                  ? "从每一个数据包，读懂网络的运行轨迹。"
+                  : view === "history"
+                    ? "回看每次采集，随时继续分析。"
+                    : "追踪文件导入进度，查看解析结果。"
+              }}
+            </p>
+          </div>
+          <button
+            class="button primary"
+            :disabled="!health?.analysis_ready"
+            @click="openUpload"
+          >
+            <Icon name="upload" :size="18" />导入抓包文件
+          </button>
+        </div>
+        <div v-if="error || connectionError" class="notice error" role="alert">
+          <Icon name="info" :size="18" /><span>{{
+            error || connectionError
+          }}</span
+          ><button class="text-button" @click="refresh">重新连接</button
+          ><button
+            class="icon-button"
+            aria-label="关闭提示"
+            @click="
+              error = '';
+              connectionError = '';
+            "
+          >
+            <Icon name="close" :size="16" />
+          </button>
+        </div>
+        <div
+          v-if="health && !health.analysis_ready"
+          class="notice warning"
+          role="alert"
+        >
+          <Icon name="info" :size="18" /><span
+            >{{ health.tshark.message }}。历史分析结果仍可查询。</span
+          >
+        </div>
+        <div
+          v-if="currentJob"
+          class="notice job-notice"
+          :class="{ error: currentJob.status === 'failed' }"
+          role="status"
+        >
+          <span v-if="pending" class="spinner" /><Icon
+            v-else
+            :name="currentJob.status === 'completed' ? 'check' : 'info'"
+            :size="18"
+          /><span
+            ><strong>{{ states[currentJob.status] }}</strong> ·
+            {{ currentJob.filename
+            }}<template v-if="currentJob.status === 'analyzing'">
+              · 已读取 {{ number(currentJob.processed_packets) }} 个包</template
+            ><template v-if="currentJob.error">
+              · {{ currentJob.error.message }}</template
+            ></span
+          ><button
+            v-if="!pending"
+            class="icon-button"
+            aria-label="关闭任务提示"
+            @click="currentJob = null"
+          >
+            <Icon name="close" :size="16" />
+          </button>
+        </div>
+
+        <template v-if="view === 'analysis'">
+          <div
+            v-if="loading || captureLoading"
+            class="panel initial-loading"
+            role="status"
+          >
+            <span class="spinner" />正在加载分析结果…
+          </div>
+          <div v-else-if="!capture" class="panel welcome-panel">
+            <div class="welcome-icon"><Icon name="pulse" :size="36" /></div>
+            <span class="eyebrow">YOUR NETWORK, IN FOCUS</span>
+            <h2>让网络流量变得清晰</h2>
+            <p>
+              导入一份 PCAP / PCAPNG 文件，查看双向会话与秒级流量。<br />分析记录自动保存，下次打开即可继续。
+            </p>
+            <button
+              class="button primary"
+              :disabled="!health?.analysis_ready"
+              @click="openUpload"
+            >
+              <Icon name="upload" :size="18" />导入第一份抓包文件</button
+            ><small>支持 IPv4 / IPv6 · TCP / UDP</small>
+          </div>
+          <template v-else>
+            <section class="capture-bar" aria-label="当前批次">
+              <span class="file-icon"><Icon name="file" :size="22" /></span>
+              <div class="capture-name">
+                <strong :title="capture.filename">{{
+                  capture.filename
+                }}</strong><span
+                  >{{ capture.source_label || "手动导入" }}<b>·</b
+                  >{{ date(capture.start_time) }} —
+                  {{ date(capture.end_time, true) }}</span
+                >
+              </div>
+              <span class="badge green"><i class="status-dot" />已完成</span
+              ><button
+                class="text-button change-capture"
+                @click="view = 'history'"
+              >
+                切换批次<Icon name="down" :size="14" />
+              </button>
+            </section>
+            <section class="metrics" aria-label="批次摘要">
+              <article class="metric-card">
+                <div class="metric-title">
+                  数据包总数<span class="metric-icon"
+                    ><Icon name="network" :size="18"
+                  /></span>
+                </div>
+                <div class="metric-value">
+                  {{ number(capture.total_packet_count) }}<small>包</small>
+                </div>
+                <div class="metric-foot">
+                  <span class="tiny-dot" />{{
+                    number(capture.analyzed_packet_count)
+                  }}
+                  包纳入流统计
+                </div>
+              </article>
+              <article class="metric-card">
+                <div class="metric-title">
+                  原始帧总流量<span class="metric-icon"
+                    ><Icon name="pulse" :size="18"
+                  /></span>
+                </div>
+                <div class="metric-value">
+                  {{ bytes(capture.total_byte_count).split(" ")[0]
+                  }}<small>{{
+                    bytes(capture.total_byte_count).split(" ")[1]
+                  }}</small>
+                </div>
+                <div class="metric-foot">按抓包记录中的原始帧长统计</div>
+              </article>
+              <article class="metric-card">
+                <div class="metric-title">
+                  双向会话<span class="metric-icon"
+                    ><Icon name="dashboard" :size="18"
+                  /></span>
+                </div>
+                <div class="metric-value">
+                  {{ number(capture.flow_count) }}<small>组</small>
+                </div>
+                <div class="metric-foot">按批次内双向五元组聚合</div>
+              </article>
+              <article class="metric-card">
+                <div class="metric-title">
+                  采集持续时间<span class="metric-icon"
+                    ><Icon name="clock" :size="18"
+                  /></span>
+                </div>
+                <div class="metric-value">{{ duration }}<small>秒</small></div>
+                <div class="metric-foot">首包至末包的时间跨度</div>
+              </article>
+            </section>
+            <div class="capture-context">
+              <Icon name="info" :size="15" /><span
+                >本机 IP：<strong>{{
+                  capture.local_ips.join("、") || "未指定，方向记为未知"
+                }}</strong
+                ><span class="context-divider">|</span>未纳入统计：{{
+                  number(capture.skipped_packet_count)
+                }}
+                包<span v-if="!capture.raw_available" class="context-divider"
+                  >|</span
+                ><span v-if="!capture.raw_available"
+                  >原始文件已清理，汇总结果保留</span
+                ></span
+              >
+            </div>
+
+            <section
+              class="panel traffic-panel"
+              aria-labelledby="traffic-title"
+            >
+              <div class="panel-header">
+                <div>
+                  <h2 id="traffic-title">
+                    流量趋势<span class="label-subtle">1 秒粒度</span>
+                  </h2>
+                  <p>按每个包的实际采集时间统计</p>
+                </div>
+                <div class="chart-controls">
+                  <select
+                    v-model="trafficDirection"
+                    aria-label="曲线包方向"
+                    @change="run(() => loadTraffic())"
+                  >
+                    <option value="">全部包方向</option>
+                    <option
+                      v-for="(label, key) in directions"
+                      :key="key"
+                      :value="key"
+                    >
+                      {{ label }}
+                    </option>
+                  </select>
+                  <div class="segmented" aria-label="曲线计数">
+                    <button
+                      :class="{ active: metric === 'bytes' }"
+                      @click="metric = 'bytes'"
+                    >
+                      流量</button
+                    ><button
+                      :class="{ active: metric === 'packets' }"
+                      @click="metric = 'packets'"
+                    >
+                      包数
+                    </button>
+                  </div>
+                </div>
+              </div>
+              <form class="time-range" @submit.prevent="applyRange()">
+                <Icon name="clock" :size="15" /><label
+                  >开始<input
+                    v-model="range.start"
+                    type="datetime-local"
+                    step="1"
+                    aria-label="开始时间" /></label
+                ><span>至</span
+                ><label
+                  >结束<input
+                    v-model="range.end"
+                    type="datetime-local"
+                    step="1"
+                    aria-label="结束时间（不含）" /></label
+                ><button class="text-button" type="submit">应用</button
+                ><button
+                  class="text-button muted"
+                  type="button"
+                  @click="applyRange(true)"
+                >
+                  全部时间</button
+                ><span class="timezone">{{ timezone }}</span>
+              </form>
+              <div
+                class="chart-wrap"
+                :class="{ updating: trafficLoading }"
+                :aria-busy="trafficLoading"
+              >
+                <TrafficChart :points="traffic?.items || []" :metric="metric" />
+              </div>
+              <div class="chart-footer">
+                <span
+                  ><i class="legend-dot" />{{
+                    trafficDirection
+                      ? directions[trafficDirection as Direction]
+                      : "全部包方向"
+                  }}<b>·</b>当前页 {{ number(visiblePackets) }} 包<b>·</b>峰值
+                  {{ bytes(peak) }} / s</span
+                >
+                <div
+                  v-if="traffic && traffic.total > traffic.limit"
+                  class="pagination compact"
+                >
+                  <button
+                    class="icon-button"
+                    :disabled="traffic.offset === 0 || trafficLoading"
+                    aria-label="上一时段"
+                    @click="
+                      run(() => loadTraffic(traffic!.offset - traffic!.limit))
+                    "
+                  >
+                    ‹</button
+                  ><span
+                    >{{ traffic.offset + 1 }}–{{
+                      Math.min(traffic.offset + traffic.limit, traffic.total)
+                    }}
+                    / {{ traffic.total }} 秒</span
+                  ><button
+                    class="icon-button"
+                    :disabled="
+                      traffic.offset + traffic.limit >= traffic.total ||
+                      trafficLoading
+                    "
+                    aria-label="下一时段"
+                    @click="
+                      run(() => loadTraffic(traffic!.offset + traffic!.limit))
+                    "
+                  >
+                    ›
+                  </button>
+                </div>
+                <span v-else class="muted">覆盖范围内的空秒补零</span>
+              </div>
+            </section>
+
+            <section class="panel flows-panel" aria-labelledby="flows-title">
+              <div class="panel-header">
+                <div>
+                  <h2 id="flows-title">
+                    双向会话<span class="count-pill">{{
+                      number(flows.total)
+                    }}</span>
+                  </h2>
+                  <p>A / B 端点稳定排序，方向按 TCP SYN 发起方判定</p>
+                </div>
+                <span class="label-subtle">IPv4 / IPv6 · TCP / UDP</span>
+              </div>
+              <form class="flow-filters" @submit.prevent="applyFilters">
+                <div class="search-field">
+                  <Icon name="search" :size="17" /><input
+                    v-model="filters.ip"
+                    placeholder="筛选 IP 地址"
+                    aria-label="筛选 IP 地址"
+                  />
+                </div>
+                <input
+                  v-model="filters.port"
+                  class="port-input"
+                  inputmode="numeric"
+                  placeholder="端口"
+                  aria-label="筛选端口"
+                /><select v-model="filters.protocol" aria-label="筛选协议">
+                  <option value="">全部协议</option>
+                  <option>TCP</option>
+                  <option>UDP</option></select
+                ><select
+                  v-model="filters.direction"
+                  aria-label="筛选会话发起方向"
+                >
+                  <option value="">全部发起方向</option>
+                  <option
+                    v-for="(label, key) in directions"
+                    :key="key"
+                    :value="key"
+                  >
+                    {{ label }}
+                  </option></select
+                ><button
+                  class="button small"
+                  type="submit"
+                  :disabled="flowLoading"
+                >
+                  <Icon name="filter" :size="15" />筛选</button
+                ><button
+                  v-if="activeFilters"
+                  type="button"
+                  class="text-button"
+                  @click="resetFilters"
+                >
+                  重置 {{ activeFilters }}
+                </button>
+              </form>
+              <div
+                class="table-scroll"
+                :class="{ updating: flowLoading }"
+                :aria-busy="flowLoading"
+              >
+                <table class="flow-table">
+                  <thead>
+                    <tr>
+                      <th>协议</th>
+                      <th>端点 A / 端点 B</th>
+                      <th>会话发起方向</th>
+                      <th class="numeric">A → B</th>
+                      <th class="numeric">B → A</th>
+                      <th class="numeric">总流量</th>
+                      <th>首包 / 末包</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="flow in flows.items" :key="flow.flow_id">
+                      <td>
+                        <span
+                          class="protocol-badge"
+                          :class="flow.protocol.toLowerCase()"
+                          >{{ flow.protocol }}</span
+                        >
+                      </td>
+                      <td class="endpoints">
+                        <div>
+                          <i>A</i><span>{{ flow.a_ip }}</span
+                          ><small>:{{ flow.a_port }}</small>
+                        </div>
+                        <div>
+                          <i>B</i><span>{{ flow.b_ip }}</span
+                          ><small>:{{ flow.b_port }}</small>
+                        </div>
+                      </td>
+                      <td>
+                        <span class="direction" :class="flow.direction"
+                          ><i />{{ directions[flow.direction] }}</span
+                        >
+                      </td>
+                      <td class="numeric">
+                        <strong>{{ number(flow.a_to_b_packets) }} 包</strong
+                        ><small>{{ bytes(flow.a_to_b_bytes) }}</small>
+                      </td>
+                      <td class="numeric">
+                        <strong>{{ number(flow.b_to_a_packets) }} 包</strong
+                        ><small>{{ bytes(flow.b_to_a_bytes) }}</small>
+                      </td>
+                      <td class="numeric total-bytes">
+                        {{ bytes(flow.byte_count) }}
+                      </td>
+                      <td class="flow-time">
+                        <div>{{ date(flow.start_time, true) }}</div>
+                        <small>{{ date(flow.end_time, true) }}</small>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+                <div v-if="!flows.items.length" class="empty">
+                  {{
+                    flowLoading
+                      ? "正在查询…"
+                      : "没有符合条件的双向会话，请调整筛选条件。"
+                  }}
+                </div>
+              </div>
+              <div class="table-footer">
+                <span
+                  >共 {{ number(flows.total) }} 组会话<span v-if="flows.total"
+                    >，当前 {{ flows.offset + 1 }}–{{
+                      Math.min(flows.offset + flows.limit, flows.total)
+                    }}</span
+                  ></span
+                >
+                <div class="pagination">
+                  <button
+                    :disabled="flows.offset === 0 || flowLoading"
+                    aria-label="上一页会话"
+                    @click="run(() => loadFlows(flows.offset - flows.limit))"
+                  >
+                    ‹</button
+                  ><span
+                    >{{ Math.floor(flows.offset / flows.limit) + 1 }} /
+                    {{
+                      Math.max(1, Math.ceil(flows.total / flows.limit))
+                    }}</span
+                  ><button
+                    :disabled="
+                      flows.offset + flows.limit >= flows.total || flowLoading
+                    "
+                    aria-label="下一页会话"
+                    @click="run(() => loadFlows(flows.offset + flows.limit))"
+                  >
+                    ›
+                  </button>
+                </div>
+              </div>
+            </section>
+            <div class="analysis-note">
+              <Icon
+                name="info"
+                :size="14"
+              />曲线统计包方向，列表筛选会话发起方向；两者独立计算。未指定本机
+              IP、未捕获握手或发起方冲突时，方向为未知。
+            </div>
+          </template>
+        </template>
+
+        <section v-else-if="view === 'history'" class="panel history-panel">
+          <div class="panel-header">
+            <div>
+              <h2>
+                已完成的分析<span class="count-pill">{{ history.total }}</span>
+              </h2>
+              <p>各批次独立计数，分析结果持久保存</p>
+            </div>
+            <button class="button small" @click="run(() => loadHistory())">
+              <Icon name="refresh" :size="15" />刷新
+            </button>
+          </div>
+          <div class="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>抓包文件</th>
+                  <th>来源 / 本机 IP</th>
+                  <th class="numeric">数据包</th>
+                  <th class="numeric">双向会话</th>
+                  <th>导入时间</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="item in history.items" :key="item.capture_id">
+                  <td>
+                    <div class="history-filename">
+                      <Icon name="file" :size="20" />
+                      <div>
+                        <strong>{{ item.filename }}</strong><small
+                          >{{ bytes(item.file_size) }} ·
+                          {{
+                            item.raw_available ? "原包已保留" : "原包已清理"
+                          }}</small
+                        >
+                      </div>
+                    </div>
+                  </td>
+                  <td>
+                    <div>{{ item.source_label || "手动导入" }}</div>
+                    <small>{{
+                      item.local_ips.join("、") || "未指定本机 IP"
+                    }}</small>
+                  </td>
+                  <td class="numeric">{{ number(item.total_packet_count) }}</td>
+                  <td class="numeric">{{ number(item.flow_count) }}</td>
+                  <td>{{ date(item.created_at) }}</td>
+                  <td>
+                    <button
+                      class="text-button"
+                      @click="selectCapture(item.capture_id)"
+                    >
+                      查看分析<Icon name="arrow" :size="15" />
+                    </button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+            <div v-if="!history.items.length" class="empty">
+              还没有已完成的批次，导入抓包文件开始分析。
+            </div>
+          </div>
+          <div class="table-footer">
+            <span>共 {{ history.total }} 个批次</span>
+            <div class="pagination">
+              <button
+                :disabled="history.offset === 0"
+                aria-label="上一页批次"
+                @click="run(() => loadHistory(history.offset - history.limit))"
+              >
+                ‹</button
+              ><span
+                >{{ Math.floor(history.offset / history.limit) + 1 }} /
+                {{
+                  Math.max(1, Math.ceil(history.total / history.limit))
+                }}</span
+              ><button
+                :disabled="history.offset + history.limit >= history.total"
+                aria-label="下一页批次"
+                @click="run(() => loadHistory(history.offset + history.limit))"
+              >
+                ›
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <section v-else class="panel tasks-panel">
+          <div class="panel-header">
+            <div>
+              <h2>
+                全部导入任务<span class="count-pill">{{ jobs.total }}</span>
+              </h2>
+              <p>等待解析 → 正在解析 → 导入完成 · 自动刷新</p>
+            </div>
+            <button class="button small" @click="run(() => loadJobs())">
+              <Icon name="refresh" :size="15" />刷新
+            </button>
+          </div>
+          <div class="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>文件 / 任务 ID</th>
+                  <th>导入状态</th>
+                  <th class="numeric">已读取包数</th>
+                  <th>创建时间</th>
+                  <th>结果</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="job in jobs.items" :key="job.import_id">
+                  <td>
+                    <strong>{{ job.filename }}</strong><small class="job-id">{{
+                      job.import_id
+                    }}</small>
+                  </td>
+                  <td>
+                    <span
+                      class="badge"
+                      :class="
+                        job.status === 'failed'
+                          ? 'red'
+                          : job.status === 'completed'
+                            ? 'green'
+                            : 'amber'
+                      "
+                      ><span
+                        v-if="job.status === 'analyzing'"
+                        class="spinner tiny"
+                      />{{ states[job.status] }}</span
+                    >
+                  </td>
+                  <td class="numeric">{{ number(job.processed_packets) }}</td>
+                  <td>{{ date(job.created_at) }}</td>
+                  <td>
+                    <button
+                      v-if="job.capture_id"
+                      class="text-button"
+                      @click="selectCapture(job.capture_id)"
+                    >
+                      查看分析<Icon name="arrow" :size="15" /></button
+                    ><span v-else-if="job.error" class="job-error">{{
+                      job.error.message
+                    }}</span
+                    ><span v-else class="muted">解析完成后可查询</span>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+            <div v-if="!jobs.items.length" class="empty">暂无导入任务。</div>
+          </div>
+          <div class="table-footer">
+            <span>共 {{ jobs.total }} 个任务</span>
+            <div class="pagination">
+              <button
+                :disabled="jobs.offset === 0"
+                aria-label="上一页任务"
+                @click="run(() => loadJobs(jobs.offset - jobs.limit))"
+              >
+                ‹</button
+              ><span
+                >{{ Math.floor(jobs.offset / jobs.limit) + 1 }} /
+                {{ Math.max(1, Math.ceil(jobs.total / jobs.limit)) }}</span
+              ><button
+                :disabled="jobs.offset + jobs.limit >= jobs.total"
+                aria-label="下一页任务"
+                @click="run(() => loadJobs(jobs.offset + jobs.limit))"
+              >
+                ›
+              </button>
+            </div>
+          </div>
+        </section>
+        <footer class="page-footer">
+          <span><Icon name="pulse" :size="15" />流量观测台</span
+          ><span>离线解析 · 历史留存 · 按需回溯</span>
+        </footer>
+      </main>
+    </div>
+    <Teleport to="body"
+      ><div v-if="showUpload" class="modal-backdrop" @click.self="closeUpload">
+        <section
+          ref="modal"
+          class="upload-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="upload-title"
+          tabindex="-1"
+          @keydown="trapFocus"
+        >
+          <div class="modal-header">
+            <span class="eyebrow">IMPORT CAPTURE</span
+            ><button
+              class="icon-button"
+              :disabled="uploadBusy"
+              aria-label="关闭导入窗口"
+              @click="closeUpload"
+            >
+              <Icon name="close" />
+            </button>
+          </div>
+          <h2 id="upload-title">导入抓包文件</h2>
+          <p class="modal-description">
+            上传后自动解析，生成独立的历史分析批次。
+          </p>
+          <form @submit.prevent="upload">
+            <input
+              ref="fileInput"
+              class="visually-hidden"
+              type="file"
+              accept=".pcap,.pcapng"
+              :disabled="uploadBusy"
+              tabindex="-1"
+              @change="fileChange"
+            /><button
+              type="button"
+              class="dropzone"
+              :class="{ dragging, 'has-file': file }"
+              :disabled="uploadBusy"
+              @click="fileInput?.click()"
+              @dragover.prevent="dragging = true"
+              @dragleave.prevent="dragging = false"
+              @drop.prevent="dropFile"
+            >
+              <span class="dropzone-icon"
+                ><Icon :name="file ? 'file' : 'upload'" :size="27" /></span
+              ><strong>{{ file?.name || "点击选择文件，或拖拽到这里" }}</strong
+              ><small>{{
+                file
+                  ? bytes(file.size) + " · 点击重新选择"
+                  : `PCAP / PCAPNG · 最大 ${bytes(health?.limits.max_upload_bytes || 134217728)}`
+              }}</small></button
+            ><label class="form-label"
+              >来源标签<span>可选</span
+              ><input
+                v-model="sourceLabel"
+                maxlength="120"
+                placeholder="例如：服务器日常流量"
+                :disabled="uploadBusy" /></label
+            ><label class="form-label"
+              >本机 IP<span>可选</span
+              ><input
+                v-model="localIps"
+                placeholder="例如：172.18.19.4，多个 IP 用逗号分隔"
+                :disabled="uploadBusy"
+            /></label>
+            <p class="field-help">
+              用于识别入站、出站方向。未指定或无法判定时，方向记为未知。
+            </p>
+            <div v-if="uploadError" class="notice error" role="alert">
+              {{ uploadError }}
+            </div>
+            <div class="retention-note">
+              <Icon name="info" :size="16" /><span
+                >原始文件保留
+                {{ health?.limits.raw_retention_days || 7 }} 天，或在
+                {{ bytes(health?.limits.raw_quota_bytes || 1073741824) }}
+                配额不足时提前清理；汇总结果持续保留。</span
+              >
+            </div>
+            <div class="modal-actions">
+              <button
+                type="button"
+                class="button"
+                :disabled="uploadBusy"
+                @click="closeUpload"
+              >
+                取消</button
+              ><button
+                type="submit"
+                class="button primary"
+                :disabled="!file || uploadBusy"
+              >
+                <span v-if="uploadBusy" class="spinner" /><Icon
+                  v-else
+                  name="upload"
+                  :size="17"
+                />{{ uploadBusy ? "正在上传…" : "开始导入" }}
+              </button>
+            </div>
+          </form>
+        </section>
+      </div></Teleport
+    >
+  </div>
+</template>
