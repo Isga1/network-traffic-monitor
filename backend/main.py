@@ -27,6 +27,8 @@ from .capture import CaptureService, capture_interfaces, dumpcap_health
 from .capture_api import create_capture_router
 from .nodes import NodeGateway, create_node_router
 from .service import ImportService, maintain_storage, recover_orphan_files
+from .removal import CaptureReadLease, create_removal_router, recover_removals
+from .insights import create_insights_router
 
 logger = logging.getLogger(__name__)
 MAGIC = {b"\xd4\xc3\xb2\xa1", b"\xa1\xb2\xc3\xd4", b"\x4d\x3c\xb2\xa1", b"\xa1\xb2\x3c\x4d", b"\x0a\x0d\x0d\x0a"}
@@ -51,12 +53,14 @@ class UploadBodyLimit:
         await self.app(scope, limited_receive, send)
 
 
-def capture_summary(row) -> dict:
+def capture_summary(row, removal=None) -> dict:
+    pending = removal is not None and removal["state"] == "pending"
     return {
         "capture_id": row["id"], "import_id": row["import_id"], "filename": row["filename"],
         "source_type": row["source_type"], "source_label": row["source_label"], "interface": row["interface"],
         "local_ips": json.loads(row["local_ips"]), "file_size": row["file_size"],
-        "raw_available": row["raw_path"] is not None, "status": row["status"],
+        "raw_available": row["raw_path"] is not None and not pending, "status": row["status"],
+        "removal_pending": pending, "removal_mode": removal["mode"] if pending else None,
         "packet_index_status": row["packet_index_status"], "packet_index_error": row["packet_index_error"],
         "alert_count": row["alert_count"],
         **{name: utc(row[name]) for name in ("created_at", "completed_at", "start_time", "end_time")},
@@ -82,6 +86,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         (settings.data_dir / "captures").mkdir(parents=True, exist_ok=True)
         database.initialize()
         database.recover_interrupted()
+        recover_removals(settings, database)
         recover_orphan_files(settings, database)
         application.state.tshark = check_tshark(settings.tshark_path)
         if not application.state.tshark["available"]:
@@ -121,9 +126,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await application.state.gateway.close()
             application.state.imports.close()
 
-    app = FastAPI(title="流量观测台" if settings.mode == "panel" else "流量采集 Agent", version="0.3.0", lifespan=lifespan,
-                  description="离线与远程采集、多节点查询、协议与字节分析和秒级阈值告警。")
+    app = FastAPI(title="流量观测台" if settings.mode == "panel" else "流量采集 Agent", version="0.4.0", lifespan=lifespan,
+                  description="离线与远程采集、多节点查询、协议与字节双向定位、协议分布、批次清理和秒级阈值告警。")
     app.add_middleware(UploadBodyLimit, max_bytes=settings.max_upload_bytes + 1024**2)
+    app.add_middleware(CaptureReadLease, database=database)
     if settings.mode == "agent":
         app.add_middleware(AgentAuthorization, token=settings.agent_token)
         original_openapi = app.openapi
@@ -258,7 +264,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             total = connection.execute("SELECT COUNT(*) FROM captures WHERE status='completed'").fetchone()[0]
             rows = connection.execute("SELECT * FROM captures WHERE status='completed' "
                                       "ORDER BY created_at DESC, id LIMIT ? OFFSET ?", (limit, offset)).fetchall()
-        return {"items": [capture_summary(row) for row in rows], "total": total, "limit": limit, "offset": offset}
+            removals = {row["capture_id"]: row for row in connection.execute("SELECT * FROM capture_removals WHERE state='pending'")}
+        return {"items": [capture_summary(row, removals.get(row["id"])) for row in rows], "total": total, "limit": limit, "offset": offset}
 
     @app.get("/api/v1/captures/{capture_id}", response_model=CaptureSummary, tags=["历史批次"])
     def get_capture(capture_id: str):
@@ -334,6 +341,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "coverage_start": utc(first), "coverage_end": utc(last), "interval_seconds": 1}
 
     app.include_router(create_packet_router(settings, database, completed_capture))
+    app.include_router(create_removal_router(settings, database))
+    app.include_router(create_insights_router(database, completed_capture))
     app.include_router(create_alert_router(database, completed_capture))
     if settings.mode == "agent":
         app.include_router(create_capture_router(app))

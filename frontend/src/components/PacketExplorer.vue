@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { onUnmounted, reactive, ref, watch } from "vue";
+import { computed, nextTick, onUnmounted, reactive, ref, watch } from "vue";
 import Icon from "./AppIcon.vue";
 import ProtocolTree from "./ProtocolTree.vue";
 import HexView from "./HexView.vue";
+import ResizeHandle from "./ResizeHandle.vue";
 import {
   APIError,
   request,
@@ -36,6 +37,39 @@ const filters = reactive({
   end: "",
 });
 const applied = reactive({ ...filters });
+const layout = reactive({
+  listHeight: 340,
+  treeHeight: 380,
+  hexHeight: 302,
+  split: 50,
+});
+try {
+  const saved = JSON.parse(
+    localStorage.getItem("monitor.packet.layout.v1") || "{}",
+  );
+  for (const name of [
+    "listHeight",
+    "treeHeight",
+    "hexHeight",
+    "split",
+  ] as const) {
+    const value = saved[name];
+    if (typeof value === "number" && Number.isFinite(value))
+      layout[name] = Math.max(
+        name === "split" ? 30 : 240,
+        Math.min(name === "split" ? 70 : 720, value),
+      );
+  }
+} catch {
+  /* Browser storage may be disabled. */
+}
+watch(layout, () => {
+  try {
+    localStorage.setItem("monitor.packet.layout.v1", JSON.stringify(layout));
+  } catch {
+    /* Session still works without persistence. */
+  }
+});
 const packets = ref<Page<PacketSummary>>({
   items: [],
   total: 0,
@@ -51,9 +85,49 @@ const selected = ref<PacketSummary | null>(null),
 const data = ref<Uint8Array | null>(null),
   selectedField = ref<ProtocolNode | null>(null);
 const selectionRevision = ref(0);
+const selectedByte = ref<number | null>(null);
+const protocolScroll = ref<HTMLElement | null>(null);
+const packetList = ref<HTMLElement | null>(null);
+const byteCandidates = computed(() => {
+  const hits: ProtocolNode[] = [];
+  const offset = selectedByte.value;
+  if (offset == null) return hits;
+  function walk(nodes: ProtocolNode[]) {
+    for (const node of nodes) {
+      if (
+        node.byte_mapping.available &&
+        node.position != null &&
+        node.length &&
+        offset! >= node.position &&
+        offset! < node.position + node.length
+      )
+        hits.push(node);
+      walk(node.children);
+    }
+  }
+  walk(detail.value?.protocol_tree || []);
+  return hits.sort((a, b) => (a.length || 0) - (b.length || 0));
+});
 function selectField(field: ProtocolNode) {
   selectedField.value = field;
   selectionRevision.value++;
+}
+async function locateField(field: ProtocolNode) {
+  selectField(field);
+  await nextTick();
+  const parent = protocolScroll.value;
+  const target = parent?.querySelector<HTMLElement>(".selected");
+  if (parent && target) {
+    const delta =
+      target.getBoundingClientRect().top - parent.getBoundingClientRect().top;
+    if (delta < 0 || delta + target.offsetHeight > parent.clientHeight)
+      parent.scrollTop += delta - 30;
+  }
+}
+function selectByte(offset: number) {
+  selectedByte.value = offset;
+  if (byteCandidates.value.length === 1)
+    void locateField(byteCandidates.value[0]!);
 }
 const detailBusy = ref(false),
   bytesBusy = ref(false),
@@ -86,6 +160,7 @@ function resetSelection() {
   detail.value = null;
   data.value = null;
   selectedField.value = null;
+  selectedByte.value = null;
 }
 async function readPacket<T>(
   read: () => Promise<T>,
@@ -133,6 +208,7 @@ async function choose(packet: PacketSummary) {
   detail.value = null;
   data.value = null;
   selectedField.value = null;
+  selectedByte.value = null;
   detailError.value = "";
   bytesError.value = "";
   detailBusy.value = true;
@@ -176,6 +252,8 @@ async function load(offset = 0) {
     );
     if (current !== version || disposed) return;
     packets.value = result;
+    await nextTick();
+    if (packetList.value) packetList.value.scrollTop = 0;
     if (
       !result.items.some(
         (packet) => packet.packet_id === selected.value?.packet_id,
@@ -366,6 +444,13 @@ onUnmounted(() => {
     <template v-if="!indexing && !unavailable && !error">
       <div
         class="table-scroll packet-list"
+        :style="{
+          height: layout.listHeight + 'px',
+          minHeight: layout.listHeight + 'px',
+        }"
+        ref="packetList"
+        tabindex="0"
+        aria-label="数据包列表滚动区"
         :class="{ updating: busy }"
         :aria-busy="busy"
       >
@@ -433,6 +518,14 @@ onUnmounted(() => {
           {{ busy ? "正在查询数据包…" : "没有符合条件的数据包，请调整筛选。" }}
         </div>
       </div>
+      <ResizeHandle
+        axis="y"
+        :value="layout.listHeight"
+        :min="240"
+        :max="720"
+        label="调整数据包列表高度"
+        @change="layout.listHeight = $event"
+      />
       <div class="table-footer">
         <span
           >共 {{ number(packets.total) }} 个包<span v-if="packets.total">
@@ -442,6 +535,13 @@ onUnmounted(() => {
           ></span
         >
         <div class="pagination">
+          <button
+            :disabled="!packets.offset || busy"
+            aria-label="首页数据包"
+            @click="load(0)"
+          >
+            «
+          </button>
           <button
             :disabled="!packets.offset || busy"
             aria-label="上一页数据包"
@@ -457,6 +557,18 @@ onUnmounted(() => {
             @click="load(packets.offset + packets.limit)"
           >
             ›
+          </button>
+          <button
+            :disabled="packets.offset + packets.limit >= packets.total || busy"
+            aria-label="末页数据包"
+            @click="
+              load(
+                Math.floor(Math.max(0, packets.total - 1) / packets.limit) *
+                  packets.limit,
+              )
+            "
+          >
+            »
           </button>
         </div>
       </div>
@@ -490,35 +602,83 @@ onUnmounted(() => {
         <Icon name="refresh" :size="15" />重新读取
       </button>
     </div>
-    <div class="packet-inspector-grid">
+    <div
+      class="packet-inspector-grid"
+      :style="{ '--protocol-width': layout.split + '%' }"
+    >
       <div class="protocol-pane">
         <h3>协议字段<span>点击字段定位捕获字节</span></h3>
-        <div v-if="detailBusy" class="empty">
-          <span class="spinner" /> 正在读取协议字段…
+        <div
+          class="protocol-content"
+          :style="{ height: layout.treeHeight + 'px' }"
+        >
+          <div v-if="detailBusy" class="empty">
+            <span class="spinner" /> 正在读取协议字段…
+          </div>
+          <div v-else-if="detailError" class="notice error" role="alert">
+            {{ detailError }}
+          </div>
+          <div
+            v-else-if="detail"
+            ref="protocolScroll"
+            class="protocol-scroll"
+            style="height: 100%"
+            tabindex="0"
+            aria-label="协议树滚动区"
+          >
+            <ProtocolTree
+              :nodes="detail.protocol_tree"
+              :selected="selectedField"
+              @select="selectField"
+            />
+          </div>
         </div>
-        <div v-else-if="detailError" class="notice error" role="alert">
-          {{ detailError }}
-        </div>
-        <ProtocolTree
-          v-else-if="detail"
-          :nodes="detail.protocol_tree"
-          :selected="selectedField"
-          @select="selectField"
+        <ResizeHandle
+          axis="y"
+          :value="layout.treeHeight"
+          :min="240"
+          :max="720"
+          label="调整协议树高度"
+          @change="layout.treeHeight = $event"
         />
       </div>
+      <ResizeHandle
+        axis="x"
+        :value="layout.split"
+        :min="30"
+        :max="70"
+        percent
+        label="调整协议与字节宽度"
+        @change="layout.split = $event"
+      />
       <div class="bytes-pane">
         <h3>捕获字节<span>16 字节 / 行</span></h3>
-        <div v-if="bytesBusy" class="empty">
-          <span class="spinner" /> 正在读取捕获字节…
+        <div
+          class="bytes-content"
+          :style="{ height: layout.hexHeight + 90 + 'px' }"
+        >
+          <div v-if="bytesBusy" class="empty">
+            <span class="spinner" /> 正在读取捕获字节…
+          </div>
+          <div v-else-if="bytesError" class="notice error" role="alert">
+            {{ bytesError }}
+          </div>
+          <HexView
+            v-else-if="data"
+            :data="data"
+            :field="selectedField"
+            :selection-revision="selectionRevision"
+            :scroll-height="layout.hexHeight"
+            @select-byte="selectByte"
+          />
         </div>
-        <div v-else-if="bytesError" class="notice error" role="alert">
-          {{ bytesError }}
-        </div>
-        <HexView
-          v-else-if="data"
-          :data="data"
-          :field="selectedField"
-          :selection-revision="selectionRevision"
+        <ResizeHandle
+          axis="y"
+          :value="layout.hexHeight"
+          :min="240"
+          :max="720"
+          label="调整 Hex 视图高度"
+          @change="layout.hexHeight = $event"
         />
       </div>
     </div>
@@ -527,6 +687,7 @@ onUnmounted(() => {
         ><code>{{ selectedField.name || "字段" }}</code
         ><span
           v-if="
+            selectedField.byte_mapping.available &&
             selectedField.position != null &&
             selectedField.length &&
             selectedField.position >= 0 &&
@@ -534,11 +695,40 @@ onUnmounted(() => {
           "
           >偏移 {{ selectedField.position }} · 长度
           {{ selectedField.length }} B</span
-        ><span v-else>该字段没有可定位的捕获字节</span></template
+        ><span v-else>{{
+          selectedField.byte_mapping.reason || "该字段没有可定位的捕获字节"
+        }}</span>
+        <span v-if="selectedField.byte_mapping.bit_positions.length"
+          >位索引
+          {{
+            selectedField.byte_mapping.bit_positions.join("、")
+          }}（从所选范围最高位 0 开始），高亮其所在字节</span
+        ></template
       ><span v-else
         >展开协议树查看字段；Hex / ASCII
         直接取自原始抓包，不补齐未捕获内容。</span
       >
+    </div>
+    <div v-if="selectedByte != null" class="byte-candidates" role="status">
+      <strong
+        >字节 {{ selectedByte }} 的字段候选（{{
+          byteCandidates.length
+        }}）</strong
+      >
+      <span v-if="!byteCandidates.length"
+        >没有可靠的协议字段映射，可直接查看原始字节。</span
+      >
+      <div class="candidate-list">
+        <button
+          v-for="(node, index) in byteCandidates"
+          :key="index"
+          class="button small"
+          @click="locateField(node)"
+        >
+          {{ node.name || "协议字段" }} · 偏移 {{ node.position }} /
+          {{ node.length }} B
+        </button>
+      </div>
     </div>
   </section>
 </template>

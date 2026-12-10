@@ -14,6 +14,8 @@ export interface Capture {
   local_ips: string[];
   file_size: number;
   raw_available: boolean;
+  removal_pending: boolean;
+  removal_mode: "raw" | "batch" | null;
   packet_index_status:
     "pending" | "indexing" | "ready" | "unavailable" | "failed";
   packet_index_error: string | null;
@@ -88,10 +90,45 @@ export interface ProtocolNode {
   position: number | null;
   length: number | null;
   attributes: Record<string, string>;
+  byte_mapping: {
+    available: boolean;
+    reason: string | null;
+    bit_positions: number[];
+  };
   children: ProtocolNode[];
 }
 export interface PacketDetail extends PacketSummary {
   protocol_tree: ProtocolNode[];
+}
+export interface InsightCount {
+  name: string;
+  packet_count: number;
+  byte_count: number;
+}
+export interface CaptureInsights {
+  capture_id: string;
+  total_packet_count: number;
+  total_byte_count: number;
+  capture_total_packet_count: number;
+  capture_total_byte_count: number;
+  distribution: InsightCount[];
+  classification_order: string[];
+  classification_version: string;
+  distribution_exclusive: boolean;
+  remote_hosts: InsightCount[];
+  remote_ports: InsightCount[];
+  remote_hosts_remainder: Omit<InsightCount, "name">;
+  remote_ports_remainder: Omit<InsightCount, "name">;
+  remote_packet_count: number;
+  unassigned_packet_count: number;
+  local_ips: string[];
+  hierarchy: (InsightCount & {
+    path: string;
+    parent: string | null;
+    depth: number;
+  })[];
+  filtered: boolean;
+  byte_basis: string;
 }
 export class APIError extends Error {
   constructor(
@@ -151,6 +188,7 @@ export interface NodeInfo {
   health: Health | null;
 }
 export interface CaptureJob {
+  result_deleted: boolean;
   job_id: string;
   request_id: string;
   status:

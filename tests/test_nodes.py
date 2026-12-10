@@ -63,6 +63,10 @@ def test_two_node_isolation_queries_packets_and_local_availability(network, base
     assert raw.headers["content-type"] == "application/octet-stream"
     assert panel.get(roots[0] + f"/captures/{ca['capture_id']}/alerts").json()["total"] > 0
     assert panel.get(roots[1] + f"/captures/{cb['capture_id']}/alerts").json()["total"] == 0
+    ia = panel.get(roots[0] + f"/captures/{ca['capture_id']}/insights").json()
+    ib = panel.get(roots[1] + f"/captures/{cb['capture_id']}/insights").json()
+    assert ia['total_packet_count'] == 1379 and ib['total_packet_count'] == 1
+    assert sum(row['packet_count'] for row in ia['distribution']) == 1379
     assert panel.get(f"/api/v1/captures/{local['capture_id']}").status_code == 200
     node = panel.post("/api/v1/nodes", json={"name": "offline", "base_url": "https://offline.test", "token": "z" * 32}).json()
     assert panel.get(f"/api/v1/nodes/{node['node_id']}/health").status_code == 503
@@ -85,6 +89,20 @@ def test_node_credentials_rotation_and_safe_registry(network):
     panel.delete(root)
     assert panel.get(root + "/health").status_code == 404
     assert a.get("/api/v1/captures").status_code == 200
+
+
+def test_node_raw_and_batch_removal_are_scoped_and_idempotent(network, baseline):
+    panel, a, b, nodes, *_ = network
+    job_a, job_b = import_file(a, baseline), import_file(b, baseline)
+    root = f"/api/v1/nodes/{nodes[0]['node_id']}/captures/{job_a['capture_id']}"
+    assert panel.delete(root + '/raw').json()['status'] == 'completed'
+    assert not panel.get(root).json()['raw_available']
+    assert panel.get(root + '/flows').json()['total'] == 36
+    assert panel.get(root + '/packets').status_code == 410
+    assert panel.delete(root).json()['status'] == 'completed'
+    assert panel.delete(root).json()['already_completed']
+    assert panel.get(root).status_code == 404
+    assert b.get(f"/api/v1/captures/{job_b['capture_id']}/packets").json()['total'] == 1379
 
 
 def test_node_registration_validation(client):

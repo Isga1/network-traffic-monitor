@@ -536,7 +536,7 @@ onUnmounted(() => {
                   job.stop_requested && job.status === "capturing"
                     ? "正在停止"
                     : captureStates[job.status]
-                }}</span><small v-if="job.end_reason === 'stopped'"
+                }}</span><small v-if="job.result_deleted">分析结果已删除</small><small v-if="job.end_reason === 'stopped'"
                 >手动停止后完成解析</small
               >
             </td>

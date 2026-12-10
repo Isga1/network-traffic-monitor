@@ -39,6 +39,8 @@ class CaptureSummary(BaseModel):
     local_ips: list[str]
     file_size: int
     raw_available: bool
+    removal_pending: bool = False
+    removal_mode: Literal["raw", "batch"] | None = None
     packet_index_status: Literal["pending", "indexing", "ready", "unavailable", "failed"]
     packet_index_error: str | None
     status: ImportState
@@ -116,6 +118,7 @@ class ProtocolNode(BaseModel):
     position: int | None
     length: int | None
     attributes: dict[str, str]
+    byte_mapping: dict
     children: list["ProtocolNode"] = Field(default_factory=list)
 
 

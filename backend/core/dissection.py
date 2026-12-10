@@ -1,5 +1,6 @@
 """On-demand, bounded TShark dissection; raw bytes remain in the source capture."""
 import json
+import re
 import subprocess
 import tempfile
 import threading
@@ -51,11 +52,28 @@ class PacketDissector:
                     return int(element.get(name, ""))
                 except ValueError:
                     return None
+            position, length = integer("pos"), integer("size")
+            name = element.get("name", "")
+            generated = element.get("generated", "").lower() in ("true", "1")
+            external = element.get("datasource", element.get("data_source", "0")) != "0"
+            reliable = position is not None and position >= 0 and length is not None and length > 0
+            reliable = reliable and not generated and not external and "reassembled" not in name
+            if element.tag != "proto" and not element.get("value") and not element.get("unmaskedvalue"):
+                reliable = False
+            bit_pattern = re.match(r"^([01. ]+)\s*=", element.get("showname", ""))
+            bit_positions = []
+            if bit_pattern and reliable:
+                pattern = bit_pattern[1].replace(" ", "")
+                # PDML may show a 16-bit mask for a one-byte field; use the trailing byte.
+                pattern = pattern[-length * 8:]
+                bit_positions = [index for index, value in enumerate(pattern) if value in "01"]
+            mapping = {"available": bool(reliable), "reason": None if reliable else "派生、重组、无捕获字节或缺少可靠偏移的字段不可定位",
+                       "bit_positions": bit_positions}
             return {"kind": "protocol" if element.tag == "proto" else "field",
                     "name": element.get("name", ""),
                     "label": element.get("showname") or element.get("show") or element.get("name", ""),
                     "display_value": element.get("show"), "raw_value": element.get("value"),
-                    "position": integer("pos"), "length": integer("size"),
+                    "position": position, "length": length, "byte_mapping": mapping,
                     "attributes": dict(element.attrib),
                     "children": [convert(child) for child in element if child.tag in ("proto", "field")]}
         try:
@@ -63,7 +81,25 @@ class PacketDissector:
             packet = document.find("packet")
             if packet is None:
                 raise ValueError("packet missing")
-            return [convert(element) for element in packet if element.tag == "proto" and element.get("name") != "geninfo"]
+            nodes = [convert(element) for element in packet if element.tag == "proto" and element.get("name") != "geninfo"]
+            caplen = packet.find("./proto[@name='geninfo']/field[@name='caplen']")
+            captured_length = int(caplen.get("show")) if caplen is not None else None
+            def validate(node, parent_reliable=True):
+                mapping = node["byte_mapping"]
+                available = mapping["available"] and parent_reliable
+                if captured_length is not None and node["position"] is not None and node["length"] is not None:
+                    available = available and node["position"] + node["length"] <= captured_length
+                if not available:
+                    mapping.update(available=False, reason="派生、重组、超出捕获范围或缺少可靠偏移的字段不可定位", bit_positions=[])
+                # Zero-length synthetic groups need not invalidate real child fields.
+                inherit = (parent_reliable and "reassembled" not in node["name"]
+                           and node["attributes"].get("generated", "").lower() not in ("true", "1")
+                           and node["attributes"].get("datasource", node["attributes"].get("data_source", "0")) == "0")
+                for child in node["children"]:
+                    validate(child, inherit)
+            for node in nodes:
+                validate(node)
+            return nodes
         except (ET.ParseError, ValueError, RecursionError) as error:
             raise AnalysisError("INVALID_DISSECTION", "TShark 返回了无效或过深的协议字段") from error
 

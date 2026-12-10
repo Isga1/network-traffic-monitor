@@ -1,8 +1,10 @@
 # 基于 Python 和 Wireshark 的网络流量分析与异常检测系统
 
-已完成 P0、P0.5 和三期 P1：离线分析、逐包协议与字节查询、独立 Agent 远程采集、多节点查询和秒级阈值告警。Vue 3 + TypeScript 提供中文面板，Python + FastAPI 调用 dumpcap / TShark，面板和每个 Agent 各自保存 SQLite 与原包。
+已完成 P0、P0.5、P1 和 P2.0：离线分析、独立 Agent 采集、多节点与阈值告警、批次清理、字段与字节双向定位、可调整工作区、协议分布与 Top N 图表。Vue 3 + TypeScript 提供中文面板，Python + FastAPI 调用 dumpcap / TShark，面板和每个 Agent 各自保存 SQLite 与原包。当前版本 **0.4.0**。
 
 需求依据：[开发工作表](document/network-traffic-workplan.md)、[接口设计](document/network-traffic-backend-api.md)。交付记录：[P0](document/p0-delivery.md)、[P0.5](document/p05-delivery.md)、[P1](document/p1-delivery.md)。三期规则范围已确认采用 Web/API 管理每秒包数、字节数及包方向阈值；应用层请求聚合、邮件和 webhook 后续扩展。
+
+本次范围依照[下一轮工作表](document/next-iteration-workplan.md)先交付 **P2.0**，详见 [P2.0 交付与验收](document/p20-delivery.md)。持续采集、分层存储和安装器属于后续 P2.1；检测规则和面板认证属于 P2.2。
 
 ## 启动
 
@@ -73,6 +75,28 @@ Linux 的回环设备通常为 `lo`；应使用 `/api/v1/capture/interfaces` 返
 
 规则修改会产生新版本，旧告警保留快照；删除规则不删除旧告警。同批次、同规则版本、同秒窗口重复评估不会重复新增。节点间的规则与告警独立保存，面板不会把一个节点的规则自动同步到其他节点。
 
+## 批次清理与包分析工作区
+
+在当前来源的“历史批次”中分别选择“清理原包”或“删除批次”。确认框显示来源、文件名、批次 ID 与影响范围。清理原包删除文件和逐包索引，保留流、秒桶、告警及已保存的协议统计；删除整个批次则级联删除全部分析结果与告警。采集任务的 request_id 和历史保留，结果标记为 `result_deleted`，重复启动原请求仍返回原任务。
+
+正在导入、解析、采集、建立索引或被查询的批次返回 409。删除前先提交持久化清理记录；文件或数据库操作失败返回 503，历史中显示“清理待恢复”，可重复提交同一操作，服务启动和定期清理也会恢复。已完成的重复删除安全返回原结果，不删除其他批次。清理状态的查询不会返回未完成删除的正常分析结果。
+
+包列表、协议树与 Hex 可独立滚动；拖动分隔条调整三者高度，桌面上还能调整协议树和 Hex 的宽度比例。分隔条可聚焦后用方向键调整，Home / End 到达边界；布局保存在当前浏览器，刷新后恢复。首页/末页按钮可直接定位边界页，末页少量记录仍保留列表工作区高度。
+
+点击 Hex 或 ASCII 字节可查看所有命中的协议字段候选，选择后展开并定位协议树。字段仍可反向高亮对应字节；位字段显示从所选范围最高位 0 开始的位索引。派生、重组、外部数据源或超出捕获范围的字段明确提示不可定位，不把其偏移当作真实字节映射。
+
+## 协议分布与 Top N
+
+分析页新增“协议分布与 Top N”，默认 Top 10、按原始帧字节数排序，可切换包数和 Top 5 / 20 / 50。协议分布、远端主机与端口均支持**饼图和柱状图**、图例开关、缩放、平移及 PNG / CSV 导出；柱状图还支持轴滑块和 Ctrl＋滚轮，窄屏可开启纵向滚动。精确计数表提供键盘可访问的数据入口，CSV 包含来源、完整批次 ID、筛选条件和两种计数。
+
+互斥分类优先级已确认：**DNS → HTTP → QUIC → TLS → TCP → UDP → ICMP → ARP → 其他／未知**。mDNS 归 DNS，HTTP/2、HTTP/3 归 HTTP，SSL 归 TLS，ICMPv6 归 ICMP；每个捕获帧只计一次，包含未纳入流统计的帧。仅根据实际解码层分类，不用端口推测 HTTPS。未知与其他类别即使为零也保留在图例和数据表中。单独的“协议层级统计（非互斥）”逐层计数，不能将各层相加作为总量。
+
+远端排行只统计**恰有一个端点匹配批次本机 IP**的包，远端端口是该远端实际使用的端口，区分 TCP / UDP。未指定本机 IP 时不猜测远端；两端均匹配或均不匹配的包单独报告无法归属数。Top N 外的已归属流量显示为“其余远端”，便于对账。
+
+支持 IP、端口、解码协议、包方向和时间范围筛选。新批次的整批分布在解析成功事务内持久化，原包清理后仍可查看；筛选需要逐包索引，已清理时给出明确提示。旧批次有完整索引时可补建；此前已失去原包及索引且没有保存分布的批次，不会从流表伪造应用协议分布。
+
+图标使用本地打包的 [Lucide Vue 包](https://lucide.dev/guide/vue/getting-started)，图表按 [ECharts 模块方式](https://echarts.apache.org/handbook/en/basics/import/)打包并在打开统计页时加载；页面不访问在线图标或图表 CDN。
+
 ## 使用与验收
 
 1. 点击“导入抓包文件”，选择 `document/testdata/tcp-baseline.pcapng`。
@@ -116,6 +140,9 @@ Linux 的回环设备通常为 `lo`；应使用 `/api/v1/capture/interfaces` 返
 | GET | `/captures/{capture_id}/packets` | `start`、`end`、`flow_id`、`ip`、`port`、`protocol`、`direction`、`limit`、`offset`；默认每页 50，最多 200 |
 | GET | `/captures/{capture_id}/packets/{packet_id}` | 包摘要、原始帧长、捕获长度，以及包含字段名称、显示值、原始值、偏移、长度和子节点的协议树 |
 | GET | `/captures/{capture_id}/packets/{packet_id}/bytes` | `application/octet-stream`，返回实际捕获字节；`X-Frame-Length` / `X-Captured-Length` 响应头说明两种长度 |
+| DELETE | `/captures/{capture_id}/raw` | 清理原包与逐包索引，保留汇总和告警；重复安全 |
+| DELETE | `/captures/{capture_id}` | 删除整个批次及告警；重复安全，任务历史标记结果已删除 |
+| GET | `/captures/{capture_id}/insights` | `metric=bytes/packets`、`top_n=1..50`；支持 `ip/port/protocol/direction/start/end`，返回互斥分类、协议层级、远端排行与余量 |
 | GET / POST | `/alert-rules` | 列出或创建当前实例的阈值规则 |
 | PUT / DELETE | `/alert-rules/{rule_id}` | 全量更新、启停或删除规则 |
 | GET | `/captures/{capture_id}/alerts` | 分页只读查询历史告警 |
@@ -169,7 +196,7 @@ curl.exe http://127.0.0.1:8765/api/v1/captures
 
 启动时、每小时及上传前执行原包清理。过期原包被删除；配额不足时按导入时间从最早的已结束批次回收原包。导入、索引补建和包查询正在使用的文件受到保护，空间仍不足则返回 507。清理同步删除对应逐包索引，保留任务、流和时间桶，摘要的 `raw_available` 变为 `false`。1 GiB 配额仅约束原包，SQLite 的索引和汇总另占磁盘空间。
 
-升级时自动迁移 SQLite schema 至 v3，增加节点、采集任务、规则、告警与汇总告警计数；仍为保留原包的旧批次补建包索引，不改变 capture_id、flow_id 或原有统计。摘要的 `packet_index_status` 为 `pending / indexing / ready / unavailable / failed`，索引失败信息见 `packet_index_error`；中断的补建任务在重启后继续重建。
+升级时自动迁移 SQLite schema 至 v4，在既有节点、采集任务、规则与告警之上增加持久化清理记录、协议统计快照和任务结果删除标记；仍为保留原包的旧批次补建包索引，不改变 capture_id、flow_id 或原有统计。摘要的 `packet_index_status` 为 `pending / indexing / ready / unavailable / failed`，索引失败信息见 `packet_index_error`；中断的补建任务在重启后继续重建。`removal_pending / removal_mode` 说明尚待恢复的清理操作。
 
 新导入的包索引以每批 500 行暂存在临时 SQLite 文件中，成功后与流、时间桶和状态一起事务提交，避免将全部包留在 Python 内存；失败时清理暂存文件。详情与字节按需从原包读取，每个服务最多并发两个 TShark 包查询，单次输出上限 16 MiB，不额外保存原始字节副本。快速切换包遇到查询繁忙时，页面会在总超时内最多重试 4 次；切换选包会取消等待。
 
@@ -203,6 +230,8 @@ $env:RUN_LIVE_CAPTURE_TESTS = '1'
 ```
 
 该用例只向本机测试端口发送自建 UDP 数据，并分别验证按时结束与手动停止。
+
+P2.0 新增删除占用与恢复、数据库级联、字段可靠映射、位字段、协议分类及端点统计测试。TShark 调用性能可通过 `.venv/Scripts/python.exe scripts/benchmark-packets.py` 复现，默认生成临时 10 万包文件并分别读取首末包，结果写入 `artifacts/p20-packet-benchmark.json`。本期保留并发与输出限制，缓存和分段索引优化仍按 P2.2 推进。
 
 浏览器测试需要正在运行的服务与 Google Chrome：
 

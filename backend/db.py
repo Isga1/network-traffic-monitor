@@ -97,6 +97,7 @@ CREATE TABLE IF NOT EXISTS capture_jobs (
     status TEXT NOT NULL CHECK(status IN ('queued','capturing','analyzing','completed','failed','cancelled')),
     capture_id TEXT REFERENCES captures(id),
     stop_requested INTEGER NOT NULL DEFAULT 0,
+    result_deleted INTEGER NOT NULL DEFAULT 0,
     end_reason TEXT,
     error_code TEXT,
     error_message TEXT
@@ -129,7 +130,16 @@ CREATE TABLE IF NOT EXISTS alerts (
     UNIQUE(capture_id, rule_id, rule_revision, window_start)
 );
 CREATE INDEX IF NOT EXISTS alerts_capture_time ON alerts(capture_id, window_start);
-PRAGMA user_version = 3;
+CREATE TABLE IF NOT EXISTS capture_removals (
+    capture_id TEXT PRIMARY KEY, mode TEXT NOT NULL CHECK(mode IN ('raw','batch')),
+    state TEXT NOT NULL CHECK(state IN ('pending','completed')), raw_path TEXT,
+    error TEXT, created_at REAL NOT NULL, updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS capture_insights (
+    capture_id TEXT PRIMARY KEY REFERENCES captures(id) ON DELETE CASCADE,
+    summary_json TEXT NOT NULL
+);
+PRAGMA user_version = 4;
 """
 
 
@@ -143,6 +153,11 @@ class Database:
     @contextmanager
     def file_lease(self, capture_id: str):
         with self.raw_lock:
+            with self.connect() as connection:
+                pending = connection.execute("SELECT 1 FROM capture_removals WHERE capture_id=? AND state='pending'", (capture_id,)).fetchone()
+            if pending:
+                from .http_utils import APIError
+                raise APIError(409, "CAPTURE_REMOVAL_PENDING", "该批次正在清理，完成后可重试查询")
             self.raw_readers[capture_id] = self.raw_readers.get(capture_id, 0) + 1
         try:
             yield
@@ -177,6 +192,9 @@ class Database:
                 connection.execute("ALTER TABLE captures ADD COLUMN packet_index_error TEXT")
             if "alert_count" not in columns:
                 connection.execute("ALTER TABLE captures ADD COLUMN alert_count INTEGER NOT NULL DEFAULT 0")
+            job_columns = {row["name"] for row in connection.execute("PRAGMA table_info(capture_jobs)")}
+            if "result_deleted" not in job_columns:
+                connection.execute("ALTER TABLE capture_jobs ADD COLUMN result_deleted INTEGER NOT NULL DEFAULT 0")
 
     def recover_interrupted(self):
         with self.connect() as connection:

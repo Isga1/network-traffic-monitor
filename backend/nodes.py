@@ -212,9 +212,17 @@ def create_node_router(app):
     async def capture(node_id: UUID, capture_id: UUID, request: Request):
         return await relay(node_id, request, f"/captures/{capture_id}")
 
+    @router.delete("/{node_id}/captures/{capture_id}")
+    async def delete_capture(node_id: UUID, capture_id: UUID, request: Request):
+        return await relay(node_id, request, f"/captures/{capture_id}", "DELETE")
+
+    @router.delete("/{node_id}/captures/{capture_id}/raw")
+    async def clear_raw(node_id: UUID, capture_id: UUID, request: Request):
+        return await relay(node_id, request, f"/captures/{capture_id}/raw", "DELETE")
+
     @router.get("/{node_id}/captures/{capture_id}/{resource}")
     async def resource(node_id: UUID, capture_id: UUID, resource: str, request: Request):
-        if resource not in ("flows", "traffic", "packets", "alerts"):
+        if resource not in ("flows", "traffic", "packets", "alerts", "insights"):
             raise APIError(404, "NOT_FOUND", "未找到节点查询接口")
         return await relay(node_id, request, f"/captures/{capture_id}/{resource}")
 

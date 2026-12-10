@@ -77,6 +77,7 @@ def job_summary(row) -> dict:
             "max_bytes": row["max_bytes"], "local_ips": json.loads(row["local_ips"]), "source_label": row["source_label"],
             "created_at": utc(row["created_at"]), "started_at": utc(row["started_at"]), "finished_at": utc(row["finished_at"]),
             "capture_id": row["capture_id"] if row["status"] == "completed" else None,
+            "result_deleted": bool(row["result_deleted"]),
             "stop_requested": bool(row["stop_requested"]), "end_reason": row["end_reason"],
             "error": {"code": row["error_code"], "message": row["error_message"]} if row["error_code"] else None}
 

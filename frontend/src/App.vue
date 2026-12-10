@@ -1,11 +1,23 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref } from "vue";
+import {
+  computed,
+  defineAsyncComponent,
+  nextTick,
+  onMounted,
+  onUnmounted,
+  reactive,
+  ref,
+} from "vue";
 import Icon from "./components/AppIcon.vue";
 import TrafficChart from "./components/TrafficChart.vue";
 import PacketExplorer from "./components/PacketExplorer.vue";
 import NodeManager from "./components/NodeManager.vue";
 import RuleManager from "./components/RuleManager.vue";
 import CaptureAlerts from "./components/CaptureAlerts.vue";
+import CaptureRemoval from "./components/CaptureRemoval.vue";
+const CaptureInsights = defineAsyncComponent(
+  () => import("./components/CaptureInsights.vue"),
+);
 import {
   request,
   query,
@@ -27,7 +39,9 @@ import {
 const view = ref<"analysis" | "history" | "tasks" | "nodes" | "rules">(
   "analysis",
 );
-const analysisTab = ref<"overview" | "packets" | "alerts">("overview");
+const analysisTab = ref<"overview" | "packets" | "alerts" | "insights">(
+  "overview",
+);
 const nodes = ref<NodeInfo[]>([]),
   sourceNodeId = ref("");
 const sourceName = computed(() =>
@@ -137,6 +151,44 @@ function showPackets(flowId: number | null = null) {
   analysisTab.value = "packets";
 }
 const recentCaptures = ref<Capture[]>([]);
+const removalTarget = ref<{
+  capture: Capture;
+  nodeId: string;
+  source: string;
+  mode: "raw" | "batch";
+} | null>(null);
+const removalNotice = ref("");
+function openRemoval(item: Capture, mode: "raw" | "batch") {
+  removalTarget.value = {
+    capture: item,
+    nodeId: sourceNodeId.value,
+    source: sourceName.value,
+    mode,
+  };
+}
+async function afterRemoval(mode: "raw" | "batch") {
+  const target = removalTarget.value;
+  removalTarget.value = null;
+  if (!target) return;
+  removalNotice.value = `${target.source}：${target.capture.filename} ${mode === "raw" ? "原包和包索引已清理，汇总与告警已保留" : "批次及其告警已删除"}`;
+  if (target.nodeId !== sourceNodeId.value) return;
+  if (target.capture.capture_id === selectedId.value) {
+    summaryVersion++;
+    capture.value = null;
+    selectedId.value = "";
+  }
+  const offset =
+    mode === "batch" && history.value.items.length === 1
+      ? Math.max(0, history.value.offset - history.value.limit)
+      : history.value.offset;
+  await run(async () => {
+    await loadHistory(offset);
+    if (offset) {
+      const latest = await request<Page<Capture>>(scoped("/captures?limit=4"));
+      recentCaptures.value = latest.items;
+    }
+  });
+}
 const health = ref<Health | null>(null);
 const connectionError = ref(""),
   error = ref("");
@@ -596,7 +648,7 @@ onUnmounted(() => {
             ></span
           >
         </div>
-        <div class="version">网络观测工作空间 <span>v0.3.0</span></div>
+        <div class="version">网络观测工作空间 <span>v0.4.0</span></div>
       </div>
     </aside>
 
@@ -856,6 +908,14 @@ onUnmounted(() => {
                 <Icon name="file" :size="16" />数据包浏览<span>{{
                   number(capture.total_packet_count)
                 }}</span>
+              </button>
+              <button
+                role="tab"
+                :aria-selected="analysisTab === 'insights'"
+                :class="{ active: analysisTab === 'insights' }"
+                @click="analysisTab = 'insights'"
+              >
+                <Icon name="chart" :size="16" />协议分布与 Top N
               </button>
               <button
                 role="tab"
@@ -1166,6 +1226,13 @@ onUnmounted(() => {
               :flow-id="packetFlowId"
               :api-prefix="apiPrefix"
             />
+            <CaptureInsights
+              v-else-if="analysisTab === 'insights'"
+              :key="sourceNodeId + capture.capture_id"
+              :capture-id="capture.capture_id"
+              :api-prefix="apiPrefix"
+              :source-name="sourceName"
+            />
             <CaptureAlerts
               v-else
               :key="sourceNodeId + capture.capture_id"
@@ -1189,6 +1256,9 @@ onUnmounted(() => {
               <Icon name="refresh" :size="15" />刷新
             </button>
           </div>
+          <p v-if="removalNotice" class="notice success" role="status">
+            {{ removalNotice }}
+          </p>
           <div class="table-scroll">
             <table>
               <thead>
@@ -1210,7 +1280,11 @@ onUnmounted(() => {
                         <strong>{{ item.filename }}</strong><small
                           >{{ bytes(item.file_size) }} ·
                           {{
-                            item.raw_available ? "原包已保留" : "原包已清理"
+                            item.removal_pending
+                              ? "清理待恢复，可重试"
+                              : item.raw_available
+                                ? "原包已保留"
+                                : "原包已清理"
                           }}</small
                         >
                       </div>
@@ -1232,6 +1306,23 @@ onUnmounted(() => {
                     >
                       查看分析<Icon name="arrow" :size="15" />
                     </button>
+                    <div class="history-actions">
+                      <button
+                        class="text-button"
+                        :disabled="
+                          (!item.raw_available && !item.removal_pending) ||
+                          item.removal_mode === 'batch'
+                        "
+                        @click="openRemoval(item, 'raw')"
+                      >
+                        <Icon name="eraser" :size="14" />清理原包</button
+                      ><button
+                        class="text-button danger-text"
+                        @click="openRemoval(item, 'batch')"
+                      >
+                        <Icon name="trash" :size="14" />删除批次
+                      </button>
+                    </div>
                   </td>
                 </tr>
               </tbody>
@@ -1474,5 +1565,14 @@ onUnmounted(() => {
         </section>
       </div></Teleport
     >
+    <CaptureRemoval
+      v-if="removalTarget"
+      :capture="removalTarget.capture"
+      :api-prefix="removalTarget.nodeId ? `/nodes/${removalTarget.nodeId}` : ''"
+      :source-name="removalTarget.source"
+      :mode="removalTarget.mode"
+      @close="removalTarget = null"
+      @removed="afterRemoval"
+    />
   </div>
 </template>

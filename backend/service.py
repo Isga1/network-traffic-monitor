@@ -9,6 +9,7 @@ from .core.analyzer import AnalysisError, analyze_capture
 from .db import Database
 from .packet_index import PacketStage
 from .alerts import evaluate_capture
+from .insights import save_insights, ensure_saved_insights
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +73,7 @@ class ImportService:
                         mapping = [(flow.index, flow_map[key]) for key, flow in analysis.flows.items()]
                         connection.execute("DELETE FROM packets WHERE capture_id=?", (capture_id,))
                         stage.publish(connection, capture_id, mapping)
+                        save_insights(connection, capture_id)
                         connection.execute("UPDATE captures SET packet_index_status='ready', packet_index_error=NULL WHERE id=?",
                                            (capture_id,))
             except Exception as error:
@@ -117,6 +119,7 @@ class ImportService:
                          analysis.analyzed_packets, analysis.total_bytes, analysis.analyzed_bytes,
                          len(analysis.flows), analysis.total_packets, capture_id))
                     evaluate_capture(connection, capture_id)
+                    save_insights(connection, capture_id)
         except Exception as error:
             if isinstance(error, AnalysisError):
                 code, message = error.code, str(error)
@@ -130,6 +133,8 @@ class ImportService:
 
 def maintain_storage(settings: Settings, database: Database, reserve_bytes: int = 0):
     with database.storage_lock:
+        from .removal import recover_removals
+        recover_removals(settings, database)
         return _maintain_storage(settings, database, reserve_bytes)
 
 
@@ -141,7 +146,7 @@ def _maintain_storage(settings: Settings, database: Database, reserve_bytes: int
     with database.connect() as connection:
         rows = connection.execute(
             "SELECT id, raw_path, created_at FROM captures WHERE raw_path IS NOT NULL "
-            "AND status IN ('completed','failed') ORDER BY created_at, id"
+            "AND status IN ('completed','failed') AND id NOT IN (SELECT capture_id FROM capture_removals WHERE state='pending') ORDER BY created_at, id"
         ).fetchall()
         active = connection.execute("SELECT c.raw_path, c.file_size, j.max_bytes, j.status AS job_status FROM captures c "
                                     "LEFT JOIN capture_jobs j ON j.capture_id=c.id AND j.status IN ('queued','capturing') "
@@ -159,6 +164,7 @@ def _maintain_storage(settings: Settings, database: Database, reserve_bytes: int
                 path = settings.data_dir / row["raw_path"]
                 expired = row["created_at"] < now - settings.raw_retention_days * 86400
                 if expired or used + reserve_bytes > settings.raw_quota_bytes or not path.exists():
+                    ensure_saved_insights(connection, row["id"])
                     if path.exists():
                         size = path.stat().st_size
                         path.unlink()

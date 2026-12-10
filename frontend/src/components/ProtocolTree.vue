@@ -1,16 +1,22 @@
 <script setup lang="ts">
 import type { ProtocolNode } from "../api";
-defineProps<{
+const props = defineProps<{
   nodes: ProtocolNode[];
   selected?: ProtocolNode | null;
   depth?: number;
 }>();
 defineEmits<{ select: [node: ProtocolNode] }>();
+function containsSelected(node: ProtocolNode): boolean {
+  return props.selected === node || node.children.some(containsSelected);
+}
 </script>
 <template>
   <ul class="protocol-tree" :class="{ nested: depth }">
     <li v-for="(node, index) in nodes" :key="`${node.name}-${index}`">
-      <details v-if="node.children.length" :open="!depth">
+      <details
+        v-if="node.children.length"
+        :open="!depth || containsSelected(node)"
+      >
         <summary
           :class="{ selected: selected === node }"
           @click="$emit('select', node)"

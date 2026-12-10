@@ -93,8 +93,9 @@ def test_saved_capture_reuses_analysis_and_hides_unfinished_result(agent, monkey
         assert release.wait(10)
         return analyze(*args)
     monkeypatch.setattr(agent.app.state.imports, "analyze_saved", pause)
+    payload = body()
     try:
-        first = agent.post("/api/v1/capture/jobs", json=body()).json()
+        first = agent.post("/api/v1/capture/jobs", json=payload).json()
         assert entered.wait(5)
         job = agent.get(f"/api/v1/capture/jobs/{first['job_id']}").json()
         assert job["status"] == "analyzing" and job["capture_id"] is None
@@ -110,6 +111,10 @@ def test_saved_capture_reuses_analysis_and_hides_unfinished_result(agent, monkey
     assert capture["total_packet_count"] == 1379 and capture["flow_count"] == 36
     assert agent.get(root + "/packets").json()["total"] == 1379
     assert len(agent.get(root + "/packets/1/bytes").content) == 1570
+    assert agent.delete(root).status_code == 200
+    deleted = agent.get(f"/api/v1/capture/jobs/{first['job_id']}").json()
+    assert deleted['result_deleted'] and deleted['capture_id'] is None
+    assert agent.post('/api/v1/capture/jobs', json=payload).json()['job_id'] == first['job_id']
 
 
 def test_capture_process_failure_is_durable(agent):
