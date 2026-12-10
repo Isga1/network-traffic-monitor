@@ -6,10 +6,14 @@ services:
     volumes:
       - monitor-data:/app/data
     environment:
+      MONITOR_MODE: "panel"
       MAX_UPLOAD_BYTES: "134217728"
       RAW_QUOTA_BYTES: "1073741824"
       RAW_RETENTION_DAYS: "7"
       ANALYSIS_TIMEOUT_SECONDS: "300"
+      PACKET_QUERY_TIMEOUT_SECONDS: "30"
+      NODE_TIMEOUT_SECONDS: "3"
+      NODE_QUERY_TIMEOUT_SECONDS: "45"
     init: true
     stop_grace_period: 6m
     restart: unless-stopped

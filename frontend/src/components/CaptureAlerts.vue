@@ -1,0 +1,178 @@
+<script setup lang="ts">
+import { onMounted, onUnmounted, ref } from "vue";
+import Icon from "./AppIcon.vue";
+import {
+  request,
+  query,
+  number,
+  date,
+  directions,
+  type Page,
+  type TrafficAlert,
+} from "../api";
+const props = defineProps<{ captureId: string; apiPrefix: string }>();
+const emit = defineEmits<{ manageRules: []; evaluated: [total: number] }>();
+const data = ref<Page<TrafficAlert>>({
+    items: [],
+    total: 0,
+    limit: 20,
+    offset: 0,
+  }),
+  error = ref(""),
+  busy = ref(false),
+  notice = ref("");
+const root = () => `${props.apiPrefix}/captures/${props.captureId}/alerts`;
+let disposed = false;
+onUnmounted(() => {
+  disposed = true;
+});
+const message = (reason: unknown) =>
+  reason instanceof Error ? reason.message : "告警查询失败";
+async function load(offset = 0) {
+  busy.value = true;
+  error.value = "";
+  try {
+    data.value = await request<Page<TrafficAlert>>(
+      root() + query({ limit: 20, offset }),
+    );
+  } catch (reason) {
+    error.value = message(reason);
+  } finally {
+    busy.value = false;
+  }
+}
+async function evaluate() {
+  busy.value = true;
+  error.value = "";
+  try {
+    const result = await request<{ new_alerts: number; total_alerts: number }>(
+      root() + "/evaluate",
+      { method: "POST" },
+    );
+    if (disposed) return;
+    notice.value = `本次新增 ${number(result.new_alerts)} 条告警，共 ${number(result.total_alerts)} 条`;
+    emit("evaluated", result.total_alerts);
+    await load();
+  } catch (reason) {
+    error.value = message(reason);
+  } finally {
+    busy.value = false;
+  }
+}
+onMounted(() => load());
+</script>
+<template>
+  <div v-if="error" class="notice error" role="alert">
+    <span>{{ error }}</span><button
+      class="text-button"
+      @click="load(data.offset)"
+    >
+      重试
+    </button>
+  </div>
+  <div v-if="notice" class="notice" role="status">{{ notice }}</div>
+  <section class="panel alerts-panel">
+    <div class="panel-header">
+      <div>
+        <h2>
+          批次告警<span class="count-pill">{{ number(data.total) }}</span>
+        </h2>
+        <p>触发窗口为 1 秒，观测值与流量曲线使用相同口径</p>
+      </div>
+      <div class="inline-actions">
+        <button class="button small" @click="emit('manageRules')">
+          管理规则</button
+        ><button
+          class="button primary small"
+          :disabled="busy"
+          @click="evaluate"
+        >
+          <Icon name="refresh" :size="15" />按当前规则评估
+        </button>
+      </div>
+    </div>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr>
+            <th>触发窗口</th>
+            <th>规则 / 版本</th>
+            <th>指标 / 方向</th>
+            <th class="numeric">观测值</th>
+            <th class="numeric">阈值</th>
+            <th>级别</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="alert in data.items" :key="alert.alert_id">
+            <td>
+              {{ date(alert.window_start)
+              }}<small>至 {{ date(alert.window_end, true) }}（不含）</small>
+            </td>
+            <td>
+              <strong>{{ alert.rule_name }}</strong><small
+                >版本 {{ alert.rule_revision }}</small
+              >
+            </td>
+            <td>
+              {{ alert.metric === "packets_per_second" ? "包/s" : "B/s"
+              }}<small>{{
+                alert.direction === "all"
+                  ? "全部方向"
+                  : directions[alert.direction]
+              }}</small>
+            </td>
+            <td class="numeric alert-observed">
+              {{ number(alert.observed_value) }}
+            </td>
+            <td class="numeric">
+              {{ alert.comparison === "gt" ? ">" : "≥" }}
+              {{ number(alert.threshold) }}
+            </td>
+            <td>
+              <span
+                class="badge"
+                :class="alert.severity === 'critical' ? 'red' : 'amber'"
+                >{{ alert.severity === "critical" ? "严重" : "警告" }}</span
+              >
+            </td>
+          </tr>
+        </tbody>
+      </table>
+      <div v-if="!data.items.length" class="empty">
+        {{
+          busy
+            ? "正在读取告警…"
+            : "当前批次暂无告警。可配置规则后评估历史数据。"
+        }}
+      </div>
+    </div>
+    <div class="table-footer">
+      <span>共 {{ number(data.total) }} 条告警</span>
+      <div class="pagination">
+        <button
+          :disabled="!data.offset || busy"
+          aria-label="上一页告警"
+          @click="load(data.offset - data.limit)"
+        >
+          ‹</button
+        ><span
+          >{{ Math.floor(data.offset / data.limit) + 1 }} /
+          {{ Math.max(1, Math.ceil(data.total / data.limit)) }}</span
+        ><button
+          :disabled="data.offset + data.limit >= data.total || busy"
+          aria-label="下一页告警"
+          @click="load(data.offset + data.limit)"
+        >
+          ›
+        </button>
+      </div>
+    </div>
+    <div class="rule-note">
+      <Icon
+        name="info"
+        :size="15"
+      />重复评估同一规则版本不会新增重复告警；历史告警快照持续保留。
+    </div>
+  </section>
+</template>

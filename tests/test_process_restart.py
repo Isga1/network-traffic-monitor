@@ -80,6 +80,9 @@ def test_persistence_across_real_server_processes(settings, baseline):
                     points = client.get(root + "/traffic").json()["items"]
                     assert sum(point["packet_count"] for point in points) == 1379
                     assert sum(point["byte_count"] for point in points) == 597372
+                    assert client.get(root).json()["packet_index_status"] == "ready"
+                    assert client.get(root + "/packets").json()["total"] == 1379
+                    assert len(client.get(root + "/packets/1/bytes").content) == 1570
         finally:
             stop.set()
             process.join(timeout=15)

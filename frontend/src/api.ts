@@ -14,6 +14,9 @@ export interface Capture {
   local_ips: string[];
   file_size: number;
   raw_available: boolean;
+  packet_index_status:
+    "pending" | "indexing" | "ready" | "unavailable" | "failed";
+  packet_index_error: string | null;
   created_at: string;
   start_time: string | null;
   end_time: string | null;
@@ -23,6 +26,7 @@ export interface Capture {
   total_byte_count: number;
   analyzed_byte_count: number;
   flow_count: number;
+  alert_count: number;
 }
 export interface ImportJob {
   import_id: string;
@@ -55,11 +59,80 @@ export interface TrafficPoint {
   packet_count: number;
   byte_count: number;
 }
+export interface PacketSummary {
+  packet_id: number;
+  capture_id: string;
+  timestamp: string;
+  timestamp_epoch: string;
+  frame_length: number;
+  captured_length: number;
+  source: string;
+  destination: string;
+  source_ip: string | null;
+  destination_ip: string | null;
+  source_port: number | null;
+  destination_port: number | null;
+  protocol: string;
+  transport_protocol: string | null;
+  protocols: string[];
+  info: string;
+  direction: Direction;
+  flow_id: number | null;
+}
+export interface ProtocolNode {
+  kind: "protocol" | "field";
+  name: string;
+  label: string;
+  display_value: string | null;
+  raw_value: string | null;
+  position: number | null;
+  length: number | null;
+  attributes: Record<string, string>;
+  children: ProtocolNode[];
+}
+export interface PacketDetail extends PacketSummary {
+  protocol_tree: ProtocolNode[];
+}
+export class APIError extends Error {
+  constructor(
+    message: string,
+    public code: string,
+    public status: number,
+  ) {
+    super(message);
+  }
+}
+async function checked(response: Response): Promise<Response> {
+  if (!response.ok) {
+    const body = await response.json();
+    const detail = body.error?.details
+      ?.map(
+        (item: { field: string; message: string }) =>
+          `${item.field}: ${item.message}`,
+      )
+      .join("；");
+    throw new APIError(
+      detail || body.error?.message || `请求失败（${response.status}）`,
+      body.error?.code || "HTTP_ERROR",
+      response.status,
+    );
+  }
+  return response;
+}
+export async function requestBytes(
+  path: string,
+  signal: AbortSignal,
+): Promise<Uint8Array> {
+  const response = await checked(await fetch(`/api/v1${path}`, { signal }));
+  return new Uint8Array(await response.arrayBuffer());
+}
 export interface TrafficPage extends Page<TrafficPoint> {
   coverage_start: string | null;
   coverage_end: string | null;
 }
 export interface Health {
+  mode: "panel" | "agent";
+  capture_ready: boolean;
   analysis_ready: boolean;
   tshark: { version: string | null; message: string | null };
   limits: {
@@ -68,6 +141,78 @@ export interface Health {
     raw_retention_days: number;
   };
 }
+export interface NodeInfo {
+  node_id: string;
+  name: string;
+  base_url: string;
+  reachability: string;
+  checked_at: string | null;
+  error: string | null;
+  health: Health | null;
+}
+export interface CaptureJob {
+  job_id: string;
+  request_id: string;
+  status:
+    "queued" | "capturing" | "analyzing" | "completed" | "failed" | "cancelled";
+  interface: string;
+  profile: string;
+  duration_seconds: number;
+  max_bytes: number;
+  local_ips: string[];
+  source_label: string;
+  created_at: string;
+  capture_id: string | null;
+  stop_requested: boolean;
+  end_reason: string | null;
+  error: { code: string; message: string } | null;
+}
+export interface CaptureInterface {
+  name: string;
+  index: number;
+  description: string;
+  addresses: string[];
+  loopback: boolean;
+}
+export interface CaptureOptions {
+  items: CaptureInterface[];
+  profiles: { name: string; filter: string }[];
+  limits: { duration_seconds: number; max_bytes: number };
+}
+export interface AlertRule {
+  rule_id: string;
+  name: string;
+  metric: "packets_per_second" | "bytes_per_second";
+  direction: "all" | Direction;
+  comparison: "gt" | "gte";
+  threshold: number;
+  severity: "warning" | "critical";
+  enabled: boolean;
+  revision: number;
+}
+export interface TrafficAlert {
+  alert_id: string;
+  capture_id: string;
+  rule_id: string;
+  rule_name: string;
+  rule_revision: number;
+  metric: string;
+  direction: "all" | Direction;
+  comparison: "gt" | "gte";
+  threshold: number;
+  observed_value: number;
+  severity: string;
+  window_start: string;
+  window_end: string;
+}
+export const captureStates = {
+  queued: "等待采集",
+  capturing: "正在采集",
+  analyzing: "正在解析",
+  completed: "已完成",
+  failed: "失败",
+  cancelled: "已取消",
+};
 export const directions = {
   inbound: "入站",
   outbound: "出站",
@@ -87,19 +232,7 @@ export async function request<T>(
     signal: AbortSignal.timeout(30000),
     ...options,
   });
-  const body = await response.json();
-  if (!response.ok) {
-    const detail = body.error?.details
-      ?.map(
-        (item: { field: string; message: string }) =>
-          `${item.field}: ${item.message}`,
-      )
-      .join("；");
-    throw new Error(
-      detail || body.error?.message || `请求失败（${response.status}）`,
-    );
-  }
-  return body as T;
+  return (await (await checked(response)).json()) as T;
 }
 export function query(
   values: Record<string, string | number | null | undefined>,

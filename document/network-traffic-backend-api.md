@@ -67,7 +67,20 @@
 | GET | `/nodes/{node_id}/captures/{capture_id}/packets/{packet_id}` | 节点抓包的单包协议字段、帧长和实际捕获长度 |
 | GET | `/nodes/{node_id}/captures/{capture_id}/packets/{packet_id}/bytes` | 节点抓包的实际捕获字节，供页面渲染 Hex 和 ASCII |
 
-P1 中已完成的节点抓包应复用 P0.5 的包列表、协议字段和 Hex 查询语义，并由 `node_id` 与 `capture_id` 确定数据归属。节点抓包尚未完成时只返回任务状态，不提供该批次的包级查询。阈值告警至少需要关联规则、触发时间窗、阈值、观测值和批次；通知渠道和规则管理接口另行明确。
+P1 中已完成的节点抓包复用 P0.5 的包列表、协议字段和 Hex 查询语义，并由 `node_id` 与 `capture_id` 确定数据归属。节点抓包尚未完成时只返回任务状态，不提供该批次的包级查询。用户已确认本期采用 Web/API 管理基础流量阈值，应用层请求聚合和通知渠道留待后续扩展。阈值告警关联规则版本、触发时间窗、阈值、观测值和批次。
+
+### P1 已实现的规则管理契约
+
+以下路径由面板和 Agent 分别操作各自的数据库；面板操作远程节点时，加上 `/nodes/{node_id}` 前缀。节点间不自动同步规则。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET / POST | `/alert-rules` | 列出或创建规则，创建返回 201 |
+| PUT / DELETE | `/alert-rules/{rule_id}` | 全量更新、启停或删除规则 |
+| GET | `/captures/{capture_id}/alerts` | 按窗口倒序分页查询历史快照 |
+| POST | `/captures/{capture_id}/alerts/evaluate` | 使用当前启用规则评估已保存的秒桶，返回本次新增数和累计数 |
+
+规则请求包含 `name`、`metric`（`packets_per_second / bytes_per_second`）、`direction`（`all / inbound / outbound / unknown`）、`comparison`（`gt / gte`）、正数 `threshold`、`severity`（`warning / critical`）和 `enabled`。修改规则递增 `revision`。新批次自动评估，历史批次可以手动评估；同批次、规则版本和 UTC 秒窗口设置唯一约束。告警保存不可变规则快照，删除规则或清理原包不删除已有告警。
 
 面板根据已登记的节点 ID 选定目的地址，使用节点专属凭据调用 Agent 的固定路由。抓包由 Agent 本地执行，面板无需节点的 SSH 权限。浏览器和 CLI 默认操作面板 API。CLI 可在有节点访问权限和凭据时直接调用 Agent。第一版优先使用可互通的管理网络和 HTTPS。节点只能主动连出时，可后续增加领任务通道。那时还需为历史查询单独提供回程通道，单靠领取任务的轮询接口无法直接转发查询。
 

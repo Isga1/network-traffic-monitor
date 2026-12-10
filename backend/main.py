@@ -1,11 +1,10 @@
 import asyncio
-import ipaddress
 import json
 import logging
 import math
 import time
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Literal
 from uuid import uuid4
@@ -20,15 +19,17 @@ from .config import ROOT, Settings
 from .core.analyzer import check_tshark
 from .db import Database
 from .models import CaptureSummary, Direction, FlowSummary, ImportStatus, Page, TrafficPage
+from .http_utils import APIError, normalize_ip, time_range, utc
+from .packet_api import create_packet_router
+from .alerts import create_alert_router
+from .auth import AgentAuthorization, SameOriginWrites
+from .capture import CaptureService, capture_interfaces, dumpcap_health
+from .capture_api import create_capture_router
+from .nodes import NodeGateway, create_node_router
 from .service import ImportService, maintain_storage, recover_orphan_files
 
 logger = logging.getLogger(__name__)
 MAGIC = {b"\xd4\xc3\xb2\xa1", b"\xa1\xb2\xc3\xd4", b"\x4d\x3c\xb2\xa1", b"\xa1\xb2\x3c\x4d", b"\x0a\x0d\x0d\x0a"}
-
-
-class APIError(Exception):
-    def __init__(self, status: int, code: str, message: str):
-        self.status, self.code, self.message = status, code, message
 
 
 class UploadBodyLimit:
@@ -50,34 +51,14 @@ class UploadBodyLimit:
         await self.app(scope, limited_receive, send)
 
 
-def utc(value: float | None) -> str | None:
-    return datetime.fromtimestamp(value, timezone.utc).isoformat().replace("+00:00", "Z") if value is not None else None
-
-
-def normalize_ip(value: str) -> str:
-    try:
-        return str(ipaddress.ip_address(value))
-    except ValueError as error:
-        raise APIError(422, "INVALID_IP", f"无效的 IP 地址：{value}") from error
-
-
-def time_range(start: datetime | None, end: datetime | None, whole_seconds: bool = False):
-    for value in (start, end):
-        if value is not None and (value.tzinfo is None or value.utcoffset() is None):
-            raise APIError(422, "INVALID_TIME", "时间必须包含时区，例如 2026-01-01T00:00:00Z")
-        if whole_seconds and value is not None and value.microsecond:
-            raise APIError(422, "INVALID_TIME", "秒级曲线的 start、end 必须对齐整秒")
-    if start and end and start >= end:
-        raise APIError(422, "INVALID_TIME_RANGE", "start 必须早于 end（end 不包含）")
-    return start.timestamp() if start else None, end.timestamp() if end else None
-
-
 def capture_summary(row) -> dict:
     return {
         "capture_id": row["id"], "import_id": row["import_id"], "filename": row["filename"],
         "source_type": row["source_type"], "source_label": row["source_label"], "interface": row["interface"],
         "local_ips": json.loads(row["local_ips"]), "file_size": row["file_size"],
         "raw_available": row["raw_path"] is not None, "status": row["status"],
+        "packet_index_status": row["packet_index_status"], "packet_index_error": row["packet_index_error"],
+        "alert_count": row["alert_count"],
         **{name: utc(row[name]) for name in ("created_at", "completed_at", "start_time", "end_time")},
         **{name: row[name] for name in ("total_packet_count", "analyzed_packet_count", "total_byte_count",
                                       "analyzed_byte_count", "flow_count")},
@@ -107,7 +88,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             logger.warning(application.state.tshark["message"])
         maintain_storage(settings, database)
         application.state.imports = ImportService(settings, database)
+        if application.state.tshark["available"]:
+            application.state.imports.backfill_existing()
         application.state.upload_lock = asyncio.Lock()
+        if settings.mode == "agent":
+            application.state.dumpcap = dumpcap_health(settings)
+            application.state.capture = CaptureService(settings, database, application.state.imports, application.state.tshark["available"])
+        else:
+            application.state.gateway = NodeGateway(settings, database)
 
         async def cleanup_loop():
             while True:
@@ -127,11 +115,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await cleanup
             except asyncio.CancelledError:
                 pass
+            if settings.mode == "agent":
+                application.state.capture.close()
+            else:
+                await application.state.gateway.close()
             application.state.imports.close()
 
-    app = FastAPI(title="流量观测台", version="0.1.0", lifespan=lifespan,
-                  description="P0：离线 PCAP/PCAPNG 导入、双向五元组与秒级流量分析。")
+    app = FastAPI(title="流量观测台" if settings.mode == "panel" else "流量采集 Agent", version="0.3.0", lifespan=lifespan,
+                  description="离线与远程采集、多节点查询、协议与字节分析和秒级阈值告警。")
     app.add_middleware(UploadBodyLimit, max_bytes=settings.max_upload_bytes + 1024**2)
+    if settings.mode == "agent":
+        app.add_middleware(AgentAuthorization, token=settings.agent_token)
+        original_openapi = app.openapi
+        def secured_openapi():
+            schema = original_openapi()
+            schema.setdefault("components", {}).setdefault("securitySchemes", {})["AgentBearer"] = {"type": "http", "scheme": "bearer"}
+            schema["security"] = [{"AgentBearer": []}]
+            return schema
+        app.openapi = secured_openapi
+    else:
+        app.add_middleware(SameOriginWrites)
     app.state.database, app.state.settings = database, settings
 
     @app.exception_handler(APIError)
@@ -166,9 +169,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/v1/health", tags=["系统"])
     def health():
         tool = app.state.tshark
-        return {"status": "ok" if tool["available"] else "degraded", "analysis_ready": tool["available"],
+        capture_ready, capture_error = False, None
+        if settings.mode == "agent":
+            try:
+                capture_ready = tool["available"] and app.state.dumpcap["available"] and bool(capture_interfaces(settings))
+            except APIError as error:
+                capture_error = error.message
+        return {"mode": settings.mode, "status": "ok" if tool["available"] else "degraded", "analysis_ready": tool["available"],
+                "capture_ready": capture_ready, "capture_error": capture_error,
+                "dumpcap": app.state.dumpcap if settings.mode == "agent" else None,
                 "tshark": tool, "limits": {"max_upload_bytes": settings.max_upload_bytes,
-                "raw_quota_bytes": settings.raw_quota_bytes, "raw_retention_days": settings.raw_retention_days}}
+                "raw_quota_bytes": settings.raw_quota_bytes, "raw_retention_days": settings.raw_retention_days,
+                "capture_max_seconds": settings.capture_max_seconds, "capture_max_bytes": settings.capture_max_bytes}}
 
     @app.post("/api/v1/imports", status_code=202, response_model=ImportStatus, tags=["离线导入"])
     async def upload_capture(file: UploadFile = File(...), local_ips: list[str] = Form(default=[]),
@@ -195,8 +207,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             target = settings.data_dir / raw_path
             async with app.state.upload_lock:
                 reserve_bytes = file.size if file.size is not None else settings.max_upload_bytes
-                if not maintain_storage(settings, database, reserve_bytes):
-                    raise APIError(507, "STORAGE_QUOTA_EXCEEDED", "原包存储配额不足，请稍后重试或增加配额")
+                with database.storage_lock:
+                    if not maintain_storage(settings, database, reserve_bytes):
+                        raise APIError(507, "STORAGE_QUOTA_EXCEEDED", "原包存储配额不足，请稍后重试或增加配额")
+                    with database.connect() as connection:
+                        connection.execute(
+                            "INSERT INTO captures (id,import_id,filename,source_label,local_ips,raw_path,file_size,created_at,status) "
+                            "VALUES (?,?,?,?,?,?,?,?,'queued')",
+                            (capture_id, import_id, filename, source_label.strip(), json.dumps(ips), raw_path, reserve_bytes, time.time()))
                 try:
                     size = 0
                     with target.open("xb") as output:
@@ -206,14 +224,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                 raise APIError(413, "FILE_TOO_LARGE", "文件超过单文件大小限制")
                             output.write(chunk)
                     with database.connect() as connection:
-                        connection.execute(
-                            "INSERT INTO captures (id, import_id, filename, source_label, local_ips, raw_path, "
-                            "file_size, created_at, status) VALUES (?,?,?,?,?,?,?,?, 'queued')",
-                            (capture_id, import_id, filename, source_label.strip(), json.dumps(ips), raw_path, size, time.time()),
-                        )
+                        connection.execute("UPDATE captures SET file_size=? WHERE id=?", (size, capture_id))
                         row = connection.execute("SELECT * FROM captures WHERE id=?", (capture_id,)).fetchone()
-                except Exception:
+                except BaseException:
                     target.unlink(missing_ok=True)
+                    with database.connect() as connection:
+                        connection.execute("DELETE FROM captures WHERE id=?", (capture_id,))
                     raise
                 app.state.imports.submit(capture_id, raw_path, ips)
             return import_summary(row)
@@ -317,9 +333,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"items": items, "total": total, "limit": limit, "offset": offset, "direction": direction,
                 "coverage_start": utc(first), "coverage_end": utc(last), "interval_seconds": 1}
 
+    app.include_router(create_packet_router(settings, database, completed_capture))
+    app.include_router(create_alert_router(database, completed_capture))
+    if settings.mode == "agent":
+        app.include_router(create_capture_router(app))
+    else:
+        app.include_router(create_node_router(app))
+
     # The production frontend and API share one origin; development uses Vite's proxy.
     frontend = ROOT / "frontend/dist"
-    if (frontend / "index.html").is_file():
+    if settings.mode == "panel" and settings.web_enabled and (frontend / "index.html").is_file():
         if (frontend / "assets").is_dir():
             app.mount("/assets", StaticFiles(directory=frontend / "assets"), name="assets")
 

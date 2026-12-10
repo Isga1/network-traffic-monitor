@@ -1,6 +1,6 @@
 from typing import Generic, Literal, TypeVar
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 Direction = Literal["inbound", "outbound", "unknown"]
 ImportState = Literal["queued", "analyzing", "completed", "failed"]
@@ -39,6 +39,8 @@ class CaptureSummary(BaseModel):
     local_ips: list[str]
     file_size: int
     raw_available: bool
+    packet_index_status: Literal["pending", "indexing", "ready", "unavailable", "failed"]
+    packet_index_error: str | None
     status: ImportState
     created_at: str
     completed_at: str | None
@@ -50,6 +52,7 @@ class CaptureSummary(BaseModel):
     total_byte_count: int
     analyzed_byte_count: int
     flow_count: int
+    alert_count: int
 
 
 class FlowSummary(BaseModel):
@@ -81,3 +84,40 @@ class TrafficPage(Page[TrafficPoint]):
     coverage_end: str | None
     direction: Direction | None
     interval_seconds: int = 1
+
+
+class PacketSummary(BaseModel):
+    packet_id: int
+    capture_id: str
+    timestamp: str
+    timestamp_epoch: str
+    frame_length: int
+    captured_length: int
+    source: str
+    destination: str
+    source_ip: str | None
+    destination_ip: str | None
+    source_port: int | None
+    destination_port: int | None
+    protocol: str
+    transport_protocol: str | None
+    protocols: list[str]
+    info: str
+    direction: Direction
+    flow_id: int | None
+
+
+class ProtocolNode(BaseModel):
+    kind: Literal["protocol", "field"]
+    name: str
+    label: str
+    display_value: str | None
+    raw_value: str | None
+    position: int | None
+    length: int | None
+    attributes: dict[str, str]
+    children: list["ProtocolNode"] = Field(default_factory=list)
+
+
+class PacketDetail(PacketSummary):
+    protocol_tree: list[ProtocolNode]

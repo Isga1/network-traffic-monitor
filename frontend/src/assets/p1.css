@@ -1,0 +1,338 @@
+.source-switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 15px;
+  border: 1px solid #e3ebe5;
+  border-radius: 7px;
+  background: #fbfdfb;
+  padding: 10px 15px;
+  margin: 0 0 19px;
+}
+.source-switch label {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  color: #688773;
+  font-size: 10px;
+}
+.source-switch select {
+  padding: 6px 10px;
+  font-size: 10px;
+  min-width: 170px;
+  max-width: 320px;
+  color: #52765e;
+}
+.source-switch > span {
+  color: #96aa9c;
+  font-size: 9px;
+}
+.inline-actions {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+}
+.node-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 13px;
+  padding: 0 22px 22px;
+}
+.node-card {
+  border: 1px solid #e5ece6;
+  border-radius: 8px;
+  overflow: hidden;
+  min-width: 0;
+}
+.node-card.selected {
+  border-color: #7fb296;
+  box-shadow: 0 0 0 2px #eaf4ee;
+}
+.node-card-select {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 17px;
+}
+.node-card-title {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  color: #5d826a;
+  font-size: 12px;
+}
+.node-card-title strong {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.node-card-title .badge {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.node-address {
+  display: block;
+  font-size: 10px;
+  color: #91a898;
+  margin: 11px 0 8px;
+  overflow-wrap: anywhere;
+}
+.node-capability {
+  display: block;
+  font-size: 9px;
+  color: #809b88;
+  line-height: 1.8;
+}
+.node-capability small {
+  display: block;
+  font-size: 8px;
+  color: #acb9af;
+}
+.node-card-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 13px;
+  background: #f9fbf9;
+  padding: 8px 14px;
+  border-top: 1px solid #edf2ee;
+}
+.node-card-actions .text-button {
+  font-size: 9px;
+}
+.node-registration,
+.capture-form,
+.rule-form {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 17px;
+  padding: 0 22px 23px;
+}
+.node-registration,
+.rule-form {
+  padding: 19px;
+  background: #f7fbf8;
+  border: 1px solid #e0ece4;
+  border-radius: 7px;
+  margin: 0 22px 22px;
+}
+.node-registration h3,
+.rule-form h3 {
+  grid-column: 1/-1;
+  font-size: 13px;
+  margin: 0;
+  color: #50765e;
+  font-weight: 500;
+}
+.node-registration label,
+.capture-form label,
+.rule-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 10px;
+  color: #7a9383;
+  min-width: 0;
+}
+.node-registration input,
+.capture-form input,
+.capture-form select,
+.rule-form input,
+.rule-form select {
+  width: 100%;
+  font-size: 11px;
+  padding: 10px;
+}
+.registration-actions,
+.capture-form-footer,
+.rule-form-footer {
+  grid-column: 1/-1;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 9px;
+}
+.registration-actions > span,
+.capture-form-footer > span,
+.rule-form-footer > span {
+  margin-right: auto;
+  font-size: 9px;
+  color: #9aae9f;
+  line-height: 1.8;
+}
+.capture-control,
+.capture-jobs {
+  margin-top: 21px;
+}
+.capture-form label:nth-child(4) {
+  grid-column: 1/3;
+}
+.capture-jobs table {
+  min-width: 720px;
+}
+.capture-jobs .badge {
+  font-size: 9px;
+}
+.capture-jobs .job-error {
+  max-width: 350px;
+}
+.capture-jobs td {
+  vertical-align: middle;
+}
+.rule-form .checkbox-label {
+  flex-direction: row;
+  align-items: center;
+  grid-column: 1/-1;
+}
+.rule-form .checkbox-label input {
+  width: 14px;
+  height: 14px;
+  accent-color: #167c61;
+}
+.rule-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 9px;
+  color: #94a99a;
+  line-height: 1.9;
+  padding: 13px 22px;
+  border-top: 1px solid #edf2ee;
+}
+.rule-note svg {
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+.rules-panel table {
+  min-width: 760px;
+}
+.rule-toggle {
+  border: 1px solid #e6ebe7;
+  border-radius: 5px;
+  padding: 5px 8px;
+  font-size: 9px;
+  background: #f6f8f6;
+  color: #9ca99f;
+}
+.rule-toggle.enabled {
+  color: #40805b;
+  border-color: #d9eadf;
+  background: #f0f8f2;
+}
+.alerts-panel table {
+  min-width: 780px;
+}
+.alert-observed {
+  color: #ad7551;
+  font-weight: 600;
+}
+.sidebar {
+  overflow-y: auto;
+}
+.sidebar-bottom {
+  flex-shrink: 0;
+}
+@media (max-width: 1100px) {
+  .node-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .node-registration,
+  .capture-form,
+  .rule-form {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .capture-form label:nth-child(4) {
+    grid-column: auto;
+  }
+  .source-switch > span {
+    max-width: 180px;
+    text-align: right;
+    line-height: 1.7;
+  }
+}
+@media (max-width: 600px) {
+  .source-switch {
+    padding: 9px 11px;
+    flex-wrap: wrap;
+    gap: 7px;
+    margin-bottom: 14px;
+  }
+  .source-switch label {
+    font-size: 9px;
+    gap: 6px;
+    width: 100%;
+  }
+  .source-switch select {
+    min-width: 0;
+    flex: 1;
+    max-width: none;
+  }
+  .source-switch > span {
+    font-size: 8px;
+    max-width: none;
+    text-align: left;
+  }
+  .node-grid {
+    padding: 0 13px 15px;
+    gap: 10px;
+  }
+  .node-card-select {
+    padding: 13px;
+  }
+  .node-card-title {
+    font-size: 11px;
+  }
+  .node-registration,
+  .capture-form,
+  .rule-form {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 13px;
+    padding: 15px;
+  }
+  .node-registration,
+  .rule-form {
+    margin: 0 13px 16px;
+  }
+  .capture-form {
+    padding: 0 13px 17px;
+  }
+  .registration-actions,
+  .capture-form-footer,
+  .rule-form-footer {
+    flex-wrap: wrap;
+  }
+  .registration-actions > span,
+  .capture-form-footer > span,
+  .rule-form-footer > span {
+    flex-basis: 100%;
+  }
+  .capture-control .panel-header {
+    align-items: flex-start;
+  }
+  .inline-actions {
+    gap: 6px;
+  }
+  .rules-panel .panel-header > .button {
+    font-size: 9px;
+  }
+  .alerts-panel .panel-header .button {
+    font-size: 9px;
+  }
+  .rule-note {
+    padding: 12px 13px;
+    font-size: 8px;
+  }
+  .analysis-tabs {
+    gap: 17px;
+  }
+  .analysis-tabs > button {
+    gap: 5px;
+    font-size: 10px;
+  }
+  .analysis-tabs > button > span {
+    font-size: 8px;
+    padding: 2px 4px;
+  }
+  .sidebar {
+    overflow-y: visible;
+  }
+}

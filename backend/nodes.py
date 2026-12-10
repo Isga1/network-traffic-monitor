@@ -1,0 +1,249 @@
+import asyncio
+import ipaddress
+import json
+import ssl
+import time
+from urllib.parse import urlsplit
+from uuid import UUID, uuid4
+
+import httpx
+from fastapi import APIRouter, Request, Response
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl
+
+from .http_utils import APIError, utc
+from .capture_api import StartCapture
+from .alerts import RuleBody
+
+
+class NodeBody(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    name: str = Field(min_length=1, max_length=80)
+    base_url: HttpUrl
+    token: str = Field(min_length=24, max_length=512, pattern=r"^[!-~]+$")
+
+
+class NodeUpdate(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    name: str = Field(min_length=1, max_length=80)
+    base_url: HttpUrl
+    token: str | None = Field(default=None, min_length=24, max_length=512, pattern=r"^[!-~]+$")
+
+
+def node_summary(row):
+    return {"node_id": row["id"], "name": row["name"], "base_url": row["base_url"], "token_configured": True,
+            "created_at": utc(row["created_at"]), "checked_at": utc(row["checked_at"]),
+            "reachability": row["reachability"], "error": row["health_error"],
+            "health": json.loads(row["health_json"]) if row["health_json"] else None}
+
+
+def node_url(value, settings):
+    text = str(value).rstrip("/")
+    parts = urlsplit(text)
+    if parts.username or parts.password or parts.query or parts.fragment or parts.path:
+        raise APIError(422, "INVALID_NODE_URL", "节点地址仅包含协议、主机和端口，不可包含路径、查询参数或凭据")
+    try:
+        loopback = ipaddress.ip_address(parts.hostname).is_loopback
+    except ValueError:
+        loopback = parts.hostname == "localhost"
+    if parts.scheme != "https" and not loopback and not settings.allow_insecure_node_http:
+        raise APIError(422, "HTTPS_REQUIRED", "远程节点须使用 HTTPS；本机回环地址可用 HTTP")
+    return text
+
+
+class NodeGateway:
+    def __init__(self, settings, database):
+        self.settings, self.database = settings, database
+        verify = ssl.create_default_context(cafile=settings.node_ca_bundle) if settings.node_ca_bundle else True
+        self.client = httpx.AsyncClient(verify=verify, trust_env=False, follow_redirects=False,
+                                       limits=httpx.Limits(max_connections=16, max_keepalive_connections=8))
+        self.probes = asyncio.Semaphore(8)
+
+    async def close(self):
+        await self.client.aclose()
+
+    def get(self, node_id):
+        with self.database.connect() as connection:
+            row = connection.execute("SELECT * FROM nodes WHERE id=?", (str(node_id),)).fetchone()
+        if not row:
+            raise APIError(404, "NODE_NOT_FOUND", "未找到登记节点")
+        return row
+
+    def record(self, node_id, state, error=None, health=None):
+        with self.database.connect() as connection:
+            connection.execute("UPDATE nodes SET checked_at=?, reachability=?, health_error=?, health_json=? WHERE id=?",
+                               (time.time(), state, error, json.dumps(health, ensure_ascii=False) if health else None, node_id))
+
+    async def request(self, node, method, path, params=None, body=None, quick=False):
+        budget = self.settings.node_timeout_seconds if quick or method != "GET" else self.settings.node_query_timeout_seconds
+
+        async def perform():
+            async with self.client.stream(method, node["base_url"] + "/api/v1" + path, params=params, json=body,
+                                          headers={"Authorization": "Bearer " + node["token"]}, timeout=budget) as response:
+                if response.status_code in (401, 403):
+                    raise APIError(502, "NODE_AUTH_FAILED", "节点令牌校验失败，请更新该节点凭据")
+                if 300 <= response.status_code < 400:
+                    raise APIError(502, "NODE_REDIRECT_REFUSED", "节点返回了重定向，请直接登记最终 HTTPS 地址")
+                content, size = [], 0
+                async for chunk in response.aiter_bytes():
+                    size += len(chunk)
+                    if size > 32 * 1024**2:
+                        raise APIError(502, "NODE_RESPONSE_TOO_LARGE", "节点响应超过 32 MiB 限制")
+                    content.append(chunk)
+                headers = {key: value for key, value in response.headers.items()
+                           if key.lower() not in ("content-encoding", "content-length", "transfer-encoding")}
+                return httpx.Response(response.status_code, content=b"".join(content), headers=headers)
+        try:
+            return await asyncio.wait_for(perform(), timeout=budget)
+        except (asyncio.TimeoutError, httpx.TimeoutException) as error:
+            self.record(node["id"], "timeout", "节点请求超时")
+            raise APIError(504, "NODE_TIMEOUT", "节点请求超时；创建任务时可使用原 request_id 重试，避免重复采集") from error
+        except httpx.TransportError as error:
+            self.record(node["id"], "offline", "无法连接节点")
+            raise APIError(503, "NODE_UNAVAILABLE", "无法连接该节点，请检查地址、证书与管理网络") from error
+
+    async def probe(self, node):
+        async with self.probes:
+            try:
+                response = await self.request(node, "GET", "/health", quick=True)
+                health = response.json()
+                if response.status_code != 200 or health.get("mode") != "agent":
+                    raise APIError(502, "INVALID_AGENT", "该地址未提供兼容的 Agent 服务")
+                self.record(node["id"], "online", health=health)
+                return health
+            except (ValueError, AttributeError) as error:
+                self.record(node["id"], "invalid", "节点健康响应无效")
+                raise APIError(502, "INVALID_AGENT", "节点健康响应无效") from error
+            except APIError as error:
+                state = {"NODE_TIMEOUT": "timeout", "NODE_UNAVAILABLE": "offline", "NODE_AUTH_FAILED": "unauthorized"}.get(error.code, "invalid")
+                self.record(node["id"], state, error.message)
+                raise
+
+
+def create_node_router(app):
+    router = APIRouter(prefix="/api/v1/nodes", tags=["远程节点"])
+    database, settings = app.state.database, app.state.settings
+
+    @router.post("", status_code=201)
+    def add_node(body: NodeBody):
+        address = node_url(body.base_url, settings)
+        with database.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            if connection.execute("SELECT COUNT(*) FROM nodes").fetchone()[0] >= 50:
+                raise APIError(409, "NODE_LIMIT_EXCEEDED", "面板最多登记 50 个节点")
+            if connection.execute("SELECT 1 FROM nodes WHERE base_url=?", (address,)).fetchone():
+                raise APIError(409, "NODE_EXISTS", "该节点地址已登记")
+            node_id = str(uuid4())
+            connection.execute("INSERT INTO nodes (id,name,base_url,token,created_at) VALUES (?,?,?,?,?)",
+                               (node_id, body.name, address, body.token, time.time()))
+            row = connection.execute("SELECT * FROM nodes WHERE id=?", (node_id,)).fetchone()
+        return node_summary(row)
+
+    @router.get("")
+    async def list_nodes():
+        with database.connect() as connection:
+            rows = connection.execute("SELECT * FROM nodes ORDER BY created_at,id").fetchall()
+        await asyncio.gather(*(app.state.gateway.probe(row) for row in rows), return_exceptions=True)
+        with database.connect() as connection:
+            rows = connection.execute("SELECT * FROM nodes ORDER BY created_at,id").fetchall()
+        return {"items": [node_summary(row) for row in rows], "total": len(rows)}
+
+    @router.put("/{node_id}")
+    def update_node(node_id: UUID, body: NodeUpdate):
+        address = node_url(body.base_url, settings)
+        with database.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            if not connection.execute("SELECT 1 FROM nodes WHERE id=?", (str(node_id),)).fetchone():
+                raise APIError(404, "NODE_NOT_FOUND", "未找到登记节点")
+            if connection.execute("SELECT 1 FROM nodes WHERE base_url=? AND id!=?", (address, str(node_id))).fetchone():
+                raise APIError(409, "NODE_EXISTS", "该节点地址已登记")
+            connection.execute("UPDATE nodes SET name=?,base_url=?,token=COALESCE(?,token),reachability='unknown',checked_at=NULL,health_json=NULL,health_error=NULL WHERE id=?",
+                               (body.name, address, body.token, str(node_id)))
+        return node_summary(app.state.gateway.get(node_id))
+
+    @router.delete("/{node_id}")
+    def delete_node(node_id: UUID):
+        with database.connect() as connection:
+            if not connection.execute("DELETE FROM nodes WHERE id=?", (str(node_id),)).rowcount:
+                raise APIError(404, "NODE_NOT_FOUND", "未找到登记节点")
+        return {"deleted": True, "node_id": str(node_id)}
+
+    @router.get("/{node_id}/health")
+    async def health(node_id: UUID):
+        return await app.state.gateway.probe(app.state.gateway.get(node_id))
+
+    async def relay(node_id, request, suffix, method="GET"):
+        node = app.state.gateway.get(node_id)
+        if not node["health_json"] or json.loads(node["health_json"]).get("mode") != "agent":
+            await app.state.gateway.probe(node)
+        try:
+            body = await request.json() if method in ("POST", "PUT") and await request.body() else None
+        except ValueError as error:
+            raise APIError(422, "INVALID_PARAMETER", "请求体必须是有效的 JSON") from error
+        response = await app.state.gateway.request(node, method, suffix, params=request.query_params.multi_items(), body=body)
+        headers = {key: value for key, value in response.headers.items()
+                   if key.lower() in ("content-type", "cache-control", "x-packet-id", "x-frame-length", "x-captured-length")}
+        return Response(content=response.content, status_code=response.status_code, headers=headers)
+
+    @router.get("/{node_id}/capture/interfaces")
+    async def interfaces(node_id: UUID, request: Request):
+        return await relay(node_id, request, "/capture/interfaces")
+
+    @router.get("/{node_id}/capture/jobs")
+    async def jobs(node_id: UUID, request: Request):
+        return await relay(node_id, request, "/capture/jobs")
+
+    @router.post("/{node_id}/capture/jobs", status_code=202)
+    async def start_job(node_id: UUID, request: Request, body: StartCapture):
+        return await relay(node_id, request, "/capture/jobs", "POST")
+
+    @router.get("/{node_id}/capture/jobs/{job_id}")
+    async def job(node_id: UUID, job_id: UUID, request: Request):
+        return await relay(node_id, request, f"/capture/jobs/{job_id}")
+
+    @router.post("/{node_id}/capture/jobs/{job_id}/stop")
+    async def stop(node_id: UUID, job_id: UUID, request: Request):
+        return await relay(node_id, request, f"/capture/jobs/{job_id}/stop", "POST")
+
+    @router.get("/{node_id}/captures")
+    async def captures(node_id: UUID, request: Request):
+        return await relay(node_id, request, "/captures")
+
+    @router.get("/{node_id}/captures/{capture_id}")
+    async def capture(node_id: UUID, capture_id: UUID, request: Request):
+        return await relay(node_id, request, f"/captures/{capture_id}")
+
+    @router.get("/{node_id}/captures/{capture_id}/{resource}")
+    async def resource(node_id: UUID, capture_id: UUID, resource: str, request: Request):
+        if resource not in ("flows", "traffic", "packets", "alerts"):
+            raise APIError(404, "NOT_FOUND", "未找到节点查询接口")
+        return await relay(node_id, request, f"/captures/{capture_id}/{resource}")
+
+    @router.get("/{node_id}/captures/{capture_id}/packets/{packet_id}")
+    async def packet(node_id: UUID, capture_id: UUID, packet_id: int, request: Request):
+        return await relay(node_id, request, f"/captures/{capture_id}/packets/{packet_id}")
+
+    @router.get("/{node_id}/captures/{capture_id}/packets/{packet_id}/bytes")
+    async def packet_bytes(node_id: UUID, capture_id: UUID, packet_id: int, request: Request):
+        return await relay(node_id, request, f"/captures/{capture_id}/packets/{packet_id}/bytes")
+
+    @router.post("/{node_id}/captures/{capture_id}/alerts/evaluate")
+    async def evaluate(node_id: UUID, capture_id: UUID, request: Request):
+        return await relay(node_id, request, f"/captures/{capture_id}/alerts/evaluate", "POST")
+
+    @router.get("/{node_id}/alert-rules")
+    async def rules(node_id: UUID, request: Request):
+        return await relay(node_id, request, "/alert-rules")
+
+    @router.post("/{node_id}/alert-rules", status_code=201)
+    async def create_rule(node_id: UUID, request: Request, body: RuleBody):
+        return await relay(node_id, request, "/alert-rules", "POST")
+
+    @router.delete("/{node_id}/alert-rules/{rule_id}")
+    async def delete_rule(node_id: UUID, rule_id: UUID, request: Request):
+        return await relay(node_id, request, f"/alert-rules/{rule_id}", "DELETE")
+
+    @router.put("/{node_id}/alert-rules/{rule_id}")
+    async def update_rule(node_id: UUID, rule_id: UUID, request: Request, body: RuleBody):
+        return await relay(node_id, request, f"/alert-rules/{rule_id}", "PUT")
+
+    return router

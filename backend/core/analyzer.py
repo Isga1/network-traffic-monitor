@@ -1,3 +1,4 @@
+import csv
 import ipaddress
 import math
 import subprocess
@@ -12,6 +13,8 @@ FIELDS = (
     "frame.time_epoch", "frame.len", "ip.src", "ip.dst", "ipv6.src", "ipv6.dst",
     "tcp.srcport", "tcp.dstport", "udp.srcport", "udp.dstport",
     "tcp.flags.syn", "tcp.flags.ack", "frame.protocols",
+    "frame.number", "frame.cap_len", "_ws.col.Source", "_ws.col.Destination",
+    "_ws.col.Protocol", "_ws.col.Info",
 )
 
 
@@ -45,6 +48,7 @@ class Flow:
     b_to_a_packets: int = 0
     b_to_a_bytes: int = 0
     initiators: set[tuple[str, int]] = field(default_factory=set)
+    index: int = 0
 
     def direction(self, local_ips: set[str]) -> str:
         if len(self.initiators) != 1:
@@ -66,6 +70,27 @@ class Analysis:
     buckets: dict = field(default_factory=dict)
 
 
+@dataclass
+class PacketRecord:
+    packet_id: int
+    time_seconds: int
+    time_nanoseconds: int
+    frame_length: int
+    captured_length: int
+    source: str
+    destination: str
+    protocol: str
+    protocols: str
+    info: str
+    source_ip: str | None = None
+    destination_ip: str | None = None
+    source_port: int | None = None
+    destination_port: int | None = None
+    transport_protocol: str | None = None
+    direction: str = "unknown"
+    flow_index: int | None = None
+
+
 def check_tshark(executable: str | None) -> dict:
     if not executable:
         return {"available": False, "version": None, "message": "未找到 TShark，请安装 Wireshark 或设置 TSHARK_PATH"}
@@ -80,9 +105,10 @@ def check_tshark(executable: str | None) -> dict:
 
 
 def analyze_capture(path: Path, executable: str, local_ips: set[str], timeout: float = 300,
-                    progress: Callable[[int], None] | None = None) -> Analysis:
+                    progress: Callable[[int], None] | None = None,
+                    packet_sink: Callable[[PacketRecord], None] | None = None) -> Analysis:
     command = [executable, "-n", "-l", "-r", str(path), "-T", "fields", "-E", "occurrence=l",
-               "-o", "ip.defragment:FALSE", "-o", "ipv6.defragment:FALSE",
+               "-E", "quote=d", "-o", "ip.defragment:FALSE", "-o", "ipv6.defragment:FALSE",
                "-o", "tcp.desegment_tcp_streams:FALSE"]
     for name in FIELDS:
         command.extend(["-e", name])
@@ -108,8 +134,7 @@ def analyze_capture(path: Path, executable: str, local_ips: set[str], timeout: f
         timer.start()
         try:
             assert process.stdout is not None
-            for line in process.stdout:
-                values = line.rstrip("\r\n").split("\t")
+            for values in csv.reader(process.stdout, delimiter="\t", quotechar='"'):
                 if len(values) != len(FIELDS):
                     raise AnalysisError("INVALID_FRAME", "TShark 返回了不完整的帧信息")
                 frame = dict(zip(FIELDS, values))
@@ -129,19 +154,42 @@ def analyze_capture(path: Path, executable: str, local_ips: set[str], timeout: f
                 if progress and result.total_packets % 1000 == 0:
                     progress(result.total_packets)
                 layers = frame["frame.protocols"].split(":")
+                packet = PacketRecord(
+                    packet_id=int(frame["frame.number"]), time_seconds=second,
+                    time_nanoseconds=int((precise_time - second) * 1_000_000_000),
+                    frame_length=length, captured_length=int(frame["frame.cap_len"]),
+                    source=frame["_ws.col.Source"], destination=frame["_ws.col.Destination"],
+                    protocol=frame["_ws.col.Protocol"] or "UNKNOWN", protocols=frame["frame.protocols"],
+                    info=frame["_ws.col.Info"][:4096],
+                )
                 # Keep endpoints from the same, innermost IP layer for tunneled packets.
                 network_index = next((index for index in range(len(layers) - 1, -1, -1)
                                       if layers[index] in ("ip", "ipv6")), None)
                 if network_index is None:
+                    if packet_sink:
+                        packet_sink(packet)
                     continue
                 network = layers[network_index]
+                packet.source_ip = frame[f"{network}.src"] or None
+                packet.destination_ip = frame[f"{network}.dst"] or None
+                if packet.source_ip and packet.destination_ip:
+                    packet.source_ip = str(ipaddress.ip_address(packet.source_ip))
+                    packet.destination_ip = str(ipaddress.ip_address(packet.destination_ip))
+                    packet.source, packet.destination = packet.source_ip, packet.destination_ip
+                    packet.direction = packet_direction(packet.source_ip, packet.destination_ip, local_ips)
                 transport = next((layer for layer in layers[network_index + 1:] if layer in ("tcp", "udp")), None)
                 if not transport:
+                    if packet_sink:
+                        packet_sink(packet)
                     continue
+                packet.transport_protocol = transport.upper()
                 source_ip, destination_ip = frame[f"{network}.src"], frame[f"{network}.dst"]
                 source_port, destination_port = frame[f"{transport}.srcport"], frame[f"{transport}.dstport"]
                 if not all((source_ip, destination_ip, source_port, destination_port)):
+                    if packet_sink:
+                        packet_sink(packet)
                     continue
+                packet.source_port, packet.destination_port = int(source_port), int(destination_port)
                 source = (str(ipaddress.ip_address(source_ip)), int(source_port))
                 destination = (str(ipaddress.ip_address(destination_ip)), int(destination_port))
                 a, b = sorted((source, destination), key=endpoint_key)
@@ -149,6 +197,8 @@ def analyze_capture(path: Path, executable: str, local_ips: set[str], timeout: f
                 flow = result.flows.get(key)
                 if flow is None:
                     flow = result.flows[key] = Flow(transport.upper(), a, b, timestamp, timestamp)
+                    flow.index = len(result.flows)
+                packet.flow_index = flow.index
                 flow.start_time, flow.end_time = min(flow.start_time, timestamp), max(flow.end_time, timestamp)
                 if source == a:
                     flow.a_to_b_packets += 1
@@ -164,6 +214,8 @@ def analyze_capture(path: Path, executable: str, local_ips: set[str], timeout: f
                 bucket[1] += length
                 result.analyzed_packets += 1
                 result.analyzed_bytes += length
+                if packet_sink:
+                    packet_sink(packet)
             return_code = process.wait()
             if timed_out.is_set():
                 raise AnalysisError("ANALYSIS_TIMEOUT", f"解析超过 {timeout:g} 秒，请缩小文件或调整解析超时")

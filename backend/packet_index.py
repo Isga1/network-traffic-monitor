@@ -1,0 +1,57 @@
+"""Bounded-memory packet indexing, staged off the public database until commit."""
+import sqlite3
+import tempfile
+from dataclasses import astuple, fields
+from pathlib import Path
+
+from .core.analyzer import PacketRecord
+
+PACKET_COLUMNS = [item.name for item in fields(PacketRecord)]
+
+
+class PacketStage:
+    def __init__(self, directory: Path):
+        handle = tempfile.NamedTemporaryFile(prefix=".packet-index-", suffix=".sqlite", dir=directory, delete=False)
+        self.path = Path(handle.name)
+        handle.close()
+        self.connection = sqlite3.connect(self.path)
+        self.connection.execute("PRAGMA journal_mode=OFF")
+        integer = {"packet_id", "time_seconds", "time_nanoseconds", "frame_length", "captured_length",
+                   "source_port", "destination_port", "flow_index"}
+        self.connection.execute("CREATE TABLE packets (" + ",".join(
+            f"{name} {'INTEGER' if name in integer else 'TEXT'}" for name in PACKET_COLUMNS) + ")")
+        self.buffer = []
+
+    def append(self, packet: PacketRecord):
+        self.buffer.append(astuple(packet))
+        if len(self.buffer) >= 500:
+            self.flush()
+
+    def flush(self):
+        if self.buffer:
+            self.connection.executemany("INSERT INTO packets VALUES (" + ",".join("?" for _ in PACKET_COLUMNS) + ")", self.buffer)
+            self.connection.commit()
+            self.buffer.clear()
+
+    def finish(self):
+        self.flush()
+        self.connection.close()
+        self.connection = None
+
+    def publish(self, connection, capture_id: str, flow_ids: list[tuple[int, int]]):
+        connection.execute("ATTACH DATABASE ? AS packet_stage", (str(self.path),))
+        connection.execute("CREATE TEMP TABLE packet_flow_map (flow_index INTEGER PRIMARY KEY, flow_id INTEGER NOT NULL)")
+        connection.executemany("INSERT INTO packet_flow_map VALUES (?,?)", flow_ids)
+        columns = PACKET_COLUMNS[:-1]
+        connection.execute(
+            f"INSERT INTO packets (capture_id,{','.join(columns)},flow_id) "
+            f"SELECT ?,{','.join('p.' + name for name in columns)},m.flow_id FROM packet_stage.packets p "
+            "LEFT JOIN packet_flow_map m ON p.flow_index=m.flow_index", (capture_id,))
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        if self.connection is not None:
+            self.connection.close()
+        self.path.unlink(missing_ok=True)

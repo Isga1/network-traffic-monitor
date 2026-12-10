@@ -1,0 +1,133 @@
+import calendar
+import re
+from datetime import datetime, timezone
+from decimal import Decimal
+from typing import Callable
+
+from fastapi import APIRouter, Path, Query, Response
+
+from .config import Settings
+from .core.analyzer import AnalysisError
+from .core.dissection import PacketDissector
+from .db import Database
+from .http_utils import APIError, normalize_ip
+from .models import Direction, PacketDetail, PacketSummary, Page
+
+
+def packet_summary(row):
+    item = dict(row)
+    seconds, nanos = item.pop("time_seconds"), item.pop("time_nanoseconds")
+    item["timestamp"] = datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S") + f".{nanos:09d}Z"
+    # A string preserves nanoseconds through JSON and JavaScript number parsing.
+    item["timestamp_epoch"] = str(Decimal(seconds) + Decimal(nanos) / 1_000_000_000)
+    item["protocols"] = [name for name in item["protocols"].split(":") if name]
+    return item
+
+
+def packet_boundary(value: str | None):
+    if value is None:
+        return None
+    match = re.fullmatch(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})", value)
+    if not match:
+        raise APIError(422, "INVALID_TIME", "包查询时间须使用带时区的 RFC 3339 格式，最多支持 9 位小数")
+    try:
+        date = datetime.fromisoformat(match[1] + match[3].replace("Z", "+00:00")).astimezone(timezone.utc)
+    except ValueError as error:
+        raise APIError(422, "INVALID_TIME", "包查询时间无效") from error
+    return calendar.timegm(date.utctimetuple()), int((match[2] or "0").ljust(9, "0"))
+
+
+def create_packet_router(settings: Settings, database: Database, completed_capture: Callable) -> APIRouter:
+    router = APIRouter(prefix="/api/v1/captures/{capture_id}/packets", tags=["离线包查询"])
+    dissector = PacketDissector(settings.tshark_path, settings.packet_query_timeout_seconds)
+
+    def available(capture_id):
+        capture = completed_capture(capture_id)
+        if capture["raw_path"] is None or not (settings.data_dir / capture["raw_path"]).is_file():
+            raise APIError(410, "RAW_CAPTURE_EXPIRED", "原始抓包已清理或丢失，包查询不可用，流与曲线汇总仍可查询")
+        if capture["packet_index_status"] == "failed":
+            raise APIError(503, "PACKET_INDEX_FAILED", capture["packet_index_error"] or "逐包索引建立失败，请重新导入")
+        if capture["packet_index_status"] != "ready":
+            raise APIError(409, "PACKET_INDEX_NOT_READY", "正在为历史批次建立逐包索引，请稍后重试")
+        return capture
+
+    def packet_row(capture_id, packet_id):
+        with database.connect() as connection:
+            row = connection.execute("SELECT * FROM packets WHERE capture_id=? AND packet_id=?", (capture_id, packet_id)).fetchone()
+        if not row:
+            raise APIError(404, "PACKET_NOT_FOUND", "该批次中未找到指定数据包")
+        return row
+
+    def query_error(error):
+        status = {"PACKET_QUERY_TIMEOUT": 504, "TSHARK_UNAVAILABLE": 503, "PACKET_QUERY_BUSY": 503,
+                  "PACKET_DETAIL_TOO_LARGE": 413, "CAPTURE_CHANGED": 409}.get(error.code, 502)
+        return APIError(status, error.code, str(error))
+
+    @router.get("", response_model=Page[PacketSummary])
+    def list_packets(capture_id: str, start: str | None = Query(None, max_length=40), end: str | None = Query(None, max_length=40),
+                     flow_id: int | None = Query(None, ge=1), ip: str | None = None,
+                     port: int | None = Query(None, ge=0, le=65535),
+                     protocol: str | None = Query(None, min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_.-]+$"),
+                     direction: Direction | None = None, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0)):
+        start_at, end_at = packet_boundary(start), packet_boundary(end)
+        if start_at is not None and end_at is not None and start_at >= end_at:
+            raise APIError(422, "INVALID_TIME_RANGE", "start 必须早于 end（end 不包含）")
+        with database.file_lease(capture_id):
+            available(capture_id)
+            conditions, parameters = ["capture_id=?"], [capture_id]
+            if flow_id is not None:
+                with database.connect() as connection:
+                    if not connection.execute("SELECT 1 FROM flows WHERE capture_id=? AND id=?", (capture_id, flow_id)).fetchone():
+                        raise APIError(404, "FLOW_NOT_FOUND", "该批次中未找到指定会话")
+                conditions.append("flow_id=?")
+                parameters.append(flow_id)
+            if ip is not None:
+                address = normalize_ip(ip)
+                conditions.append("(source_ip=? OR destination_ip=?)")
+                parameters.extend((address, address))
+            if port is not None:
+                conditions.append("(source_port=? OR destination_port=?)")
+                parameters.extend((port, port))
+            if protocol is not None:
+                conditions.append("(instr(':' || protocols || ':', ':' || ? || ':')>0 OR lower(protocol)=?)")
+                parameters.extend((protocol.lower(), protocol.lower()))
+            if direction is not None:
+                conditions.append("direction=?")
+                parameters.append(direction)
+            for boundary, comparison in ((start_at, ">="), (end_at, "<")):
+                if boundary is not None:
+                    conditions.append(f"(time_seconds,time_nanoseconds) {comparison} (?,?)")
+                    parameters.extend(boundary)
+            where = " AND ".join(conditions)
+            with database.connect() as connection:
+                total = connection.execute(f"SELECT COUNT(*) FROM packets WHERE {where}", parameters).fetchone()[0]
+                rows = connection.execute(f"SELECT * FROM packets WHERE {where} ORDER BY packet_id LIMIT ? OFFSET ?",
+                                          [*parameters, limit, offset]).fetchall()
+            return {"items": [packet_summary(row) for row in rows], "total": total, "limit": limit, "offset": offset}
+
+    @router.get("/{packet_id}", response_model=PacketDetail)
+    def get_packet(capture_id: str, packet_id: int = Path(..., ge=1)):
+        with database.file_lease(capture_id):
+            capture = available(capture_id)
+            row = packet_row(capture_id, packet_id)
+            try:
+                tree = dissector.protocol_tree(settings.data_dir / capture["raw_path"], packet_id)
+            except AnalysisError as error:
+                raise query_error(error) from error
+            return {**packet_summary(row), "protocol_tree": tree}
+
+    @router.get("/{packet_id}/bytes", response_class=Response,
+                responses={200: {"content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}}})
+    def get_bytes(capture_id: str, packet_id: int = Path(..., ge=1)):
+        with database.file_lease(capture_id):
+            capture = available(capture_id)
+            row = packet_row(capture_id, packet_id)
+            try:
+                data = dissector.raw_bytes(settings.data_dir / capture["raw_path"], packet_id, row["captured_length"])
+            except AnalysisError as error:
+                raise query_error(error) from error
+            return Response(content=data, media_type="application/octet-stream", headers={
+                "X-Packet-Id": str(packet_id), "X-Frame-Length": str(row["frame_length"]),
+                "X-Captured-Length": str(row["captured_length"]), "Cache-Control": "no-store"})
+
+    return router

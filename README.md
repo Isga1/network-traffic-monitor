@@ -1,8 +1,8 @@
 # 基于 Python 和 Wireshark 的网络流量分析与异常检测系统
 
-首期 P0 已实现离线 PCAP / PCAPNG 上传、后台导入状态、历史批次、双向流筛选与秒级流量曲线。Vue 3 + TypeScript 提供中文面板，Python + FastAPI 调用真实 TShark 解析，SQLite 保存分析结果。
+已完成 P0、P0.5 和三期 P1：离线分析、逐包协议与字节查询、独立 Agent 远程采集、多节点查询和秒级阈值告警。Vue 3 + TypeScript 提供中文面板，Python + FastAPI 调用 dumpcap / TShark，面板和每个 Agent 各自保存 SQLite 与原包。
 
-需求依据：[开发工作表](document/network-traffic-workplan.md)、[接口设计](document/network-traffic-backend-api.md)。P0.5 的包列表、协议字段、Hex，以及 P1 的远程采集、多节点、异常检测和告警属于后续阶段。
+需求依据：[开发工作表](document/network-traffic-workplan.md)、[接口设计](document/network-traffic-backend-api.md)。交付记录：[P0](document/p0-delivery.md)、[P0.5](document/p05-delivery.md)、[P1](document/p1-delivery.md)。三期规则范围已确认采用 Web/API 管理每秒包数、字节数及包方向阈值；应用层请求聚合、邮件和 webhook 后续扩展。
 
 ## 启动
 
@@ -15,6 +15,8 @@ powershell -ExecutionPolicy Bypass -File .\scripts\start.ps1
 ```
 
 首次运行会创建虚拟环境、安装缺失的后端依赖、安装并构建前端。访问 **http://127.0.0.1:8765**，接口文档位于 **http://127.0.0.1:8765/docs**。修改前端后使用 `-Rebuild`，更换端口使用 `-Port 8080`。按 Ctrl+C 停止服务。
+
+仅提供 API 时可运行 `scripts/start.ps1 -NoWeb`，这会关闭前端托管并跳过前端构建，API 继续可用。
 
 也可以手动运行（PowerShell）：
 
@@ -30,6 +32,47 @@ Linux 使用 `python3 -m venv .venv` 和 `.venv/bin/python`；通过系统包管
 
 前端开发时分别启动后端和 `npm --prefix frontend run dev`，访问 Vite 输出的地址。Vite 将 `/api` 代理到 `127.0.0.1:8765`。生产构建由 FastAPI 同源托管。
 
+## 部署与连接 Agent
+
+优先以 Docker 运行面板，在被采集主机裸机运行 Agent。Agent 需要 Wireshark 的 dumpcap、TShark 和本机抓包权限；Windows 使用 Npcap，Linux 为服务账户配置本机 dumpcap 所需权限。面板只调用 Agent HTTP API，不需要节点 SSH 或抓包权限。
+
+在每台 Agent 主机设置独立令牌，使用单独的数据目录：
+
+```powershell
+$env:AGENT_TOKEN = & .venv/Scripts/python.exe -c "import secrets; print(secrets.token_urlsafe(32))"
+powershell -ExecutionPolicy Bypass -File .\scripts\start-agent.ps1 -Port 8766
+```
+
+Agent 默认监听 `127.0.0.1:8766`，数据目录为 `agent-data/`；令牌须为 24–512 个无空格 ASCII 字符。所有 `/api/v1` 请求需要 `Authorization: Bearer <AGENT_TOKEN>`，Agent 的 `/docs` 支持 Bearer 授权。Web 页面由面板提供。更改端口、数据目录和监听地址可使用 `-Port`、`-DataDir`、`-BindAddress`。
+
+面板“节点管理”中登记名称、管理地址与同一令牌，再点击节点选择网卡和预设。令牌不在 API 或页面中回显；更新节点时可留空以保留现有令牌。移除登记只移除面板配置，Agent 数据继续保留。
+
+远程管理地址默认要求 HTTPS，证书使用系统信任链；私有 CA 可通过面板的 `NODE_CA_BUNDLE` 配置。可在 Agent 前使用 HTTPS 网关，或为 Uvicorn 配置 `--ssl-certfile` / `--ssl-keyfile`。面板不跟随节点重定向，也不继承环境 HTTP 代理。HTTP 仅默认允许明确的回环地址；需要调试管理网 HTTP 时须显式设置 `ALLOW_INSECURE_NODE_HTTP=1`。
+
+本机 Agent 示例允许列表与预设：
+
+```powershell
+$env:CAPTURE_INTERFACES = '["\\Device\\NPF_Loopback"]'
+$env:CAPTURE_PROFILES = '{"monitor-demo":"tcp port 8765"}'
+powershell -ExecutionPolicy Bypass -File .\scripts\start-agent.ps1 -Port 8766
+```
+
+Linux 的回环设备通常为 `lo`；应使用 `/api/v1/capture/interfaces` 返回的实际设备名称。未配置允许列表时列出本机原生网卡，排除 extcap。BPF 由 Agent 预设映射，HTTP 请求不能提供任意 BPF、命令、PID 或文件路径。
+
+采集状态为 `queued → capturing → analyzing → completed`，另有 `failed / cancelled`。同一 Agent 同时只接受一个采集或解析任务。`request_id` 必须是 UUID；同 ID 同参数返回原任务，参数变化或节点正忙返回 409。网页按节点分别保存未确认请求，响应超时和刷新后可用原请求重试。
+
+排队任务可取消；运行中停止会先结束 Agent 自己创建的 dumpcap，再解析可用文件，成功时返回 `end_reason: stopped`。正在解析时不接受停止。原包、流、曲线、包索引与告警留在 Agent；采集完成前，公开结果接口不提供半成品。正常关闭 Agent 会停止采集并等待解析；重启后把中断任务标为 `failed / CAPTURE_INTERRUPTED`。
+
+切换“数据来源”可查询对应节点的历史、流、曲线、包、字段、字节和告警。离线、超时、令牌错误或不兼容服务会分别提示，其他节点和面板本地接口继续独立工作。浏览器切换来源时会忽略旧节点的迟到响应。
+
+## 阈值告警
+
+“告警规则”按当前数据来源管理规则，支持创建、编辑、启停和删除。指标为 `packets_per_second` 或 `bytes_per_second`，方向为 `all / inbound / outbound / unknown`；阈值为正数，比较方式为 `gt / gte`，级别为 `warning / critical`。
+
+新批次成功解析时，按当时启用的规则自动评估 1 秒 UTC 窗口，统计范围与秒级曲线相同。旧批次可在“阈值告警”页点击“按当前规则评估”，即使原包已清理也可使用保留的秒桶。每条告警记录规则 ID、名称、版本、指标、方向、阈值、观测值、窗口和批次。
+
+规则修改会产生新版本，旧告警保留快照；删除规则不删除旧告警。同批次、同规则版本、同秒窗口重复评估不会重复新增。节点间的规则与告警独立保存，面板不会把一个节点的规则自动同步到其他节点。
+
 ## 使用与验收
 
 1. 点击“导入抓包文件”，选择 `document/testdata/tcp-baseline.pcapng`。
@@ -38,6 +81,8 @@ Linux 使用 `python3 -m venv .venv` 和 `.venv/bin/python`；通过系统包管
 4. 样例应显示 **1,379 包、36 组双向会话、597,372 字节**，覆盖 60 个 UTC 秒桶。全部包均纳入统计。
 5. 可按 IP、端口、TCP / UDP、会话发起方向筛选，按时间范围查询；曲线支持包方向筛选、字节 / 包数切换、悬停及左右键查看秒级数据。
 6. 停止并重新启动服务，在历史批次中仍可查询相同结果。同一个文件重复导入会建立独立批次。
+7. 切换“数据包浏览”，按时间、IP、端口、协议、包方向和会话 ID 筛选。也可以从双向会话列表点击“查看包”，自动带入该会话。
+8. 点击包序号查看协议树及 Hex / ASCII。点击协议字段会高亮对应捕获字节，必要时自动跳转字节页；帧长和实际捕获长度分别展示，截断包不会补齐缺失字节。
 
 页面使用浏览器本地时区展示时间，API 使用 UTC RFC 3339。所有查询范围均为 `[start, end)`。曲线的时间参数须对齐整秒，默认每页 3,600 秒，最多 10,000 秒；仅在该批次首末包覆盖范围内补零。
 
@@ -50,6 +95,9 @@ Linux 使用 `python3 -m venv .venv` 和 `.venv/bin/python`；通过系统包管
 - 包方向单独判定：外部 → 本机为入站，本机 → 外部为出站；两端均匹配、均不匹配或未指定本机 IP 时为未知。入站会话的响应包可以属于出站。
 - 流的时间筛选选择与查询区间重叠的聚合记录，记录中的计数仍为整条流的累计值；曲线返回所选秒桶的计数。
 - 非成功批次不出现在结果查询中。流、时间桶与成功状态在同一个 SQLite 事务内提交；异常文件即使已读出部分包，也不会留下可见的半成品结果。
+- 包列表包含全部帧，包括 ARP 等未纳入流统计的包；包序号是原文件中从 1 开始的帧编号，按帧序号稳定排序。包的 IP 和端口与流分析共用最内层 IP / 传输层端点口径。
+- 包协议筛选匹配 TShark 解码层或显示协议名。例如 `TCP` 包含同时解码为 TCP 和 TLS 的帧，`TLS` 只选择实际识别到 TLS 的帧，不按端口推测协议。协议树保留重复字段和层级。
+- 包时间查询支持带时区的 RFC 3339 字符串，最多 9 位小数；内部以整数秒和纳秒分别保存，避免浮点舍入跨秒。`timestamp_epoch` 以字符串返回，保留精度。
 
 ## 接口
 
@@ -65,8 +113,26 @@ Linux 使用 `python3 -m venv .venv` 和 `.venv/bin/python`；通过系统包管
 | GET | `/captures/{capture_id}` | 批次统计摘要 |
 | GET | `/captures/{capture_id}/flows` | `ip`、`port`、`protocol`、`direction`、`start`、`end`、`limit`、`offset` |
 | GET | `/captures/{capture_id}/traffic` | `start`、`end`、`direction`、`limit`、`offset` |
+| GET | `/captures/{capture_id}/packets` | `start`、`end`、`flow_id`、`ip`、`port`、`protocol`、`direction`、`limit`、`offset`；默认每页 50，最多 200 |
+| GET | `/captures/{capture_id}/packets/{packet_id}` | 包摘要、原始帧长、捕获长度，以及包含字段名称、显示值、原始值、偏移、长度和子节点的协议树 |
+| GET | `/captures/{capture_id}/packets/{packet_id}/bytes` | `application/octet-stream`，返回实际捕获字节；`X-Frame-Length` / `X-Captured-Length` 响应头说明两种长度 |
+| GET / POST | `/alert-rules` | 列出或创建当前实例的阈值规则 |
+| PUT / DELETE | `/alert-rules/{rule_id}` | 全量更新、启停或删除规则 |
+| GET | `/captures/{capture_id}/alerts` | 分页只读查询历史告警 |
+| POST | `/captures/{capture_id}/alerts/evaluate` | 按当前启用规则评估历史秒桶 |
+| GET / POST | `/nodes` | 面板：检查节点状态或登记节点 |
+| PUT / DELETE | `/nodes/{node_id}` | 面板：更新节点配置或移除登记 |
+| GET | `/nodes/{node_id}/health` | 面板：查询节点工具、解析及采集就绪状态 |
+| GET | `/capture/interfaces` | Agent：允许的网卡、预设和采集限额 |
+| GET / POST | `/capture/jobs` | Agent：分页列出或创建持久化采集任务 |
+| GET | `/capture/jobs/{job_id}` | Agent：任务状态与成功结果 ID |
+| POST | `/capture/jobs/{job_id}/stop` | Agent：取消排队任务或请求停止采集 |
+
+面板的节点代理将 Agent 路径加上 `/nodes/{node_id}`，例如 `/nodes/{node_id}/capture/jobs`、`/nodes/{node_id}/captures/{capture_id}/packets/1/bytes` 和 `/nodes/{node_id}/alert-rules`。面板只向已登记节点转发固定资源路径，先验证服务为兼容 Agent。
 
 列表返回 `{items, total, limit, offset}`。方向值为 `inbound / outbound / unknown`，省略表示全部；协议值为 `TCP / UDP`。流按首包时间、记录 ID 排序，批次按导入时间倒序排列。错误统一返回 `{"error":{"code":"...","message":"..."}}`，参数错误另带 `details`。
+
+包查询的 `protocol` 还可使用 `TLS / HTTP / DNS / QUIC / ARP / ICMP / ICMPV6` 或其他解码层名称。`flow_id` 必须属于当前批次。原包过期返回 **410 / RAW_CAPTURE_EXPIRED**，历史索引尚在建立时返回 **409 / PACKET_INDEX_NOT_READY**；失败或未完成的导入不提供包查询。协议树基于 [TShark PDML 输出](https://www.wireshark.org/docs/man-pages/tshark.html)，字节来自 TShark 的 `frame_raw`。
 
 命令行调用示例：
 
@@ -77,20 +143,39 @@ curl.exe http://127.0.0.1:8765/api/v1/captures
 
 ## 数据与配置
 
-默认数据目录 `data/`（已排除版本控制）：`monitor.sqlite3` 保存任务、流和秒桶，`captures/` 保存以 UUID 命名的原始文件。数据目录由程序管理，请通过上传接口导入文件。备份时停止服务后复制整个数据目录即可。
+面板默认数据目录 `data/`，Agent 默认 `agent-data/`（均已排除版本控制）。`monitor.sqlite3` 保存任务、流、秒桶、逐包索引、规则与告警，面板另保存节点地址和访问令牌；`captures/` 保存以 UUID 命名的原包。请通过上传或采集接口导入文件。备份时停止服务后复制整个数据目录，并按服务账户权限保护目录与备份。
 
 | 环境变量 | 默认值 | 含义 |
 | --- | --- | --- |
-| `MONITOR_DATA_DIR` | 项目根目录下 `data` | 持久化目录 |
+| `MONITOR_DATA_DIR` | 面板 `data` / Agent `agent-data` | 独立持久化目录 |
 | `TSHARK_PATH` | 自动发现 | TShark 可执行文件绝对路径 |
 | `MAX_UPLOAD_BYTES` | `134217728` | 单文件 128 MiB |
 | `RAW_QUOTA_BYTES` | `1073741824` | 原包总配额 1 GiB |
 | `RAW_RETENTION_DAYS` | `7` | 原包保留天数 |
 | `ANALYSIS_TIMEOUT_SECONDS` | `300` | 单次后台解析最大秒数 |
+| `PACKET_QUERY_TIMEOUT_SECONDS` | `30` | 单包详情或字节的 TShark 查询最大秒数 |
+| `MONITOR_MODE` | `panel` | `panel / agent`，Agent 须配置独立令牌 |
+| `AGENT_TOKEN` | 无 | Agent 必填；不在配置查询中回显 |
+| `DUMPCAP_PATH` | 自动发现 | dumpcap 可执行文件路径 |
+| `CAPTURE_INTERFACES` | `[]` | 原生网卡允许列表，JSON 数组 |
+| `CAPTURE_PROFILES` | all、tcp、https-baseline、dns | 名称到 BPF 的 JSON 对象 |
+| `CAPTURE_MAX_SECONDS` | `60` | 单次采集最大秒数 |
+| `CAPTURE_MAX_BYTES` | `134217728` | 单次采集文件容量上限 |
+| `NODE_TIMEOUT_SECONDS` | `3` | 节点探测与写操作超时 |
+| `NODE_QUERY_TIMEOUT_SECONDS` | `45` | 节点结果查询超时 |
+| `NODE_CA_BUNDLE` | 系统信任链 | 面板信任的私有 CA 文件 |
+| `ALLOW_INSECURE_NODE_HTTP` | `0` | 显式允许非回环管理网 HTTP |
+| `MONITOR_NO_WEB` | `0` | 面板关闭前端托管，保留 API |
 
-启动时、每小时及上传前执行原包清理。过期原包被删除；配额不足时按导入时间从最早的已结束批次回收原包。解析中的文件受到保护，空间仍不足则返回 507。清理保留任务、流和时间桶，摘要的 `raw_available` 变为 `false`。当前没有 P0.5 的逐包索引。
+启动时、每小时及上传前执行原包清理。过期原包被删除；配额不足时按导入时间从最早的已结束批次回收原包。导入、索引补建和包查询正在使用的文件受到保护，空间仍不足则返回 507。清理同步删除对应逐包索引，保留任务、流和时间桶，摘要的 `raw_available` 变为 `false`。1 GiB 配额仅约束原包，SQLite 的索引和汇总另占磁盘空间。
+
+升级时自动迁移 SQLite schema 至 v3，增加节点、采集任务、规则、告警与汇总告警计数；仍为保留原包的旧批次补建包索引，不改变 capture_id、flow_id 或原有统计。摘要的 `packet_index_status` 为 `pending / indexing / ready / unavailable / failed`，索引失败信息见 `packet_index_error`；中断的补建任务在重启后继续重建。
+
+新导入的包索引以每批 500 行暂存在临时 SQLite 文件中，成功后与流、时间桶和状态一起事务提交，避免将全部包留在 Python 内存；失败时清理暂存文件。详情与字节按需从原包读取，每个服务最多并发两个 TShark 包查询，单次输出上限 16 MiB，不额外保存原始字节副本。快速切换包遇到查询繁忙时，页面会在总超时内最多重试 4 次；切换选包会取消等待。
 
 后台单线程依次解析任务，SQLite 使用 WAL 模式；**每个数据目录只运行一个服务进程，Uvicorn 使用 `--workers 1`**。正常退出会等待已提交任务完成；异常退出后，启动时将未完成任务标为 `failed / IMPORT_INTERRUPTED`，用户可重新上传。TShark 缺失时健康检查为 degraded，历史汇总仍可查询，上传返回 503。
+
+采集开始前按上限预留原包配额，并与上传共用容量核算。dumpcap 同时设置时长、文件大小和 snaplen 限制；为最后一个帧和文件元数据保留余量，实际大小可能略小于配置上限。文件关闭后再交给共享分析管线。停止接口只操作内存中 Agent 自己持有的进程对象，重启恢复不按历史 PID 杀进程。
 
 ## Docker
 
@@ -108,7 +193,16 @@ docker compose up --build -d
 npm --prefix frontend run build
 ```
 
-Python 测试调用真实 TShark，覆盖样例计数、双向聚合、IPv4 / IPv6、UDP、方向、原始帧长、补零、分页与时间边界、重复导入、失败原子性、解析超时、限额清理和重启持久化。没有安装 TShark 时验收测试会失败，避免误将跳过解析视为验收通过。
+Python 测试调用真实 TShark，覆盖样例计数、双向聚合、IPv4 / IPv6、UDP、方向、原始帧长、补零、分页与时间边界、重复导入、失败原子性、解析超时、限额清理、包列表与会话映射、协议树重复字段、字节逐项比对、纳秒筛选、旧库迁移和独立进程重启后的包查询。没有安装 TShark 时验收测试会失败，避免误将跳过解析视为验收通过。
+
+三期新增规则版本、重复评估、原包过期后的告警、Agent 令牌、幂等与任务冲突、配额预留、进程失败、恢复和多节点代理隔离测试。真实回环采集测试默认不启用；具备 dumpcap 权限时运行：
+
+```powershell
+$env:RUN_LIVE_CAPTURE_TESTS = '1'
+.venv/Scripts/python.exe -m pytest -q
+```
+
+该用例只向本机测试端口发送自建 UDP 数据，并分别验证按时结束与手动停止。
 
 浏览器测试需要正在运行的服务与 Google Chrome：
 
@@ -116,13 +210,23 @@ Python 测试调用真实 TShark，覆盖样例计数、双向聚合、IPv4 / IP
 npm --prefix frontend run test:e2e
 ```
 
-可用 `E2E_BASE_URL` 指向其他服务地址。浏览器测试会向目标服务导入一个真实样例批次；建议使用单独的 `MONITOR_DATA_DIR`。截图保存至 `artifacts/`，覆盖桌面与 390px 窄屏。
+可用 `E2E_BASE_URL` 指向其他服务地址。浏览器测试会向目标服务导入真实样例批次；建议使用单独的 `MONITOR_DATA_DIR`。截图保存至 `artifacts/`，覆盖概览和包浏览的桌面与 390px 窄屏。
+
+P1 浏览器测试需要两个独立本机 Agent。通过 `P1_AGENT_CONFIG` 指定本机 JSON 配置文件，结构为 `{"agents":[{"name":"Agent A","url":"http://127.0.0.1:8766","token":"独立令牌","interface":"回环网卡名"}, ...]}`。当前工作区已生成忽略版本控制的 `artifacts/p1-local-agents.json`；两个实例仅允许回环网卡，预设 `monitor-demo` 仅采集 `tcp port 8765`，最大 15 秒、2 MiB，分别使用独立数据目录。Agent A 预置指定样例，Agent B 用于真实采集。没有此配置时仅跳过 P1 浏览器组。
 
 ## 代码结构
 
 ```text
 backend/core/analyzer.py   无存储依赖的 TShark 流式解析与聚合
+backend/core/dissection.py 单包协议树与原始字节的按需查询
+backend/packet_index.py    有界内存的逐包索引暂存与事务发布
+backend/packet_api.py      包级筛选、详情、捕获字节接口
 backend/service.py         后台任务、事务入库、原包清理
+backend/capture.py         Agent 原生网卡与 dumpcap 进程生命周期
+backend/capture_api.py     Agent 采集任务接口
+backend/nodes.py           节点登记、探测与固定路径代理
+backend/alerts.py          持久化阈值规则、评估与告警快照
+backend/auth.py            Agent 独立令牌与面板同来源写入校验
 backend/db.py              SQLite 表结构与连接
 backend/main.py            FastAPI 接口与前端托管
 frontend/src/              Vue 中文面板与交互曲线
