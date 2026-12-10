@@ -236,22 +236,25 @@ select {
   min-height: 30px;
 }
 .hex-bytes > button {
-  width: 17px;
-  flex: 0 0 17px;
+  width: 21px;
+  flex: 0 0 21px;
   min-height: 24px;
   padding: 0;
   border-radius: 3px;
   font: inherit;
+}
+/* Keep the eight-byte grouping space inside the hit area. */
+.hex-bytes > button.byte-gap {
+  width: 26px;
+  flex-basis: 26px;
+  margin-left: 0;
+  padding-left: 5px;
 }
 .hex-ascii > button {
   min-height: 24px;
   padding: 0;
   font: inherit;
   width: 6.7px;
-}
-.hex-bytes > button:hover,
-.hex-ascii > button:hover {
-  background: #dcefe5;
 }
 .packet-list {
   height: 340px;
@@ -285,7 +288,7 @@ select {
   min-width: 542px;
 }
 .hex-bytes {
-  gap: 4px;
+  gap: 0;
 }
 .packet-list:focus-visible,
 .protocol-scroll:focus-visible,

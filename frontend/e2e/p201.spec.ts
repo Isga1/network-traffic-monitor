@@ -205,6 +205,60 @@ test("P2.0.1 双向 Hover 预览与锁定独立，不请求、不展开、不翻
   });
 });
 
+test("P2.0.1 Hex 相邻命中区域连续，字段下划线与单字节描边区分", async ({
+  page,
+}) => {
+  await ready(page);
+  const byte = (offset: number) =>
+    page.locator(`.hex-bytes [data-byte-offset="${offset}"]`);
+  await byte(26).click();
+  await page.mouse.move(5, 5);
+  const lockedBackground = await byte(26).evaluate(
+    (element) => getComputedStyle(element).backgroundColor,
+  );
+  const normalBackground = await byte(30).evaluate(
+    (element) => getComputedStyle(element).backgroundColor,
+  );
+  const underline = "rgb(215, 154, 50) 0px -2px 0px 0px inset";
+  const outline = "rgb(206, 145, 49) 0px 0px 0px 1px inset";
+  const outlineAndUnderline = `${outline}, ${underline}`;
+  const previewBackground = "rgb(255, 240, 202)";
+  await expect(byte(30)).toHaveCSS("background-color", normalBackground);
+  await byte(30).hover();
+  await expect(byte(30)).toHaveClass(/byte-preview/);
+  await expect(byte(30)).toHaveCSS("background-color", previewBackground);
+  await expect(byte(30)).toHaveCSS("box-shadow", outlineAndUnderline);
+  await expect(byte(31)).toHaveCSS("box-shadow", underline);
+  await byte(26).hover();
+  await expect(byte(26)).toHaveClass(/byte-preview/);
+  await expect(byte(26)).toHaveCSS("background-color", lockedBackground);
+  await expect(byte(26)).toHaveCSS("box-shadow", outlineAndUnderline);
+  await expect(byte(27)).toHaveCSS("box-shadow", underline);
+  await expect(byte(27)).toHaveCSS("background-color", lockedBackground);
+  const ascii = page.locator('.hex-ascii [data-byte-offset="26"]');
+  await ascii.hover();
+  await expect(ascii).toHaveCSS("box-shadow", outlineAndUnderline);
+  await expect(byte(26)).toHaveCSS("box-shadow", underline);
+  await expect(byte(26)).toHaveCSS("background-color", lockedBackground);
+
+  // Check both a normal boundary and the eight-byte grouping boundary.
+  for (const [left, right] of [[26, 27], [23, 24]] as const) {
+    await byte(left).scrollIntoViewIfNeeded();
+    const a = (await byte(left).boundingBox())!;
+    const b = (await byte(right).boundingBox())!;
+    expect(Math.abs(a.x + a.width - b.x)).toBeLessThan(1);
+    await byte(left).hover();
+    const y = a.y + a.height / 2;
+    for (const x of [b.x - 1, b.x, b.x + 1]) {
+      await page.mouse.move(x, y);
+      await expect(page.getByRole("tooltip")).toBeVisible();
+    }
+  }
+  await page.mouse.move(5, 5);
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
+  await expect(byte(26)).toHaveCSS("background-color", lockedBackground);
+});
+
 test("P2.0.1 跨页反选保持 Hex 页码，Hover 长字段不跳到起点", async ({
   page,
 }) => {

@@ -52,14 +52,19 @@
   outline-offset: -2px;
 }
 .hex-row .byte-preview {
-  background: #fff0ca;
   color: #795008;
+  background: #fff0ca;
   box-shadow: inset 0 -2px #d79a32;
 }
 .hex-row .highlighted.byte-preview {
   background: #ccebd8;
   color: #125437;
-  box-shadow: inset 0 0 0 1px #ce9131;
+}
+/* Only the byte directly under the pointer gets a full outline. */
+.hex-row button.byte-preview:hover {
+  box-shadow:
+    inset 0 0 0 1px #ce9131,
+    inset 0 -2px #d79a32;
 }
 .field-tooltip {
   position: fixed;
