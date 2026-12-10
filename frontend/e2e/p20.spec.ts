@@ -97,13 +97,11 @@ test("P2.0 字节反向候选、位字段和不可定位字段", async ({ page }
   ).toBeVisible();
   await page.getByRole("button", { name: "选择字节 26", exact: true }).click();
   await expect(page.locator(".byte-candidates")).toContainText("字节 26");
-  await page
-    .locator(".candidate-list")
-    .getByRole("button", { name: /^ip.src ·/ })
-    .click();
+  await expect(page.locator(".selected-field code")).toHaveText("ip.src");
   await expect(page.locator(".selected-field")).toContainText("偏移 26");
   await expect(page.locator(".hex-bytes .highlighted")).toHaveCount(4);
   await page.getByRole("button", { name: "选择字节 20", exact: true }).click();
+  await expect(page.locator(".selected-field code")).toContainText("ip.flags.");
   await page
     .locator(".candidate-list")
     .getByRole("button", { name: /^ip.flags.df ·/ })

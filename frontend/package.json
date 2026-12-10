@@ -1,6 +1,6 @@
 {
   "name": "network-traffic-panel",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "private": true,
   "type": "module",
   "scripts": {
@@ -9,7 +9,8 @@
     "preview": "vite preview",
     "build-only": "vite build",
     "type-check": "vue-tsc --build",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "test:unit": "node --experimental-strip-types --test tests/packet-fields.test.ts"
   },
   "dependencies": {
     "@lucide/vue": "^1.89.0",

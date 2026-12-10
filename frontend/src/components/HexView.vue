@@ -1,13 +1,26 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { number, type ProtocolNode } from "../api";
+import { number } from "../api";
+import {
+  containsByte,
+  type ByteRange,
+  type InteractionSource,
+} from "../packet-fields";
 const props = defineProps<{
   data: Uint8Array;
-  field: ProtocolNode | null;
+  selectedRange: ByteRange | null;
+  previewRange: ByteRange | null;
+  selectionSource: InteractionSource;
   selectionRevision: number;
   scrollHeight?: number;
 }>();
-defineEmits<{ selectByte: [offset: number] }>();
+const emit = defineEmits<{
+  selectByte: [value: { offset: number; source: "hex" | "ascii" }];
+  previewByte: [
+    value: { offset: number; source: "hex" | "ascii"; x: number; y: number },
+  ];
+  clearPreview: [source: "hex" | "ascii"];
+}>();
 const offset = ref(0),
   pageSize = 256;
 watch(
@@ -17,17 +30,15 @@ watch(
   },
 );
 watch(
-  () => [props.field, props.selectionRevision],
+  () => [props.selectedRange, props.selectionRevision, props.selectionSource],
   () => {
-    const field = props.field;
+    const range = props.selectedRange;
     if (
-      field?.byte_mapping.available &&
-      field.position != null &&
-      field.position >= 0 &&
-      field.position < props.data.length &&
-      field.length
+      props.selectionSource === "tree" &&
+      range &&
+      range.start < props.data.length
     )
-      offset.value = Math.floor(field.position / pageSize) * pageSize;
+      offset.value = Math.floor(range.start / pageSize) * pageSize;
   },
   { immediate: true },
 );
@@ -44,15 +55,20 @@ const rows = computed(() => {
     });
   return result;
 });
-function highlighted(index: number) {
-  return (
-    props.field?.byte_mapping.available &&
-    props.field.position != null &&
-    props.field.length != null &&
-    props.field.position >= 0 &&
-    index >= props.field.position &&
-    index < props.field.position + props.field.length
+function preview(event: PointerEvent, source: "hex" | "ascii") {
+  const button = (event.target as Element).closest<HTMLElement>(
+    "[data-byte-offset]",
   );
+  if (!button) {
+    emit("clearPreview", source);
+    return;
+  }
+  emit("previewByte", {
+    offset: Number(button.dataset.byteOffset),
+    source,
+    x: event.clientX,
+    y: event.clientY,
+  });
 }
 function ascii(value: number) {
   return value >= 32 && value <= 126 ? String.fromCharCode(value) : ".";
@@ -73,30 +89,48 @@ function ascii(value: number) {
         <span class="hex-offset">{{
           row.offset.toString(16).padStart(8, "0")
         }}</span>
-        <span class="hex-bytes"
+        <span
+          class="hex-bytes"
+          @pointermove="preview($event, 'hex')"
+          @pointerleave="emit('clearPreview', 'hex')"
           ><button
             v-for="(value, index) in row.bytes"
             :key="index"
             :class="{
-              highlighted: highlighted(row.offset + index),
+              highlighted: containsByte(selectedRange, row.offset + index),
+              'byte-preview': containsByte(previewRange, row.offset + index),
               'byte-gap': index === 8,
             }"
-            :title="`偏移 ${row.offset + index} · ${value}`"
+            :data-byte-offset="row.offset + index"
             :aria-label="`选择字节 ${row.offset + index}`"
             type="button"
-            @click="$emit('selectByte', row.offset + index)"
+            @click="
+              emit('selectByte', { offset: row.offset + index, source: 'hex' })
+            "
           >
             {{ value.toString(16).padStart(2, "0") }}
           </button></span
         >
-        <span class="hex-ascii"
+        <span
+          class="hex-ascii"
+          @pointermove="preview($event, 'ascii')"
+          @pointerleave="emit('clearPreview', 'ascii')"
           ><button
             v-for="(value, index) in row.bytes"
             :key="index"
-            :class="{ highlighted: highlighted(row.offset + index) }"
+            :class="{
+              highlighted: containsByte(selectedRange, row.offset + index),
+              'byte-preview': containsByte(previewRange, row.offset + index),
+            }"
+            :data-byte-offset="row.offset + index"
             :aria-label="`选择 ASCII 字节 ${row.offset + index}`"
             type="button"
-            @click="$emit('selectByte', row.offset + index)"
+            @click="
+              emit('selectByte', {
+                offset: row.offset + index,
+                source: 'ascii',
+              })
+            "
           >
             {{ ascii(value) }}
           </button></span

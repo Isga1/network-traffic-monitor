@@ -1,0 +1,119 @@
+.packet-inspector .selected-field {
+  height: 66px;
+  min-height: 66px;
+  overflow: auto;
+  align-content: center;
+  overscroll-behavior: contain;
+  overflow-anchor: none;
+}
+.selection-kind {
+  color: #247451;
+  font-weight: 600;
+  font-size: 10px;
+}
+.selection-kind.unlocked {
+  color: #8a9c90;
+}
+.packet-inspector .byte-candidates {
+  height: 116px;
+  min-height: 116px;
+  overflow: hidden;
+  color: #6d8576;
+}
+.packet-inspector .byte-candidates > span {
+  font-size: 10px;
+  line-height: 1.8;
+}
+.packet-inspector .candidate-list {
+  max-height: 66px;
+  overscroll-behavior: contain;
+}
+.candidate-list .button[aria-pressed="true"] {
+  background: #e4f3ea;
+  border-color: #6aa98b;
+  color: #206d4a;
+}
+.candidate-list .same-precision {
+  border-style: solid;
+}
+.protocol-scroll .field-preview {
+  background: #fff1d1;
+  outline: 1px solid #d8a447;
+  outline-offset: -1px;
+  color: #79540e;
+}
+.protocol-scroll .field-preview-parent {
+  box-shadow: inset 2px 0 #dfbd76;
+}
+.protocol-scroll .selected.field-preview {
+  background: #e0f1e7;
+  color: #176f50;
+  outline: 2px solid #d8a447;
+  outline-offset: -2px;
+}
+.hex-row .byte-preview {
+  background: #fff0ca;
+  color: #795008;
+  box-shadow: inset 0 -2px #d79a32;
+}
+.hex-row .highlighted.byte-preview {
+  background: #ccebd8;
+  color: #125437;
+  box-shadow: inset 0 0 0 1px #ce9131;
+}
+.field-tooltip {
+  position: fixed;
+  z-index: 2000;
+  pointer-events: none;
+  width: min(340px, calc(100vw - 16px));
+  max-height: calc(100vh - 16px);
+  overflow: hidden;
+  padding: 12px 14px;
+  border: 1px solid #dfc68e;
+  background: #fffcf3;
+  color: #665529;
+  border-radius: 8px;
+  box-shadow: 0 6px 24px #24382a22;
+  font-size: 11px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.field-tooltip strong {
+  display: block;
+  color: #655015;
+  font-family: Consolas, "Cascadia Code", monospace;
+  font-size: 12px;
+}
+.field-tooltip small {
+  display: block;
+  color: #9b8b62;
+  font-size: 10px;
+  margin: 3px 0 7px;
+}
+.field-tooltip .tooltip-value {
+  margin-bottom: 5px;
+}
+.field-tooltip .tooltip-peers {
+  border-top: 1px solid #eee1bd;
+  margin-top: 7px;
+  padding-top: 6px;
+  color: #8c753e;
+}
+.field-tooltip p {
+  font-size: 9px;
+  color: #a7976e;
+  margin-top: 6px;
+}
+@media (max-width: 600px) {
+  .packet-inspector .selected-field {
+    height: 84px;
+    min-height: 84px;
+  }
+  .packet-inspector .byte-candidates {
+    height: 132px;
+    min-height: 132px;
+  }
+  .packet-inspector .candidate-list {
+    max-height: 78px;
+  }
+}

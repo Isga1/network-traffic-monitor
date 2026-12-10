@@ -4,10 +4,13 @@ Vue 3 + TypeScript + Vite，提供离线分析、节点管理、远程采集、�
 
 P2.0 增加独立确认的批次清理、字节到字段候选、可拖动和键盘调整的分析工作区，以及 ECharts 饼图/柱状图、图例、缩放平移、PNG/CSV 导出。Lucide 图标与 ECharts 均通过 npm 本地打包，统计页按需加载，生产页面不依赖在线 CDN。桌面与 390px 窄屏包含自动化验收。
 
+P2.0.1（0.4.1）默认自动反选最具体字段，支持独立于锁定状态的三向 Hover 与 Tooltip。`src/packet-fields.ts` 在载入协议树时建立字段区间索引，点击和 Hover 复用相同规则；字节来源的选中保留 Hex 页码，Hover 不触发请求、展开、分页或滚动。API 和后端数据结构沿用 P2.0。
+
 ```powershell
 npm ci
 npm run dev
 npm run build
+npm run test:unit
 npm run test:e2e
 ```
 

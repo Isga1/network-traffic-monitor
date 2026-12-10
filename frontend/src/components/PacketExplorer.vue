@@ -1,9 +1,25 @@
 <script setup lang="ts">
-import { computed, nextTick, onUnmounted, reactive, ref, watch } from "vue";
+import {
+  computed,
+  nextTick,
+  onUnmounted,
+  reactive,
+  ref,
+  shallowRef,
+  watch,
+} from "vue";
 import Icon from "./AppIcon.vue";
 import ProtocolTree from "./ProtocolTree.vue";
 import HexView from "./HexView.vue";
 import ResizeHandle from "./ResizeHandle.vue";
+import FieldTooltip from "./FieldTooltip.vue";
+import {
+  createFieldIndex,
+  sameFieldPrecision,
+  type IndexedField,
+  type InteractionSource,
+  type ByteRange,
+} from "../packet-fields";
 import {
   APIError,
   request,
@@ -86,49 +102,164 @@ const data = ref<Uint8Array | null>(null),
   selectedField = ref<ProtocolNode | null>(null);
 const selectionRevision = ref(0);
 const selectedByte = ref<number | null>(null);
+const selectionSource = ref<InteractionSource>("tree");
+const hoverEntry = shallowRef<IndexedField | null>(null),
+  hoverByte = ref<number | null>(null),
+  hoverSource = ref<InteractionSource | null>(null);
+const hoverPoint = shallowRef({ x: 0, y: 0 });
 const protocolScroll = ref<HTMLElement | null>(null);
 const packetList = ref<HTMLElement | null>(null);
-const byteCandidates = computed(() => {
-  const hits: ProtocolNode[] = [];
-  const offset = selectedByte.value;
-  if (offset == null) return hits;
-  function walk(nodes: ProtocolNode[]) {
-    for (const node of nodes) {
-      if (
-        node.byte_mapping.available &&
-        node.position != null &&
-        node.length &&
-        offset! >= node.position &&
-        offset! < node.position + node.length
-      )
-        hits.push(node);
-      walk(node.children);
-    }
-  }
-  walk(detail.value?.protocol_tree || []);
-  return hits.sort((a, b) => (a.length || 0) - (b.length || 0));
+const fieldIndex = computed(() =>
+  createFieldIndex(
+    detail.value?.protocol_tree || [],
+    detail.value?.captured_length || 0,
+  ),
+);
+const fieldIds = computed(
+  () =>
+    new Map(fieldIndex.value.entries.map((entry) => [entry.node, entry.id])),
+);
+const expanded = computed(
+  () =>
+    new Set(
+      selectedField.value
+        ? fieldIndex.value.byNode.get(selectedField.value)?.ancestors || []
+        : [],
+    ),
+);
+const byteMatch = computed(() =>
+  fieldIndex.value.match(selectedByte.value ?? -1),
+);
+const byteCandidates = computed(() => byteMatch.value.candidates);
+const selectedRange = computed<ByteRange | null>(() =>
+  selectedField.value
+    ? fieldIndex.value.byNode.get(selectedField.value)?.range || null
+    : selectedByte.value == null
+      ? null
+      : { start: selectedByte.value, end: selectedByte.value + 1 },
+);
+const previewRange = computed<ByteRange | null>(() =>
+  hoverEntry.value
+    ? hoverEntry.value.range
+    : hoverByte.value == null
+      ? null
+      : { start: hoverByte.value, end: hoverByte.value + 1 },
+);
+const hoverPeers = computed(() => {
+  const entry = hoverEntry.value;
+  if (!entry?.range) return [];
+  return fieldIndex.value
+    .match(hoverByte.value ?? entry.range.start)
+    .candidates.filter(
+      (other) => other !== entry && sameFieldPrecision(other, entry),
+    );
 });
-function selectField(field: ProtocolNode) {
+function clearHover(source?: InteractionSource) {
+  if (source && source !== hoverSource.value) return;
+  hoverEntry.value = null;
+  hoverByte.value = null;
+  hoverSource.value = null;
+}
+function previewByte(value: {
+  offset: number;
+  source: "hex" | "ascii";
+  x: number;
+  y: number;
+}) {
+  hoverEntry.value = fieldIndex.value.match(value.offset).preferred;
+  hoverByte.value = value.offset;
+  hoverSource.value = value.source;
+  hoverPoint.value = { x: value.x, y: value.y };
+}
+function previewTree(event: PointerEvent) {
+  const target = (event.target as Element).closest<HTMLElement>(
+    "[data-field-id]",
+  );
+  const entry = target?.dataset.fieldId
+    ? fieldIndex.value.byId.get(target.dataset.fieldId)
+    : null;
+  if (!entry) {
+    clearHover("tree");
+    return;
+  }
+  hoverEntry.value = entry;
+  hoverByte.value = null;
+  hoverSource.value = "tree";
+  hoverPoint.value = { x: event.clientX, y: event.clientY };
+}
+let previewElements: HTMLElement[] = [];
+watch(
+  [hoverEntry, fieldIndex, selectedField],
+  () => {
+    for (const element of previewElements)
+      element.classList.remove("field-preview", "field-preview-parent");
+    previewElements = [];
+    const entry = hoverEntry.value,
+      root = protocolScroll.value;
+    if (!entry || !root) return;
+    const target = root.querySelector<HTMLElement>(
+      `[data-field-id="${entry.id}"]`,
+    );
+    if (target) {
+      target.classList.add("field-preview");
+      previewElements.push(target);
+    }
+    for (const parent of entry.ancestors) {
+      const id = fieldIndex.value.byNode.get(parent)?.id;
+      const element = id
+        ? root.querySelector<HTMLElement>(`[data-field-id="${id}"]`)
+        : null;
+      if (element) {
+        element.classList.add("field-preview-parent");
+        previewElements.push(element);
+      }
+    }
+  },
+  { flush: "post" },
+);
+function selectField(field: ProtocolNode, source: InteractionSource = "tree") {
+  selectionSource.value = source;
+  if (source === "tree") selectedByte.value = null;
   selectedField.value = field;
   selectionRevision.value++;
 }
-async function locateField(field: ProtocolNode) {
-  selectField(field);
+async function locateField(entry: IndexedField, source: InteractionSource) {
+  const generation = detailVersion;
+  selectField(entry.node, source);
   await nextTick();
+  if (generation !== detailVersion || selectedField.value !== entry.node)
+    return;
   const parent = protocolScroll.value;
-  const target = parent?.querySelector<HTMLElement>(".selected");
+  const target = parent?.querySelector<HTMLElement>(
+    `[data-field-id="${entry.id}"]`,
+  );
   if (parent && target) {
+    for (
+      let ancestor = target.parentElement;
+      ancestor && ancestor !== parent;
+      ancestor = ancestor.parentElement
+    )
+      if (ancestor instanceof HTMLDetailsElement) ancestor.open = true;
     const delta =
       target.getBoundingClientRect().top - parent.getBoundingClientRect().top;
     if (delta < 0 || delta + target.offsetHeight > parent.clientHeight)
       parent.scrollTop += delta - 30;
   }
 }
-function selectByte(offset: number) {
-  selectedByte.value = offset;
-  if (byteCandidates.value.length === 1)
-    void locateField(byteCandidates.value[0]!);
+function selectByte(value: { offset: number; source: "hex" | "ascii" }) {
+  selectedByte.value = value.offset;
+  selectionSource.value = value.source;
+  const preferred = fieldIndex.value.match(value.offset).preferred;
+  if (preferred) void locateField(preferred, value.source);
+  else {
+    selectedField.value = null;
+    selectionRevision.value++;
+  }
 }
+watch(fieldIndex, () => {
+  if (selectedByte.value != null && selectionSource.value !== "tree")
+    selectByte({ offset: selectedByte.value, source: selectionSource.value });
+});
 const detailBusy = ref(false),
   bytesBusy = ref(false),
   detailError = ref(""),
@@ -154,6 +285,7 @@ function packetTime(packet: PacketSummary) {
   );
 }
 function resetSelection() {
+  clearHover();
   controller?.abort();
   detailVersion++;
   selected.value = null;
@@ -161,6 +293,7 @@ function resetSelection() {
   data.value = null;
   selectedField.value = null;
   selectedByte.value = null;
+  selectionSource.value = "tree";
 }
 async function readPacket<T>(
   read: () => Promise<T>,
@@ -197,6 +330,7 @@ async function readPacket<T>(
   }
 }
 async function choose(packet: PacketSummary) {
+  clearHover();
   controller?.abort();
   controller = new AbortController();
   const signal = AbortSignal.any([
@@ -209,6 +343,7 @@ async function choose(packet: PacketSummary) {
   data.value = null;
   selectedField.value = null;
   selectedByte.value = null;
+  selectionSource.value = "tree";
   detailError.value = "";
   bytesError.value = "";
   detailBusy.value = true;
@@ -253,6 +388,7 @@ async function load(offset = 0) {
     if (current !== version || disposed) return;
     packets.value = result;
     await nextTick();
+    if (current !== version || disposed) return;
     if (packetList.value) packetList.value.scrollTop = 0;
     if (
       !result.items.some(
@@ -321,8 +457,22 @@ async function apply(reset = false) {
   await load();
 }
 watch(
-  () => props.flowId,
-  (value) => {
+  () => [props.capture.capture_id, props.apiPrefix, props.flowId] as const,
+  ([captureId, prefix, value], previous) => {
+    if (!previous || captureId !== previous[0] || prefix !== previous[1]) {
+      version++;
+      resetSelection();
+      packets.value = { items: [], total: 0, limit: 20, offset: 0 };
+      Object.assign(filters, {
+        ip: "",
+        port: "",
+        protocol: "",
+        flow_id: "",
+        direction: "",
+        start: "",
+        end: "",
+      });
+    }
     filters.flow_id = value == null ? "" : String(value);
     void apply();
   },
@@ -578,6 +728,7 @@ onUnmounted(() => {
     v-if="selected"
     class="panel packet-inspector"
     aria-labelledby="packet-detail-title"
+    @pointerleave="clearHover()"
   >
     <div class="panel-header">
       <div>
@@ -625,10 +776,14 @@ onUnmounted(() => {
             style="height: 100%"
             tabindex="0"
             aria-label="协议树滚动区"
+            @pointermove="previewTree"
+            @pointerleave="clearHover('tree')"
           >
             <ProtocolTree
               :nodes="detail.protocol_tree"
               :selected="selectedField"
+              :field-ids="fieldIds"
+              :expanded="expanded"
               @select="selectField"
             />
           </div>
@@ -666,10 +821,14 @@ onUnmounted(() => {
           <HexView
             v-else-if="data"
             :data="data"
-            :field="selectedField"
+            :selected-range="selectedRange"
+            :preview-range="previewRange"
+            :selection-source="selectionSource"
             :selection-revision="selectionRevision"
             :scroll-height="layout.hexHeight"
             @select-byte="selectByte"
+            @preview-byte="previewByte"
+            @clear-preview="clearHover"
           />
         </div>
         <ResizeHandle
@@ -682,17 +841,26 @@ onUnmounted(() => {
         />
       </div>
     </div>
-    <div class="selected-field" role="status">
+    <div
+      class="selected-field"
+      role="status"
+      :data-selection-source="selectionSource"
+    >
+      <span
+        class="selection-kind"
+        :class="{ unlocked: !selectedField && selectedByte == null }"
+        >{{ !selectedField && selectedByte == null ? "未锁定" : "锁定" }} ·
+        {{
+          selectionSource === "tree"
+            ? "协议树"
+            : selectionSource === "hex"
+              ? "Hex"
+              : "ASCII"
+        }}</span
+      >
       <Icon name="info" :size="14" /><template v-if="selectedField"
         ><code>{{ selectedField.name || "字段" }}</code
-        ><span
-          v-if="
-            selectedField.byte_mapping.available &&
-            selectedField.position != null &&
-            selectedField.length &&
-            selectedField.position >= 0 &&
-            selectedField.position < selected.captured_length
-          "
+        ><span v-if="selectedRange"
           >偏移 {{ selectedField.position }} · 长度
           {{ selectedField.length }} B</span
         ><span v-else>{{
@@ -704,31 +872,58 @@ onUnmounted(() => {
             selectedField.byte_mapping.bit_positions.join("、")
           }}（从所选范围最高位 0 开始），高亮其所在字节</span
         ></template
+      ><span v-else-if="selectedByte != null"
+        >字节 {{ selectedByte }} 未匹配可靠字段，仅锁定该字节。</span
       ><span v-else
         >展开协议树查看字段；Hex / ASCII
         直接取自原始抓包，不补齐未捕获内容。</span
       >
     </div>
-    <div v-if="selectedByte != null" class="byte-candidates" role="status">
-      <strong
-        >字节 {{ selectedByte }} 的字段候选（{{
-          byteCandidates.length
-        }}）</strong
-      >
-      <span v-if="!byteCandidates.length"
-        >没有可靠的协议字段映射，可直接查看原始字节。</span
-      >
-      <div class="candidate-list">
-        <button
-          v-for="(node, index) in byteCandidates"
-          :key="index"
-          class="button small"
-          @click="locateField(node)"
+    <div class="byte-candidates" role="status">
+      <template v-if="selectedByte != null">
+        <strong
+          >字节 {{ selectedByte }} 的字段候选（{{
+            byteCandidates.length
+          }}）</strong
         >
-          {{ node.name || "协议字段" }} · 偏移 {{ node.position }} /
-          {{ node.length }} B
-        </button>
-      </div>
+        <span v-if="!byteCandidates.length"
+          >没有可靠的协议字段映射，可直接查看原始字节。</span
+        >
+        <div class="candidate-list">
+          <button
+            v-for="entry in byteCandidates"
+            :key="entry.id"
+            class="button small"
+            :aria-pressed="selectedField === entry.node"
+            :class="{ 'same-precision': byteMatch.peers.includes(entry) }"
+            @click="locateField(entry, selectionSource)"
+          >
+            {{ entry.node.name || "协议字段" }} · 偏移
+            {{ entry.range?.start }} / {{ entry.node.length }} B<span
+              v-if="
+                byteMatch.peers.length > 1 && byteMatch.peers.includes(entry)
+              "
+            >
+              · 同等精度</span
+            >
+          </button>
+        </div> </template
+      ><template v-else
+        ><strong>自动定位与悬停预览</strong
+        ><span
+          >点击 Hex / ASCII
+          自动锁定最具体字段；悬停只预览，不翻页、不展开、不滚动。绿底为锁定，琥珀色为预览。</span
+        ></template
+      >
     </div>
+    <FieldTooltip
+      v-if="hoverSource"
+      :entry="hoverEntry"
+      :offset="hoverByte"
+      :source="hoverSource"
+      :point="hoverPoint"
+      :peers="hoverPeers"
+      :byte-value="data?.[hoverByte ?? -1]"
+    />
   </section>
 </template>

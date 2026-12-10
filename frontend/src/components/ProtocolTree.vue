@@ -1,24 +1,22 @@
 <script setup lang="ts">
 import type { ProtocolNode } from "../api";
-const props = defineProps<{
+defineProps<{
   nodes: ProtocolNode[];
   selected?: ProtocolNode | null;
   depth?: number;
+  fieldIds: ReadonlyMap<ProtocolNode, string>;
+  expanded: ReadonlySet<ProtocolNode>;
 }>();
 defineEmits<{ select: [node: ProtocolNode] }>();
-function containsSelected(node: ProtocolNode): boolean {
-  return props.selected === node || node.children.some(containsSelected);
-}
 </script>
 <template>
   <ul class="protocol-tree" :class="{ nested: depth }">
     <li v-for="(node, index) in nodes" :key="`${node.name}-${index}`">
-      <details
-        v-if="node.children.length"
-        :open="!depth || containsSelected(node)"
-      >
+      <details v-if="node.children.length" :open="!depth || expanded.has(node)">
         <summary
           :class="{ selected: selected === node }"
+          :data-field-id="fieldIds.get(node)"
+          :data-field-name="node.name"
           @click="$emit('select', node)"
         >
           <span class="tree-label" :title="node.name">{{ node.label }}</span>
@@ -27,6 +25,8 @@ function containsSelected(node: ProtocolNode): boolean {
           :nodes="node.children"
           :depth="(depth || 0) + 1"
           :selected="selected"
+          :field-ids="fieldIds"
+          :expanded="expanded"
           @select="$emit('select', $event)"
         />
       </details>
@@ -35,6 +35,8 @@ function containsSelected(node: ProtocolNode): boolean {
         type="button"
         class="tree-leaf"
         :class="{ selected: selected === node }"
+        :data-field-id="fieldIds.get(node)"
+        :data-field-name="node.name"
         :title="node.name"
         @click="$emit('select', node)"
       >
