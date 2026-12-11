@@ -1,4 +1,5 @@
 import calendar
+import json
 import re
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -10,7 +11,8 @@ from .config import Settings
 from .core.analyzer import AnalysisError
 from .core.dissection import PacketDissector
 from .db import Database
-from .http_utils import APIError, normalize_ip
+from .http_utils import APIError, IPSide, ip_condition
+from .ip_book import annotate_page
 from .models import Direction, PacketDetail, PacketSummary, SortedPage
 from .query_order import PACKET_SORT, order_sql, sort_echo
 
@@ -74,7 +76,7 @@ def create_packet_router(settings: Settings, database: Database, completed_captu
 
     @router.get("", response_model=SortedPage[PacketSummary], response_model_exclude_unset=True)
     def list_packets(capture_id: str, start: str | None = Query(None, max_length=40), end: str | None = Query(None, max_length=40),
-                     flow_id: int | None = Query(None, ge=1), ip: str | None = None,
+                     flow_id: int | None = Query(None, ge=1), ip: str | None = None, ip_side: IPSide = "any",
                      port: int | None = Query(None, ge=0, le=65535),
                      protocol: str | None = Query(None, min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_.-]+$"),
                      direction: Direction | None = None, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
@@ -93,9 +95,9 @@ def create_packet_router(settings: Settings, database: Database, completed_captu
                 conditions.append("flow_id=?")
                 parameters.append(flow_id)
             if ip is not None:
-                address = normalize_ip(ip)
-                conditions.append("(source_ip=? OR destination_ip=?)")
-                parameters.extend((address, address))
+                clause, args = ip_condition(ip, ip_side, json.loads(capture["local_ips"]))
+                conditions.append(clause)
+                parameters.extend(args)
             if port is not None:
                 conditions.append("(source_port=? OR destination_port=?)")
                 parameters.extend((port, port))
@@ -114,8 +116,9 @@ def create_packet_router(settings: Settings, database: Database, completed_captu
                 total = connection.execute(f"SELECT COUNT(*) FROM packets WHERE {where}", parameters).fetchone()[0]
                 rows = connection.execute(f"SELECT * FROM packets WHERE {where} ORDER BY {ordering} LIMIT ? OFFSET ?",
                                           [*parameters, limit, offset]).fetchall()
-            return {"items": [packet_summary(row,capture) for row in rows], "total": total, "limit": limit, "offset": offset,
-                    **sort_echo(sort, order)}
+                page = {"items": [packet_summary(row,capture) for row in rows], "total": total,
+                        "limit": limit, "offset": offset, **sort_echo(sort, order)}
+                return annotate_page(connection, page, ("source_ip", "destination_ip")) if settings.mode == "panel" else page
 
     @router.get("/{packet_id}", response_model=PacketDetail)
     def get_packet(capture_id: str, packet_id: int = Path(..., ge=1)):

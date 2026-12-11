@@ -1,4 +1,27 @@
 export type Direction = "inbound" | "outbound" | "unknown";
+export type Trust = "neutral" | "trusted" | "watch";
+export interface AddressNote {
+  address: string;
+  node_id: string | null;
+  note: string;
+  trust: Trust;
+  labels: string[];
+}
+export interface IPStats {
+  ip: string;
+  local: boolean;
+  flow_count: number;
+  packet_count: number;
+  byte_count: number;
+  first_seen: string;
+  last_seen: string;
+  inbound_packets: number;
+  outbound_packets: number;
+  inbound_bytes: number;
+  outbound_bytes: number;
+  unknown_packets: number;
+  address_notes?: Record<string, AddressNote> | null;
+}
 export interface Page<T> {
   coverage?: AnalysisCoverage;
   sort?: string | null;
@@ -86,6 +109,7 @@ export interface ImportJob {
   error: { code: string; message: string } | null;
 }
 export interface Flow {
+  address_notes?: Record<string, AddressNote> | null;
   flow_id: number;
   protocol: string;
   a_ip: string;
@@ -120,6 +144,7 @@ export interface TrafficPoint {
   partial_byte_count?: number;
 }
 export interface PacketSummary {
+  address_notes?: Record<string, AddressNote> | null;
   raw_layer?: string | null;
   original_captured_length?: number;
   tcp_flags?: number | null;

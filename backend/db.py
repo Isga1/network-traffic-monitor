@@ -219,6 +219,13 @@ CREATE TABLE IF NOT EXISTS credential_rotations (
 );
 CREATE TABLE IF NOT EXISTS panel_admin (id INTEGER PRIMARY KEY CHECK(id=1),password_hash TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS panel_sessions (token_hash TEXT PRIMARY KEY,expires_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS address_book (
+    node_scope TEXT NOT NULL, address TEXT NOT NULL, note TEXT NOT NULL,
+    labels TEXT NOT NULL, trust TEXT NOT NULL CHECK(trust IN ('neutral','trusted','watch')),
+    updated_at REAL NOT NULL, PRIMARY KEY(node_scope,address)
+);
+CREATE TRIGGER IF NOT EXISTS address_book_node_deleted AFTER DELETE ON nodes
+BEGIN DELETE FROM address_book WHERE node_scope=OLD.id; END;
 """
 
 STORAGE_INDEXES = """
@@ -498,7 +505,7 @@ class Database:
                     CREATE INDEX IF NOT EXISTS monitor_segments_retention_{bit}
                     ON monitor_segments(closed_at,id) WHERE (retention_mask & {bit})=0
                 """)
-            connection.execute("PRAGMA user_version = 8")
+            connection.execute("PRAGMA user_version = 9")
 
     def recover_interrupted(self):
         with self.connect() as connection:

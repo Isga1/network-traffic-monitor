@@ -32,6 +32,8 @@ RULES = {
         rf"/analysis/monitors/{ID}(/(packets|flows|traffic|insights|alerts|coverage))?",
     ],
     "POST": [
+        rf"/captures/{ID}/ips/query",
+        rf"/analysis/monitors/{ID}/ips/query",
         r"/capture/jobs",
         rf"/capture/jobs/{ID}/stop",
         r"/monitor/jobs",
@@ -281,7 +283,7 @@ def create_link_router(app):
                         str(node_id),
                     ),
                 )
-            return httpx.Response(200, json={"connected": True, "version": "0.7.1"})
+            return httpx.Response(200, json={"connected": True, "version": "0.7.2"})
 
         peer = RPCPeer(ws.send_text, ws.send_bytes, handler)
         hub.connections[str(node_id)] = (ws, peer)

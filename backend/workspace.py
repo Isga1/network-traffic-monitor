@@ -9,8 +9,9 @@ from uuid import UUID
 
 from fastapi import APIRouter, Query, Request
 
-from .http_utils import APIError, normalize_ip, utc
+from .http_utils import APIError, ip_condition, utc
 from .flow_queries import flow_page, window_flows
+from .ip_book import annotate_page
 from .query_order import FLOW_SORT, HISTORY_SORT, PACKET_SORT, order_sql, sort_echo
 from .insights import (
     aggregate_packets,
@@ -72,9 +73,9 @@ class MonitorScope:
             if value is None or value == "":
                 continue
             if key == "ip":
-                value = normalize_ip(value)
-                where.append("(source_ip=? OR destination_ip=?)")
-                args.extend((value, value))
+                clause, values = ip_condition(value, filters.get("ip_side", "any"), json.loads(self.job["local_ips"]))
+                where.append(clause)
+                args.extend(values)
             elif key == "port":
                 try:
                     value = int(value)
@@ -401,8 +402,11 @@ def create_workspace_router(app):
                     + ",".join("?" for _ in ids) + ")", tuple(ids),
                 )
             }
+            page = {"items": [packet_summary(row, captures[row["capture_id"]]) for row in rows]}
+            if app.state.settings.mode == "panel":
+                annotate_page(c, page, ("source_ip", "destination_ip"))
         return {
-            "items": [packet_summary(row, captures[row["capture_id"]]) for row in rows],
+            **page,
             "total": total, "limit": limit, "offset": offset,
             "coverage": selected.coverage(), "data_version": selected.job["data_version"],
             **sort_echo(sort, order),
@@ -427,6 +431,8 @@ def create_workspace_router(app):
                 query += " WHERE direction=?"
                 args.append(direction)
             page = flow_page(c, query, args, ordering, limit, offset)
+            if app.state.settings.mode == "panel":
+                annotate_page(c, page, ("a_ip", "b_ip"))
         return {
             **page, **sort_echo(sort, order), "count_scope": "window",
             "coverage": selected.coverage(), "data_version": selected.job["data_version"],

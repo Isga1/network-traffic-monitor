@@ -15,6 +15,8 @@ from .capture_api import StartCapture
 from .alerts import RuleBody
 from .monitor import StartMonitor
 from .storage import StoragePolicyUpdate
+from .ip_book import annotate_page, trust_filter
+from .ip_analysis import IPQuery
 
 
 class NodeBody(BaseModel):
@@ -290,7 +292,7 @@ def create_node_router(app):
     async def health(node_id: UUID):
         return await app.state.gateway.probe(app.state.gateway.get(node_id))
 
-    async def relay(node_id, request, suffix, method="GET"):
+    async def relay(node_id, request, suffix, method="GET", supplied_body=None, fields=()):
         node = app.state.gateway.get(node_id)
         if (
             not node["health_json"]
@@ -298,7 +300,7 @@ def create_node_router(app):
         ):
             await app.state.gateway.probe(node)
         try:
-            body = (
+            body = supplied_body if supplied_body is not None else (
                 await request.json()
                 if method in ("POST", "PUT") and await request.body()
                 else None
@@ -310,6 +312,17 @@ def create_node_router(app):
         response = await app.state.gateway.request(
             node, method, suffix, params=request.query_params.multi_items(), body=body
         )
+        if fields and response.is_success:
+            from fastapi.responses import JSONResponse
+
+            try:
+                page = response.json()
+                if isinstance(page, dict) and isinstance(page.get("items"), list):
+                    with database.read() as connection:
+                        annotate_page(connection, page, fields, node_id)
+                    return JSONResponse(page)
+            except (ValueError, TypeError, AttributeError):
+                raise APIError(502, "INVALID_AGENT_RESPONSE", "节点返回的查询结果格式有误") from None
         headers = {
             key: value
             for key, value in response.headers.items()
@@ -325,6 +338,21 @@ def create_node_router(app):
         return Response(
             content=response.content, status_code=response.status_code, headers=headers
         )
+
+    async def ip_query(node_id, request, suffix, body):
+        with database.read() as connection:
+            addresses = trust_filter(connection, node_id, body.trust)
+        payload = body.model_dump(mode="json")
+        payload.update(trust=None, address_filter=addresses)
+        return await relay(node_id, request, suffix, "POST", payload, ("ip",))
+
+    @router.post("/{node_id}/captures/{capture_id}/ips/query")
+    async def capture_ips(node_id: UUID, capture_id: UUID, body: IPQuery, request: Request):
+        return await ip_query(node_id, request, f"/captures/{capture_id}/ips/query", body)
+
+    @router.post("/{node_id}/analysis/monitors/{job_id}/ips/query")
+    async def monitor_ips(node_id: UUID, job_id: UUID, body: IPQuery, request: Request):
+        return await ip_query(node_id, request, f"/analysis/monitors/{job_id}/ips/query", body)
 
     @router.get("/{node_id}/capture/interfaces")
     async def interfaces(node_id: UUID, request: Request):
@@ -351,7 +379,8 @@ def create_node_router(app):
             "coverage",
         ):
             raise APIError(404, "NOT_FOUND", "未知分析资源")
-        return await relay(node_id, request, f"/analysis/monitors/{job_id}/{resource}")
+        fields = {"packets": ("source_ip", "destination_ip"), "flows": ("a_ip", "b_ip")}.get(resource, ())
+        return await relay(node_id, request, f"/analysis/monitors/{job_id}/{resource}", fields=fields)
 
     @router.put("/{node_id}/monitor/jobs/{job_id}/recovery")
     async def recovery(node_id: UUID, job_id: UUID, request: Request):
@@ -437,7 +466,8 @@ def create_node_router(app):
     ):
         if resource not in ("flows", "traffic", "packets", "alerts", "insights"):
             raise APIError(404, "NOT_FOUND", "未找到节点查询接口")
-        return await relay(node_id, request, f"/captures/{capture_id}/{resource}")
+        fields = {"packets": ("source_ip", "destination_ip"), "flows": ("a_ip", "b_ip")}.get(resource, ())
+        return await relay(node_id, request, f"/captures/{capture_id}/{resource}", fields=fields)
 
     @router.get("/{node_id}/captures/{capture_id}/packets/{packet_id}")
     async def packet(node_id: UUID, capture_id: UUID, packet_id: int, request: Request):

@@ -27,9 +27,11 @@ from .models import (
     SortedPage,
     TrafficPage,
 )
-from .http_utils import APIError, normalize_ip, time_range, utc
+from .http_utils import APIError, IPSide, ip_condition, normalize_ip, time_range, utc
 from .packet_api import create_packet_router, packet_boundary
 from .flow_queries import flow_page, window_flows
+from .ip_book import annotate_page, create_book_router
+from .ip_analysis import create_ip_router
 from .query_order import FLOW_SORT, HISTORY_SORT, order_sql, sort_echo
 from .alerts import create_alert_router
 from .auth import AgentAuthorization, SameOriginWrites
@@ -257,7 +259,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(
         title="流量观测台" if settings.mode == "panel" else "流量采集 Agent",
-        version="0.7.1",
+        version="0.7.2",
         lifespan=lifespan,
         description="离线与远程采集、多节点查询、协议与字节双向定位、协议分布、批次清理和秒级阈值告警。",
     )
@@ -586,6 +588,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def get_flows(
         capture_id: str,
         ip: str | None = None,
+        ip_side: IPSide = "any",
         port: int | None = Query(None, ge=0, le=65535),
         protocol: Literal["TCP", "UDP"] | None = None,
         direction: Direction | None = None,
@@ -609,13 +612,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if low is not None and high is not None and low >= high:
             raise APIError(422, "INVALID_TIME_RANGE", "开始时间必须早于结束时间")
         conditions, params = ["capture_id=?"], [capture_id]
-        if windowed and (low is not None or high is not None):
+        if ip is not None and ip_side != "any" or windowed and (low is not None or high is not None):
             if capture["packet_index_status"] != "ready":
                 raise APIError(410, "FLOW_WINDOW_UNAVAILABLE", "选区会话统计需要逐包索引")
             if ip is not None:
-                conditions.append("(source_ip=? OR destination_ip=?)")
-                address = normalize_ip(ip)
-                params.extend((address, address))
+                clause, args = ip_condition(ip, ip_side, json.loads(capture["local_ips"]))
+                conditions.append(clause)
+                params.extend(args)
             if port is not None:
                 conditions.append("(source_port=? OR destination_port=?)")
                 params.extend((port, port))
@@ -632,6 +635,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 params.append(direction)
             with database.read() as connection:
                 result = flow_page(connection, statement, params, ordering, limit, offset)
+                if settings.mode == "panel":
+                    annotate_page(connection, result, ("a_ip", "b_ip"))
             return {**result, **sort_echo(sort, order), "count_scope": "window"}
         if ip is not None:
             conditions.append("(a_ip=? OR b_ip=?)")
@@ -673,7 +678,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 byte_count=row["a_to_b_bytes"] + row["b_to_a_bytes"],
             )
             items.append(item)
-        return {"items": items, "total": total, "limit": limit, "offset": offset, **sort_echo(sort, order)}
+        page = {"items": items, "total": total, "limit": limit, "offset": offset, **sort_echo(sort, order)}
+        if settings.mode == "panel":
+            with database.read() as connection:
+                annotate_page(connection, page, ("a_ip", "b_ip"))
+        return page
 
     @app.get(
         "/api/v1/captures/{capture_id}/traffic",
@@ -779,11 +788,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(create_insights_router(database, completed_capture))
     app.include_router(create_alert_router(database, completed_capture))
     app.include_router(create_workspace_router(app))
+    app.include_router(create_ip_router(app, completed_capture))
     app.include_router(create_enrollment_router(app))
     if settings.mode == "agent":
         app.include_router(create_capture_router(app))
         app.include_router(create_monitor_router(app))
     else:
+        app.include_router(create_book_router(database))
         app.include_router(create_node_router(app))
         app.include_router(create_auth_router(app))
         app.include_router(create_link_router(app))

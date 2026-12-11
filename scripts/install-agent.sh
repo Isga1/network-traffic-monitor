@@ -47,7 +47,7 @@ with tarfile.open(sys.argv[1]) as archive:
         if not member.isfile() or not (target/member.name).resolve().is_relative_to(target):raise SystemExit('Unsafe package member')
     archive.extractall(target,filter='data')
 manifest=json.loads((target/'MANIFEST.json').read_text())
-if manifest['version']!='0.7.1':raise SystemExit('Unsupported package version')
+if manifest['version']!='0.7.2':raise SystemExit('Unsupported package version')
 for name,digest in manifest['sha256'].items():
     if not (target/name).resolve().is_relative_to(target) or hashlib.sha256((target/name).read_bytes()).hexdigest()!=digest:raise SystemExit('Manifest mismatch')
 PY
@@ -75,10 +75,10 @@ for PROFILE in /etc/apparmor.d/tshark /etc/apparmor.d/usr.bin.tshark; do
   grep -q '^include if exists <local/monitor-agent-tshark>$' "/etc/apparmor.d/local/$LOCAL_NAME" || printf '\ninclude if exists <local/monitor-agent-tshark>\n' >> "/etc/apparmor.d/local/$LOCAL_NAME"
   apparmor_parser -r "$PROFILE"
 done
-RELEASE=/opt/monitor-agent/releases/0.7.1
+RELEASE=/opt/monitor-agent/releases/0.7.2
 if [[ -e $RELEASE ]]; then
   if [[ -n $UPGRADE ]] && cmp -s "$WORK/MANIFEST.json" "$RELEASE/MANIFEST.json" && [[ $(readlink -f /opt/monitor-agent/current) == "$RELEASE" ]]; then
-    echo 'Agent 0.7.1 is already installed. Local credentials and data are preserved.'; exit 0
+    echo 'Agent 0.7.2 is already installed. Local credentials and data are preserved.'; exit 0
   fi
   cmp -s "$WORK/MANIFEST.json" "$RELEASE/MANIFEST.json" || fail 'Release directory already exists with different content; do not overwrite an immutable release.'
 fi
@@ -146,7 +146,7 @@ import sqlite3,time
 from pathlib import Path
 path=Path('/var/lib/monitor-agent/monitor.sqlite3')
 if path.exists():
-    with sqlite3.connect(path) as source,sqlite3.connect(str(path)+'.pre-0.7.1-'+str(int(time.time()))+'.bak') as target:source.backup(target)
+    with sqlite3.connect(path) as source,sqlite3.connect(str(path)+'.pre-0.7.2-'+str(int(time.time()))+'.bak') as target:source.backup(target)
 PY
   chown monitor-agent:monitor-agent /var/lib/monitor-agent/*.bak 2>/dev/null || true
 fi
@@ -158,5 +158,5 @@ systemctl enable monitor-agent.service
 systemctl restart monitor-agent.service
 sleep 2
 systemctl is-active --quiet monitor-agent.service || fail 'Service failed. Inspect: journalctl -u monitor-agent -n 50 (credentials are never logged).'
-echo 'Agent installed: 0.7.1. WSS enrollments open no Agent listening port. Check the online state and version in Panel.'
+echo 'Agent installed: 0.7.2. WSS enrollments open no Agent listening port. Check the online state and version in Panel.'
 echo 'Update: copy the versioned update command from Panel. Uninstall (keep data): sudo /opt/monitor-agent/uninstall-agent.sh'

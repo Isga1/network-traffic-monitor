@@ -101,6 +101,26 @@ def test_unified_queries_physical_identity_filters_and_no_zero_fill(client, tmp_
         assert raw.status_code == 200 and raw.content == frame()
 
 
+def test_cross_segment_ip_counts_dedupe_five_tuple_and_drill_exact_window(client, tmp_path):
+    job, _ = session(client, tmp_path)
+    root = f"/api/v1/analysis/monitors/{job}"
+    notes = client.put("/api/v1/address-book", json={"address": "10.0.0.2", "note": "<script>memo</script>", "trust": "trusted"})
+    assert notes.status_code == 200
+    body = {"start": "1970-01-01T00:01:41Z", "end": "1970-01-01T00:01:52Z", "trust": "trusted"}
+    result = client.post(root + "/ips/query", json=body).json()
+    ip = result["items"][0]
+    assert result["total"] == 1 and ip["packet_count"] == 3 and ip["flow_count"] == 1
+    assert client.post(root + "/ips/query", json={**body, "min_packets": 4}).json()["total"] == 0
+    assert ip["inbound_packets"] == 1 and ip["outbound_packets"] == 2
+    assert ip["address_notes"][ip["ip"]]["note"] == "<script>memo</script>"
+    drill = {k: body[k] for k in ("start", "end")}
+    packets = client.get(root + "/packets", params={**drill, "ip": ip["ip"], "ip_side": "remote"})
+    assert packets.json()["total"] == ip["packet_count"]
+    assert client.get(root + "/flows", params={**drill, "ip": ip["ip"], "ip_side": "remote"}).json()["items"][0]["packet_count"] == 3
+    ends = client.post(root + "/ips/query", json={"view": "endpoints"}).json()
+    assert sum(row["packet_count"] for row in ends["items"]) == 8 and ends["window_packets"] == 4
+
+
 def test_partial_retention_reports_ranges_gaps_and_surviving_aggregates(
     client, tmp_path
 ):

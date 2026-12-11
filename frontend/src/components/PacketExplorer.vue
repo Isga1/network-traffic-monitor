@@ -15,6 +15,7 @@ import ResizeHandle from "./ResizeHandle.vue";
 import FieldTooltip from "./FieldTooltip.vue";
 import PageControls from "./PageControls.vue";
 import SortHeader from "./SortHeader.vue";
+import IpLabel from "./IpLabel.vue";
 import { checkedPage, nextSort, usePageSize, type Sort } from "../table-query";
 import { intersectRanges } from "../analysis-time";
 import {
@@ -48,9 +49,12 @@ const props = withDefaults(
     scopeRange?: { start: string; end: string };
     refreshTick?: number;
     rangeRevision?: number;
+    scopeIp?: string;
+    scopeIpSide?: string;
   }>(),
   { apiPrefix: "" },
 );
+const emit = defineEmits<{ editIp: [ip: string] }>();
 const filters = reactive({
   ip: "",
   port: "",
@@ -401,7 +405,7 @@ async function load(offset = 0, preserve = false) {
     const result = time.start && time.end && time.start >= time.end
       ? { items: [], total: 0, limit: size.value, offset: 0 }
       : await checkedPage((pageOffset) => request<Page<PacketSummary>>(
-        `${props.apiPrefix}${props.queryBase || "/captures/" + props.capture.capture_id}/packets${query({ ...applied, ...time, limit: size.value, offset: pageOffset, ...sort })}`,
+        `${props.apiPrefix}${props.queryBase || "/captures/" + props.capture.capture_id}/packets${query({ ...applied, ...time, ip_side: applied.ip === props.scopeIp ? props.scopeIpSide : "", limit: size.value, offset: pageOffset, ...sort })}`,
       ), offset, sort);
     if (current !== version || disposed) return;
     error.value = "";
@@ -494,13 +498,13 @@ async function apply(reset = false) {
   await load();
 }
 watch(
-  () => [props.capture.capture_id, props.apiPrefix, props.flowId] as const,
-  ([captureId, prefix, value], previous) => {
+  () => [props.capture.capture_id, props.apiPrefix, props.flowId, props.scopeIp] as const,
+  ([captureId, prefix, value, ip], previous) => {
     if (
       previous &&
       captureId === previous[0] &&
       prefix === previous[1] &&
-      value === previous[2]
+      value === previous[2] && ip === previous[3]
     )
       return;
     if (!previous || captureId !== previous[0] || prefix !== previous[1]) {
@@ -519,6 +523,7 @@ watch(
         end: "",
       });
     }
+    if (ip || previous?.[3]) filters.ip = ip || "";
     filters.flow_id = value == null ? "" : String(value);
     void apply();
   },
@@ -534,7 +539,7 @@ watch(
   () => [props.refreshTick, props.rangeRevision],
   ([, revision], [, previous]) => {
     if (revision !== previous) void load(0, true);
-    else if (props.queryBase && !busy.value) void load(packets.value.offset, true);
+    else if (!busy.value) void load(packets.value.offset, true);
   },
 );
 </script>
@@ -702,10 +707,12 @@ watch(
                 >
               </td>
               <td class="packet-endpoints">
-                <div>{{ endpoint(packet.source, packet.source_port) }}</div>
-                <small>{{
-                  endpoint(packet.destination, packet.destination_port)
-                }}</small>
+                <div v-if="packet.source_ip"><IpLabel :ip="packet.source_ip" :note="packet.address_notes?.[packet.source_ip]"
+                  @edit="emit('editIp', $event)" /><small v-if="packet.source_port !== null">:{{ packet.source_port }}</small></div>
+                <div v-else>{{ endpoint(packet.source, packet.source_port) }}</div>
+                <div v-if="packet.destination_ip"><IpLabel :ip="packet.destination_ip" :note="packet.address_notes?.[packet.destination_ip]"
+                  @edit="emit('editIp', $event)" /><small v-if="packet.destination_port !== null">:{{ packet.destination_port }}</small></div>
+                <small v-else>{{ endpoint(packet.destination, packet.destination_port) }}</small>
               </td>
               <td>
                 <span

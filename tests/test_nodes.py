@@ -91,6 +91,42 @@ def test_node_credentials_rotation_and_safe_registry(network):
     assert a.get("/api/v1/captures").status_code == 200
 
 
+def test_node_ip_directory_precedence_and_full_result_filter(network, tmp_path):
+    panel, a, b, nodes, *_ = network
+    path = write_pcap(tmp_path / "ip-book.pcap", [
+        (10.0, frame(destination="10.0.0.3"), None),
+        (11.0, frame(), None),
+        (12.0, frame(source="10.0.0.8"), None),
+    ])
+    captures = [import_file(agent, path, local_ips=["10.0.0.1"])["capture_id"] for agent in (a, b)]
+    roots = [f"/api/v1/nodes/{node['node_id']}/captures/{capture}" for node, capture in zip(nodes, captures)]
+    book = "/api/v1/address-book"
+    assert panel.put(book, json={"address": "10.0.0.2", "note": "shared", "trust": "trusted"}).status_code == 200
+    assert panel.put(book, json={"address": "10.0.0.2", "node_id": nodes[0]["node_id"], "note": "node A", "trust": "watch"}).status_code == 200
+    assert a.get(book, params={"address": "10.0.0.2"}).status_code == 404
+    filtered = panel.post(roots[1] + "/ips/query", json={"trust": "trusted", "sort": "ip", "limit": 1}).json()
+    assert filtered["window_packets"] == 3 and filtered["unassigned_packets"] == 1
+    assert filtered["total"] == 1 and filtered["items"][0]["ip"] == "10.0.0.2"
+    assert panel.post(roots[0] + "/ips/query", json={"trust": "trusted"}).json()["total"] == 0
+    packets = panel.get(roots[0] + "/packets?ip=10.0.0.2&ip_side=remote").json()
+    assert packets["total"] == 1 and packets["items"][0]["address_notes"]["10.0.0.2"]["note"] == "node A"
+    assert panel.get(roots[1] + "/packets?ip=10.0.0.2&ip_side=remote").json()["items"][0]["address_notes"]["10.0.0.2"]["note"] == "shared"
+    assert panel.delete(book, params={"address": "10.0.0.2", "node_id": nodes[0]["node_id"]}).status_code == 200
+    assert panel.post(roots[0] + "/ips/query", json={"trust": "trusted"}).json()["total"] == 1
+
+
+def test_address_book_normalizes_ipv6_and_persists(settings):
+    with TestClient(create_app(settings)) as client:
+        response = client.put("/api/v1/address-book", json={
+            "address": "2001:0DB8:0:0::10", "note": "ipv6", "labels": ["one", "one"], "trust": "trusted",
+        })
+        assert response.json()["address"] == "2001:db8::10"
+        assert response.json()["labels"] == ["one"]
+        assert client.put("/api/v1/address-book", json={"address": "192.0.2.0/24"}).status_code == 422
+    with TestClient(create_app(settings)) as client:
+        assert client.get("/api/v1/address-book?address=2001:db8::10").json()["global"]["trust"] == "trusted"
+
+
 def test_node_raw_and_batch_removal_are_scoped_and_idempotent(network, baseline):
     panel, a, b, nodes, *_ = network
     job_a, job_b = import_file(a, baseline), import_file(b, baseline)

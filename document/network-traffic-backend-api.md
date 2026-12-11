@@ -204,4 +204,10 @@ WSS RPC 使用 UUID 请求 ID 关联双向并发请求。JSON 请求字段为 ty
 - 物理 `/flows?windowed=true&start=…&end=…` 与监控 `/flows` 返回窗口内计数及 `count_scope=window`。查询支持纳秒时间，过滤为 `[start,end)`。保留完整批次流记录的旧调用继续按流相交过滤。
 - 物理 `/alerts` 接受相同时间边界，返回与选区相交的告警和 `window_applied=true`。分析分页查询的 SQLite 计算时限为 30 秒。
 
+## P2.2.2 IP 统计与地址簿（0.7.2 / v9）
+
+- `POST /captures/{id}/ips/query` 与 `POST /analysis/monitors/{id}/ips/query` 接受 JSON 的 `start,end,view,ip,trust,min_flows,min_packets,min_bytes,sort,order,limit,offset`。视角为 `remote/source/destination/endpoints`，排序支持 `ip,flow_count,packet_count,byte_count,first_seen,last_seen`。返回选区可查询报文数、未归属数、分页记录，监控另附覆盖。
+- `/packets` 和 `/flows` 接受 `ip_side=any|source|destination|remote`，用于保持下钻口径。非 `any` 的会话查询从对应报文重新聚合。
+- Panel 的 `GET/PUT/DELETE /address-book` 按精确地址及可选 `node_id` 读取、更新与移除。列表的 `address_notes` 由 Panel 按页补充。节点级条目优先，信任标记的筛选解析发生在 Panel。
+
 

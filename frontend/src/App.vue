@@ -16,6 +16,9 @@ import SortHeader from "./components/SortHeader.vue";
 import { checkedPage, nextSort, usePageSize, type Sort } from "./table-query";
 import { localInput, type AxisRange, type TimeRange } from "./analysis-time";
 import PacketExplorer from "./components/PacketExplorer.vue";
+import IpExplorer from "./components/IpExplorer.vue";
+import IpLabel from "./components/IpLabel.vue";
+import AddressBookEditor from "./components/AddressBookEditor.vue";
 import NodeManager from "./components/NodeManager.vue";
 import RuleManager from "./components/RuleManager.vue";
 import CaptureAlerts from "./components/CaptureAlerts.vue";
@@ -48,9 +51,13 @@ import {
 const view = ref<
   "analysis" | "history" | "tasks" | "nodes" | "rules" | "monitor" | "storage"
 >("analysis");
-const analysisTab = ref<"overview" | "packets" | "alerts" | "insights">(
+const analysisTab = ref<"overview" | "packets" | "alerts" | "insights" | "ips">(
   "overview",
 );
+const ipOpened = ref(false);
+const ipDrill = ref("");
+const ipDrillSide = ref<"remote" | "source" | "destination" | "any">("any");
+const addressEditor = ref<string | null>(null);
 const nodes = ref<NodeInfo[]>([]),
   sourceNodeId = ref("");
 const monitorNodeId = ref("");
@@ -200,6 +207,25 @@ async function openRemoteCapture(captureId: string, nodeId: string) {
   await run(() => loadHistory(0));
 }
 const packetFlowId = ref<number | null>(null);
+function openIps() {
+  ipOpened.value = true;
+  analysisTab.value = "ips";
+  ipDrill.value = "";
+}
+function drillIp(ip: string, target: "overview" | "packets", side: typeof ipDrillSide.value) {
+  ipDrill.value = ip;
+  ipDrillSide.value = side;
+  packetFlowId.value = null;
+  analysisTab.value = target;
+  if (target === "overview") {
+    Object.assign(filters, { ip, port: "", protocol: "", direction: "" });
+    void applyFilters();
+  }
+}
+function addressSaved() {
+  scopeTick.value++;
+  if (analysisTab.value === "overview") void run(() => loadFlows(flows.value.offset, true));
+}
 function showPackets(flowId: number | null = null) {
   packetFlowId.value = flowId;
   analysisTab.value = "packets";
@@ -468,10 +494,11 @@ async function loadFlows(offset = 0, automatic = false) {
   try {
     const sort = flowSort.value;
     const time = timeParams();
-    const windowed = analysisKind.value === "capture" && !!(time.start || time.end);
+    const side = appliedFilters.ip === ipDrill.value ? ipDrillSide.value : "any";
+    const windowed = analysisKind.value === "capture" && !!(time.start || time.end || side !== "any");
     const data = await checkedPage((pageOffset) => request<Page<Flow>>(
       scoped(
-        `${analysisRoot(id)}/flows${query({ ...appliedFilters, ...time, windowed: windowed ? "true" : "", limit: flowSize.value, offset: pageOffset, ...sort })}`,
+        `${analysisRoot(id)}/flows${query({ ...appliedFilters, ...time, ip_side: side === "any" ? "" : side, windowed: windowed ? "true" : "", limit: flowSize.value, offset: pageOffset, ...sort })}`,
         nodeId,
       ),
     ), offset, sort);
@@ -530,6 +557,10 @@ async function selectCapture(
     history.value.items.find((item) => item.capture_id === id)?.analysis_kind ||
     "capture";
   analysisTab.value = "overview";
+  ipOpened.value = false;
+  ipDrill.value = "";
+  ipDrillSide.value = "any";
+  addressEditor.value = null;
   packetFlowId.value = null;
   view.value = "analysis";
   capture.value = null;
@@ -951,7 +982,7 @@ onUnmounted(() => {
             ></span
           >
         </div>
-        <div class="version">网络观测工作空间 <span>v0.7.1</span></div>
+        <div class="version">网络观测工作空间 <span>v0.7.2</span></div>
       </div>
     </aside>
 
@@ -1353,6 +1384,14 @@ onUnmounted(() => {
               </button>
               <button
                 role="tab"
+                :aria-selected="analysisTab === 'ips'"
+                :class="{ active: analysisTab === 'ips' }"
+                @click="openIps"
+              >
+                <Icon name="network" :size="16" />IP 维度
+              </button>
+              <button
+                role="tab"
                 :aria-selected="analysisTab === 'alerts'"
                 :class="{ active: analysisTab === 'alerts' }"
                 @click="analysisTab = 'alerts'"
@@ -1511,6 +1550,12 @@ onUnmounted(() => {
                 </div>
               </section>
 
+            <p v-if="ipDrill && (analysisTab === 'overview' || analysisTab === 'packets')" class="notice">
+              IP {{ ipDrill }} <button class="text-button" @click="openIps">返回 IP 列表</button>
+            </p>
+            <IpExplorer v-if="ipOpened" v-show="analysisTab === 'ips'" :key="sourceNodeId + capture.capture_id"
+              :root="scoped(analysisRoot())" :scope="analysisRange" :active="analysisTab === 'ips'"
+              :tick="scopeTick" :revision="rangeRevision" @drill="drillIp" @edit="addressEditor = $event" />
             <template v-if="analysisTab === 'overview'">
               <section class="panel flows-panel" aria-labelledby="flows-title">
                 <div class="panel-header">
@@ -1605,12 +1650,12 @@ onUnmounted(() => {
                         </td>
                         <td class="endpoints">
                           <div>
-                            <i>A</i><span>{{ flow.a_ip }}</span
-                            ><small>:{{ flow.a_port }}</small>
+                            <i>A</i><IpLabel :ip="flow.a_ip" :note="flow.address_notes?.[flow.a_ip]"
+                              @edit="addressEditor = $event" /><small>:{{ flow.a_port }}</small>
                           </div>
                           <div>
-                            <i>B</i><span>{{ flow.b_ip }}</span
-                            ><small>:{{ flow.b_port }}</small>
+                            <i>B</i><IpLabel :ip="flow.b_ip" :note="flow.address_notes?.[flow.b_ip]"
+                              @edit="addressEditor = $event" /><small>:{{ flow.b_port }}</small>
                           </div>
                         </td>
                         <td>
@@ -1671,11 +1716,14 @@ onUnmounted(() => {
               :key="capture.capture_id"
               :capture="capture"
               :flow-id="packetFlowId"
+              :scope-ip="ipDrill"
+              :scope-ip-side="ipDrillSide"
               :api-prefix="apiPrefix"
               :query-base="monitorQueryBase"
               :scope-range="analysisRange"
               :range-revision="rangeRevision"
               :refresh-tick="scopeTick"
+              @edit-ip="addressEditor = $event"
             />
             <CaptureInsights
               v-else-if="analysisTab === 'insights'"
@@ -1689,7 +1737,7 @@ onUnmounted(() => {
               :refresh-tick="scopeTick"
             />
             <CaptureAlerts
-              v-else
+              v-else-if="analysisTab === 'alerts'"
               :key="sourceNodeId + capture.capture_id"
               :capture-id="capture.capture_id"
               :api-prefix="apiPrefix"
@@ -2034,5 +2082,7 @@ onUnmounted(() => {
       @close="removalTarget = null"
       @removed="afterRemoval"
     />
+    <AddressBookEditor v-if="addressEditor !== null" :address="addressEditor"
+      :node-id="sourceNodeId" :node-name="sourceName" @close="addressEditor = null" @saved="addressSaved" />
   </div>
 </template>
