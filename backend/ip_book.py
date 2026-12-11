@@ -49,13 +49,20 @@ def address_notes(connection, node_id=None, addresses=None):
     return {row["address"]: note_summary(row) for row in connection.execute(sql + " ORDER BY node_scope", arguments)}
 
 
-def annotate_page(connection, page, fields, node_id=None):
-    notes = address_notes(connection, node_id, (row.get(field) for row in page["items"] for field in fields))
-    if notes:
+def annotate_page(connection, page, fields, node_id=None, geoip=None):
+    addresses = {row[field] for row in page["items"] for field in fields if row.get(field)}
+    notes = address_notes(connection, node_id, addresses)
+    locations = {}
+    if geoip is not None and geoip.enabled:
+        locations, page["geoip_status"] = geoip.batch(addresses)
+    if notes or locations:
         for row in page["items"]:
             annotation = {row[field]: notes[row[field]] for field in fields if row.get(field) in notes}
             if annotation:
                 row["address_notes"] = annotation
+            geography = {row[field]: locations[row[field]] for field in fields if row.get(field) in locations}
+            if geography:
+                row["address_geo"] = geography
     return page
 
 

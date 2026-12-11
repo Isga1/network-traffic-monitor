@@ -112,7 +112,9 @@
   padding-top: 10px;
   padding-bottom: 10px;
   cursor: pointer;
+  color: #304c40;
 }
+.packet-table .text-button { color: #164d3a; }
 .packet-table tbody tr {
   background-color: var(--packet-row-color, transparent);
 }
@@ -167,7 +169,6 @@
 .packet-info {
   overflow: hidden;
   text-overflow: ellipsis;
-  color: #8aa092;
   font-size: 9px;
 }
 .packet-list {

@@ -142,7 +142,7 @@ def create_ip_router(app, completed_capture):
 
     def result(c, where, args, local_ips, body, **extra):
         page = {**aggregate_ips(c, where, args, local_ips, resolve(c, body)), **extra}
-        return annotate_page(c, page, ("ip",)) if settings.mode == "panel" else page
+        return annotate_page(c, page, ("ip",), geoip=app.state.geoip) if settings.mode == "panel" else page
 
     @router.post("/captures/{capture_id}/ips/query")
     def capture_ips(capture_id: UUID, body: IPQuery):

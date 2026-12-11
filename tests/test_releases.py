@@ -13,8 +13,8 @@ def test_versioned_download_install_command_and_wss_enrollment(tmp_path, tshark)
     releases.mkdir()
     for name in (
         "bootstrap-agent.sh",
-        "monitor-agent-0.7.4.tar.gz",
-        "monitor-agent-0.7.4.tar.gz.sha256",
+        "monitor-agent-0.7.5.tar.gz",
+        "monitor-agent-0.7.5.tar.gz.sha256",
     ):
         (releases / name).write_bytes(b"fixture-" + name.encode())
     settings = Settings(
@@ -25,7 +25,7 @@ def test_versioned_download_install_command_and_wss_enrollment(tmp_path, tshark)
     )
     with TestClient(create_app(settings)) as client:
         info = client.get("/api/v1/agent-release").json()
-        assert info["version"] == "0.7.4" and "--upgrade" in info["update_command"]
+        assert info["version"] == "0.7.5" and "--upgrade" in info["update_command"]
         assert "--enrollment" not in info["update_command"]
         result = client.post(
             "/api/v1/enrollments", json={"name": "Outbound", "transport": "wss"}
@@ -59,12 +59,12 @@ def test_versioned_download_install_command_and_wss_enrollment(tmp_path, tshark)
             == 422
         )
         for filename in ("agent.env", "tls.key", "../config.py"):
-            assert client.get("/api/v1/releases/0.7.4/" + filename).status_code == 404
+            assert client.get("/api/v1/releases/0.7.5/" + filename).status_code == 404
         assert (
             client.get("/api/v1/releases/0.5.0/bootstrap-agent.sh").status_code == 404
         )
         assert (
-            client.get("/api/v1/releases/0.7.4/bootstrap-agent.sh").content
+            client.get("/api/v1/releases/0.7.5/bootstrap-agent.sh").content
             == b"fixture-bootstrap-agent.sh"
         )
         assert client.delete("/api/v1/nodes/" + node_id).status_code == 200

@@ -329,8 +329,14 @@ def create_node_router(app):
             try:
                 page = response.json()
                 if isinstance(page, dict) and isinstance(page.get("items"), list):
-                    with database.read() as connection:
-                        annotate_page(connection, page, fields, node_id)
+                    def annotate_results():
+                        page.pop("geoip_status", None)
+                        for item in page["items"]:
+                            item.pop("address_geo", None)
+                        with database.read() as connection:
+                            annotate_page(connection, page, fields, node_id, app.state.geoip)
+
+                    await asyncio.to_thread(annotate_results)
                     return JSONResponse(page)
             except (ValueError, TypeError, AttributeError):
                 raise APIError(502, "INVALID_AGENT_RESPONSE", "节点返回的查询结果格式有误") from None

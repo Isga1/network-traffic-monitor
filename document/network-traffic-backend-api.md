@@ -223,4 +223,10 @@ WSS RPC 使用 UUID 请求 ID 关联双向并发请求。JSON 请求字段为 ty
 - `POST /captures/export` 接受同样的 `capture_ids`。`POST /captures/{id}/packets/export` 和 `POST /analysis/monitors/{id}/packets/export` 接受 `packets`（1–200 个 `{capture_id,packet_id}`）。成功返回 `application/zip`，带附件名和 `Cache-Control: no-store`。`manifest.json` 的 `items` 显示逐项结果。选包归档在存在可提取帧时附 `packets.pcapng`，记录真实帧长、捕获长度、时间精度与截断标记。
 - 各导出接口使用同一个并发槽。归档上限 16 MiB，选包扫描最多 64 MiB、12 秒。节点代理允许同样的固定 POST 路径，将 ZIP 和附件响应头经 HTTP 或 WSS 返回。
 
+## P2.2.5 自定义着色与本地 GeoIP（0.7.5 / v12）
+
+- Panel `GET /packet-coloring` 返回 `enabled,rules,revision`。`PUT /packet-coloring` 提交完整有序规则及原版本，版本冲突返回 `409 / COLORING_REVISION_CONFLICT`。最多 24 条规则。每条规则含 `name,enabled,color,conditions`，颜色是 6 位十六进制。条件支持 `protocol,source_ip,destination_ip,source_port,destination_port,direction,min_length,max_length,tcp_flags`。字段间逻辑为 AND，TCP Flags 要求选中的标志全部出现。
+- Panel `GET /geoip/status` 返回 `country` 和 `asn` 的 `state,version,updated_at`。状态为 `disabled,unavailable,ready,stale`。一次成功更新后，后续查询使用新版本。加载失败时可沿用上一有效版本并报告 `stale`。
+- 配置任一数据库后，Panel 在本地与代理的会话、IP 聚合、逐包列表响应增加 `geoip_status`。记录的 `address_geo` 以该行规范化 IP 为键，值含 `kind` 和可用的 `country_code,country_name,asn,organization`。地址簿、查询排序及统计口径沿用原接口。两项配置接口都属于 Panel，无 Agent RPC 路径。
+
 

@@ -18,6 +18,7 @@ class SortedPage(Page[T], Generic[T]):
     sort: str | None = None
     order: str | None = None
     count_scope: str | None = None
+    geoip_status: dict | None = None
 
 
 class ErrorDetail(BaseModel):
@@ -80,6 +81,7 @@ class CaptureSummary(BaseModel):
 
 class FlowSummary(BaseModel):
     address_notes: dict | None = None
+    address_geo: dict | None = None
     flow_id: int
     protocol: str
     a_ip: str
@@ -112,6 +114,7 @@ class TrafficPage(Page[TrafficPoint]):
 
 class PacketSummary(BaseModel):
     address_notes: dict | None = None
+    address_geo: dict | None = None
     original_captured_length: int = 0
     raw_layer: str | None = None
     tcp_flags: int | None = None

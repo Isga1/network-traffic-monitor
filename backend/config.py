@@ -86,6 +86,8 @@ class Settings:
     node_ca_bundle: str | None = field(
         default_factory=lambda: os.getenv("NODE_CA_BUNDLE")
     )
+    geoip_country_db: str | None = field(default_factory=lambda: os.getenv("GEOIP_COUNTRY_DB") or None)
+    geoip_asn_db: str | None = field(default_factory=lambda: os.getenv("GEOIP_ASN_DB") or None)
     allow_insecure_node_http: bool = field(
         default_factory=lambda: os.getenv("ALLOW_INSECURE_NODE_HTTP", "0") == "1"
     )

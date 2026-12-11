@@ -18,6 +18,7 @@ import { localInput, type AxisRange, type TimeRange } from "./analysis-time";
 import PacketExplorer from "./components/PacketExplorer.vue";
 import IpExplorer from "./components/IpExplorer.vue";
 import IpLabel from "./components/IpLabel.vue";
+import GeoIpProvenance from "./components/GeoIpProvenance.vue";
 import AddressBookEditor from "./components/AddressBookEditor.vue";
 import DetectionRules from "./components/DetectionRules.vue";
 import DetectionEvents from "./components/DetectionEvents.vue";
@@ -1138,7 +1139,7 @@ onUnmounted(() => {
             ></span
           >
         </div>
-        <div class="version">网络观测工作空间 <span>v0.7.4</span></div>
+        <div class="version">网络观测工作空间 <span>v0.7.5</span></div>
       </div>
     </aside>
 
@@ -1729,6 +1730,7 @@ onUnmounted(() => {
                   </div>
                   <span class="label-subtle">IPv4 / IPv6 · TCP / UDP</span>
                 </div>
+                <GeoIpProvenance :datasets="flows.geoip_status" />
                 <form class="flow-filters" @submit.prevent="applyFilters">
                   <div class="search-field">
                     <Icon name="search" :size="17" /><input
@@ -1810,11 +1812,11 @@ onUnmounted(() => {
                         </td>
                         <td class="endpoints">
                           <div>
-                            <i>A</i><IpLabel :ip="flow.a_ip" :note="flow.address_notes?.[flow.a_ip]"
+                            <i>A</i><IpLabel :ip="flow.a_ip" :note="flow.address_notes?.[flow.a_ip]" :geo="flow.address_geo?.[flow.a_ip]"
                               @edit="addressEditor = $event" /><small>:{{ flow.a_port }}</small>
                           </div>
                           <div>
-                            <i>B</i><IpLabel :ip="flow.b_ip" :note="flow.address_notes?.[flow.b_ip]"
+                            <i>B</i><IpLabel :ip="flow.b_ip" :note="flow.address_notes?.[flow.b_ip]" :geo="flow.address_geo?.[flow.b_ip]"
                               @edit="addressEditor = $event" /><small>:{{ flow.b_port }}</small>
                           </div>
                         </td>

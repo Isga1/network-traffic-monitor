@@ -7,6 +7,22 @@ export interface AddressNote {
   trust: Trust;
   labels: string[];
 }
+export interface AddressGeo {
+  kind: "public" | "unknown" | "private" | "loopback" | "link_local" | "reserved" | "multicast" | "unspecified" | "shared";
+  country_code?: string;
+  country_name?: string;
+  asn?: number;
+  organization?: string;
+}
+interface GeoIpDataset {
+  state: "disabled" | "unavailable" | "ready" | "stale";
+  version: string | null;
+  updated_at: string | null;
+}
+export interface GeoIpStatus {
+  country: GeoIpDataset;
+  asn: GeoIpDataset;
+}
 export interface IPStats {
   ip: string;
   local: boolean;
@@ -21,9 +37,11 @@ export interface IPStats {
   outbound_bytes: number;
   unknown_packets: number;
   address_notes?: Record<string, AddressNote> | null;
+  address_geo?: Record<string, AddressGeo> | null;
 }
 export interface Page<T> {
   coverage?: AnalysisCoverage;
+  geoip_status?: GeoIpStatus | null;
   sort?: string | null;
   order?: "asc" | "desc" | null;
   count_scope?: "window" | null;
@@ -110,6 +128,7 @@ export interface ImportJob {
 }
 export interface Flow {
   address_notes?: Record<string, AddressNote> | null;
+  address_geo?: Record<string, AddressGeo> | null;
   flow_id: number;
   protocol: string;
   a_ip: string;
@@ -145,6 +164,7 @@ export interface TrafficPoint {
 }
 export interface PacketSummary {
   address_notes?: Record<string, AddressNote> | null;
+  address_geo?: Record<string, AddressGeo> | null;
   raw_layer?: string | null;
   original_captured_length?: number;
   tcp_flags?: number | null;

@@ -33,6 +33,8 @@ from .packet_api import create_packet_router, packet_boundary
 from .flow_queries import flow_page, window_flows
 from .ip_book import annotate_page, create_book_router
 from .ip_analysis import create_ip_router
+from .geoip import IPEnricher, create_geoip_router
+from .packet_coloring import create_coloring_router
 from .detection import Detector, create_detection_router
 from .query_order import FLOW_SORT, HISTORY_SORT, order_sql, sort_echo
 from .alerts import create_alert_router
@@ -265,7 +267,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(
         title="流量观测台" if settings.mode == "panel" else "流量采集 Agent",
-        version="0.7.4",
+        version="0.7.5",
         lifespan=lifespan,
         description="离线与远程采集、多节点查询、协议与字节双向定位、协议分布、批次清理和秒级阈值告警。",
     )
@@ -290,6 +292,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.add_middleware(SameOriginWrites)
         app.add_middleware(PanelAuthorization, database=database)
     app.state.database, app.state.settings = database, settings
+    geoip = IPEnricher(settings.geoip_country_db, settings.geoip_asn_db) if settings.mode == "panel" else None
+    app.state.geoip = geoip
 
     @app.exception_handler(APIError)
     async def api_error(_request, error):
@@ -676,7 +680,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             with database.read() as connection:
                 result = flow_page(connection, statement, params, ordering, limit, offset)
                 if settings.mode == "panel":
-                    annotate_page(connection, result, ("a_ip", "b_ip"))
+                    annotate_page(connection, result, ("a_ip", "b_ip"), geoip=geoip)
             return {**result, **sort_echo(sort, order), "count_scope": "window"}
         if ip is not None:
             conditions.append("(a_ip=? OR b_ip=?)")
@@ -721,7 +725,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         page = {"items": items, "total": total, "limit": limit, "offset": offset, **sort_echo(sort, order)}
         if settings.mode == "panel":
             with database.read() as connection:
-                annotate_page(connection, page, ("a_ip", "b_ip"))
+                annotate_page(connection, page, ("a_ip", "b_ip"), geoip=geoip)
         return page
 
     @app.get(
@@ -823,7 +827,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "interval_seconds": interval_seconds,
         }
 
-    app.include_router(create_packet_router(settings, database, completed_capture))
+    app.include_router(create_packet_router(settings, database, completed_capture, geoip))
     app.include_router(create_removal_router(settings, database))
     app.include_router(create_export_router(settings, database))
     app.include_router(create_insights_router(database, completed_capture))
@@ -837,6 +841,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.include_router(create_monitor_router(app))
     else:
         app.include_router(create_book_router(database))
+        app.include_router(create_geoip_router(geoip))
+        app.include_router(create_coloring_router(database))
         app.include_router(create_node_router(app))
         app.include_router(create_auth_router(app))
         app.include_router(create_link_router(app))

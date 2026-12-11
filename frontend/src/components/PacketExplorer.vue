@@ -2,6 +2,7 @@
 import {
   computed,
   nextTick,
+  onMounted,
   onUnmounted,
   reactive,
   ref,
@@ -16,8 +17,10 @@ import FieldTooltip from "./FieldTooltip.vue";
 import PageControls from "./PageControls.vue";
 import SortHeader from "./SortHeader.vue";
 import IpLabel from "./IpLabel.vue";
+import GeoIpProvenance from "./GeoIpProvenance.vue";
+import PacketColorEditor from "./PacketColorEditor.vue";
 import { batchStates, csvField, exportArchive, packetSelectionLimit, saveFile, type BatchResult } from "../batch-files";
-import { defaultPacketColor, packetColors } from "../packet-coloring";
+import { coloringLegend, emptyColorSettings, packetColorMatcher, type PacketColorSettings } from "../packet-coloring";
 import { checkedPage, nextSort, usePageSize, type Sort } from "../table-query";
 import { intersectRanges } from "../analysis-time";
 import {
@@ -109,6 +112,11 @@ const packets = ref<Page<PacketSummary>>({
 });
 const colorPreference = "monitor.packet.colors.enabled";
 const packetColorsEnabled = ref(true);
+const colorSettings = ref(emptyColorSettings());
+const colorEditorOpen = ref(false);
+const colorSettingsBusy = ref(false);
+const colorSettingsError = ref("");
+let colorRequest = 0;
 try {
   packetColorsEnabled.value = localStorage.getItem(colorPreference) !== "false";
 } catch {
@@ -117,9 +125,31 @@ try {
 watch(packetColorsEnabled, (enabled) => {
   try { localStorage.setItem(colorPreference, String(enabled)); } catch { /* Session-only preference. */ }
 });
+const colorMatcher = computed(() => packetColorMatcher(colorSettings.value));
+const colorLegend = computed(() => coloringLegend(colorSettings.value));
 const packetKey = (packet: PacketSummary) => `${packet.capture_id}:${packet.packet_id}`;
 const rowColors = computed(() => new Map(packetColorsEnabled.value
-  ? packets.value.items.map((packet) => [packetKey(packet), defaultPacketColor(packet)]) : []));
+  ? packets.value.items.map((packet) => [packetKey(packet), colorMatcher.value(packet)]) : []));
+
+async function loadColorSettings(open = false) {
+  const current = ++colorRequest;
+  colorSettingsBusy.value = open;
+  colorSettingsError.value = "";
+  try {
+    const settings = await request<PacketColorSettings>("/packet-coloring");
+    if (current !== colorRequest || disposed) return;
+    colorSettings.value = settings;
+    if (open) colorEditorOpen.value = true;
+  } catch (reason) {
+    if (open && current === colorRequest && !disposed) colorSettingsError.value = message(reason);
+  } finally {
+    if (current === colorRequest) colorSettingsBusy.value = false;
+  }
+}
+function saveColorSettings(settings: PacketColorSettings) {
+  colorSettings.value = settings;
+  colorEditorOpen.value = false;
+}
 
 const exportSelection = ref(new Map<string, PacketSummary>());
 const packetExportBusy = ref(false);
@@ -610,6 +640,7 @@ watch(
   },
   { immediate: true },
 );
+onMounted(() => void loadColorSettings());
 onUnmounted(() => {
   disposed = true;
   version++;
@@ -646,6 +677,7 @@ watch(
         <Icon name="refresh" :size="15" />刷新
       </button>
     </div>
+    <GeoIpProvenance :datasets="packets.geoip_status" />
     <form class="packet-filters" @submit.prevent="apply()">
       <input
         v-model="filters.ip"
@@ -724,13 +756,17 @@ watch(
     </form>
     <div class="batch-toolbar packet-color-toolbar">
       <label><input v-model="packetColorsEnabled" type="checkbox" /> 报文着色</label>
+      <button type="button" class="button small" :disabled="colorSettingsBusy" @click="loadColorSettings(true)">编辑着色规则</button>
       <details v-if="packetColorsEnabled" class="packet-color-legend">
         <summary>着色图例</summary>
-        <ul><li v-for="rule in packetColors" :key="rule.label">
+        <ul><li v-for="(rule, index) in colorLegend" :key="index">
           <i aria-hidden="true" :style="{ backgroundColor: rule.color }" />{{ rule.label }}
         </li></ul>
       </details>
     </div>
+    <p v-if="colorSettingsError" class="notice error packet-error" role="alert">{{ colorSettingsError }}</p>
+    <PacketColorEditor v-if="colorEditorOpen" :settings="colorSettings" :sample="selected"
+      @close="colorEditorOpen = false" @saved="saveColorSettings" />
     <div v-if="exportSelection.size" class="batch-toolbar">
       <span>已选 {{ exportSelection.size }} / {{ packetSelectionLimit }} 包 · 跨页保留</span>
       <button type="button" class="button small" :disabled="!anyRetained || unavailable || packetExportBusy" @click="exportPacketBytes">
@@ -826,10 +862,10 @@ watch(
                 >
               </td>
               <td class="packet-endpoints">
-                <div v-if="packet.source_ip"><IpLabel :ip="packet.source_ip" :note="packet.address_notes?.[packet.source_ip]"
+                <div v-if="packet.source_ip"><IpLabel :ip="packet.source_ip" :note="packet.address_notes?.[packet.source_ip]" :geo="packet.address_geo?.[packet.source_ip]"
                   @edit="emit('editIp', $event)" /><small v-if="packet.source_port !== null">:{{ packet.source_port }}</small></div>
                 <div v-else>{{ endpoint(packet.source, packet.source_port) }}</div>
-                <div v-if="packet.destination_ip"><IpLabel :ip="packet.destination_ip" :note="packet.address_notes?.[packet.destination_ip]"
+                <div v-if="packet.destination_ip"><IpLabel :ip="packet.destination_ip" :note="packet.address_notes?.[packet.destination_ip]" :geo="packet.address_geo?.[packet.destination_ip]"
                   @edit="emit('editIp', $event)" /><small v-if="packet.destination_port !== null">:{{ packet.destination_port }}</small></div>
                 <small v-else>{{ endpoint(packet.destination, packet.destination_port) }}</small>
               </td>

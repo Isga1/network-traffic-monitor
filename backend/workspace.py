@@ -404,7 +404,7 @@ def create_workspace_router(app):
             }
             page = {"items": [packet_summary(row, captures[row["capture_id"]]) for row in rows]}
             if app.state.settings.mode == "panel":
-                annotate_page(c, page, ("source_ip", "destination_ip"))
+                annotate_page(c, page, ("source_ip", "destination_ip"), geoip=app.state.geoip)
         return {
             **page,
             "total": total, "limit": limit, "offset": offset,
@@ -432,7 +432,7 @@ def create_workspace_router(app):
                 args.append(direction)
             page = flow_page(c, query, args, ordering, limit, offset)
             if app.state.settings.mode == "panel":
-                annotate_page(c, page, ("a_ip", "b_ip"))
+                annotate_page(c, page, ("a_ip", "b_ip"), geoip=app.state.geoip)
         return {
             **page, **sort_echo(sort, order), "count_scope": "window",
             "coverage": selected.coverage(), "data_version": selected.job["data_version"],

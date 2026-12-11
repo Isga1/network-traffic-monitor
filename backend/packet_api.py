@@ -44,7 +44,7 @@ def packet_boundary(value: str | None):
     return calendar.timegm(date.utctimetuple()), int((match[2] or "0").ljust(9, "0"))
 
 
-def create_packet_router(settings: Settings, database: Database, completed_capture: Callable) -> APIRouter:
+def create_packet_router(settings: Settings, database: Database, completed_capture: Callable, geoip=None) -> APIRouter:
     router = APIRouter(prefix="/api/v1/captures/{capture_id}/packets", tags=["离线包查询"])
     dissector = PacketDissector(settings.tshark_path, settings.packet_query_timeout_seconds)
 
@@ -118,9 +118,9 @@ def create_packet_router(settings: Settings, database: Database, completed_captu
                                           [*parameters, limit, offset]).fetchall()
                 page = {"items": [packet_summary(row,capture) for row in rows], "total": total,
                         "limit": limit, "offset": offset, **sort_echo(sort, order)}
-                return annotate_page(connection, page, ("source_ip", "destination_ip")) if settings.mode == "panel" else page
+                return annotate_page(connection, page, ("source_ip", "destination_ip"), geoip=geoip) if settings.mode == "panel" else page
 
-    @router.get("/{packet_id}", response_model=PacketDetail)
+    @router.get("/{packet_id}", response_model=PacketDetail, response_model_exclude={"address_geo"})
     def get_packet(capture_id: str, packet_id: int = Path(..., ge=1)):
         with database.file_lease(capture_id):
             capture = available(capture_id,raw=True)

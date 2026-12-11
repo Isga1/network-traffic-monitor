@@ -4,6 +4,7 @@ import { APIError, bytes, date, number, request, type IPStats, type Page, type T
 import type { TimeRange } from "../analysis-time";
 import { checkedPage, nextSort, usePageSize, type Sort } from "../table-query";
 import IpLabel from "./IpLabel.vue";
+import GeoIpProvenance from "./GeoIpProvenance.vue";
 import PageControls from "./PageControls.vue";
 import SortHeader from "./SortHeader.vue";
 import CoverageBanner from "./CoverageBanner.vue";
@@ -68,6 +69,7 @@ watch(() => [props.active, props.root, props.tick, props.revision] as const, ([a
       <div><h2>IP 维度统计</h2><p>双向五元组按选区跨分段去重。入站、出站使用已保存的包方向。</p></div>
       <button class="button small" @click="emit('edit', '')">IP 地址簿</button>
     </div>
+    <GeoIpProvenance :datasets="page?.geoip_status" />
     <form class="flow-filters" @submit.prevent="apply">
       <select v-model="view" aria-label="IP 统计视角" @change="load()">
         <option value="remote">远端 IP</option><option value="source">源地址</option>
@@ -101,7 +103,7 @@ watch(() => [props.active, props.root, props.tick, props.revision] as const, ([a
             <th>下钻</th>
           </tr></thead>
           <tbody><tr v-for="row in page.items" :key="row.ip">
-            <td><IpLabel :ip="row.ip" :note="row.address_notes?.[row.ip]" @edit="emit('edit', $event)" /><small v-if="row.local">本机</small></td>
+            <td><IpLabel :ip="row.ip" :note="row.address_notes?.[row.ip]" :geo="row.address_geo?.[row.ip]" @edit="emit('edit', $event)" /><small v-if="row.local">本机</small></td>
             <td>{{ number(row.flow_count) }}</td>
             <td>{{ number(row.packet_count) }} 包<small>{{ bytes(row.byte_count) }}</small></td>
             <td>
