@@ -83,7 +83,12 @@ test("P2.1.1 自动刷新保留分页、物理报文定位、筛选、字段和�
     filename: "P211 unified",
     coverage,
   };
-  let refreshes = 0;
+  let refreshes = 0, version = 1, versionChecks = 0, holdPackets = false;
+  let releasePackets: (() => void) | undefined;
+  await page.route(`**/api/v1/monitor/jobs/${monitor}?light=true`, (route) => {
+    versionChecks++;
+    return route.fulfill({ json: { data_version: version, status: "running" } });
+  });
   const packetQueries: URL[] = [];
   const detailPaths: string[] = [];
   page.on("request", (r) => {
@@ -98,6 +103,7 @@ test("P2.1.1 自动刷新保留分页、物理报文定位、筛选、字段和�
       suffix = url.pathname.split(monitor)[1];
     if (suffix === "/packets") {
       packetQueries.push(url);
+      if (holdPackets) await new Promise<void>((resolve) => { releasePackets = resolve; });
       const offset = Number(url.searchParams.get("offset") || 0);
       return r.fulfill({
         json: {
@@ -118,7 +124,7 @@ test("P2.1.1 自动刷新保留分页、物理报文定位、筛选、字段和�
         json: { ...insights, capture_id: monitor, coverage },
       });
     refreshes++;
-    return r.fulfill({ json: summary });
+    return r.fulfill({ json: { ...summary, data_version: version } });
   });
   await page.goto("/");
   await expect(page.getByLabel("分析时间范围")).toHaveValue("300");
@@ -143,7 +149,17 @@ test("P2.1.1 自动刷新保留分页、物理报文定位、筛选、字段和�
   const width = await handle.getAttribute("aria-valuenow");
   const before = refreshes,
     requests = detailPaths.length;
-  await expect.poll(() => refreshes).toBeGreaterThan(before + 1);
+  const checksBefore = versionChecks;
+  await expect.poll(() => versionChecks).toBeGreaterThan(checksBefore);
+  expect(refreshes).toBe(before);
+  holdPackets = true;
+  version++;
+  await expect.poll(() => refreshes).toBeGreaterThan(before);
+  await expect.poll(() => Boolean(releasePackets)).toBe(true);
+  await expect(page.locator(".packets-panel .table-wrap[aria-busy=true]")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "上一页数据包", exact: true })).toBeEnabled();
+  holdPackets = false;
+  releasePackets?.();
   await expect(page.locator(".packets-panel .pagination span")).toHaveText(
     "2 / 2",
   );
@@ -181,6 +197,7 @@ test("P2.1.1 自动刷新保留分页、物理报文定位、筛选、字段和�
   await expect
     .poll(() => packetQueries.at(-1)?.searchParams.get("start"))
     .toBe("2026-12-10T16:00:00.000Z");
+  await expect(page.getByLabel("自动刷新分析", { exact: true })).toBeDisabled();
   await page
     .getByRole("tab", { name: "协议分布与 Top N", exact: true })
     .click();
@@ -195,7 +212,13 @@ test("P2.1.1 自动刷新保留分页、物理报文定位、筛选、字段和�
     .getByRole("button", { name: /^TCP/ });
   await legend.click();
   const chartBefore = refreshes;
-  await expect.poll(() => refreshes).toBeGreaterThan(chartBefore + 1);
+  const historicalChecks = versionChecks;
+  version++;
+  await page.waitForTimeout(2200);
+  expect(versionChecks).toBe(historicalChecks);
+  expect(refreshes).toBe(chartBefore);
+  await page.getByRole("button", { name: "刷新分析", exact: true }).click();
+  await expect.poll(() => refreshes).toBeGreaterThan(chartBefore);
   await expect(legend).toHaveAttribute("aria-pressed", "false");
   await expect(
     page.locator(".insight-chart").first().locator(".chart-actions"),

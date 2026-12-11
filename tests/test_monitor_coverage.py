@@ -375,7 +375,7 @@ def test_v6_migration_does_not_infer_coverage_from_packet_times(tmp_path):
         + SCHEMA[SCHEMA.index("CREATE TABLE IF NOT EXISTS monitor_events") :]
     )
     with db.connect() as c:
-        c.executescript(old.replace("user_version = 7", "user_version = 6"))
+        c.executescript(old + "PRAGMA user_version = 6;")
         job = str(uuid4())
         identifier = str(uuid4())
         c.execute(
@@ -395,7 +395,7 @@ def test_v6_migration_does_not_infer_coverage_from_packet_times(tmp_path):
     with db.connect() as c:
         r = c.execute("SELECT * FROM monitor_segments").fetchone()
         assert r["coverage_start"] is r["coverage_end"] is None
-        assert c.execute("PRAGMA user_version").fetchone()[0] == 7
+        assert c.execute("PRAGMA user_version").fetchone()[0] == 8
     observed = traffic_window(db, job)["items"]
     assert (
         len(observed) == 1

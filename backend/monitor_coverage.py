@@ -335,10 +335,21 @@ def traffic_window(
             offset = max(0, total - limit)
         page_start = origin + offset * interval
         page_end = min(high, page_start + limit * interval)
-        segments = c.execute(
-            "SELECT s.*,CASE WHEN m.segment_id IS NOT NULL AND s.closed_at>=? THEN 1 ELSE 0 END AS retained FROM monitor_segments s LEFT JOIN monitor_statistics m ON m.segment_id=s.id AND m.interval_seconds=? WHERE s.monitor_id=? AND (s.coverage_start IS NULL OR s.coverage_start<?) AND (s.coverage_end IS NULL OR s.coverage_end>?) ORDER BY s.sequence",
-            (cutoff, interval, str(job_id), page_end, page_start),
-        ).fetchall()
+        segments = c.execute("""
+            WITH candidates AS (
+                SELECT id FROM monitor_segments WHERE monitor_id=? AND coverage_end>? AND coverage_start<?
+                UNION ALL
+                SELECT id FROM monitor_segments WHERE monitor_id=? AND coverage_end IS NULL
+                    AND coverage_start IS NOT NULL AND coverage_start<?
+                UNION ALL
+                SELECT id FROM monitor_segments WHERE monitor_id=? AND coverage_start IS NULL
+                    AND start_time<? AND end_time>=?
+            )
+            SELECT s.*,CASE WHEN m.segment_id IS NOT NULL AND s.closed_at>=? THEN 1 ELSE 0 END AS retained
+            FROM candidates x JOIN monitor_segments s ON s.id=x.id
+            LEFT JOIN monitor_statistics m ON m.segment_id=s.id AND m.interval_seconds=?
+            ORDER BY s.sequence
+        """, (str(job_id), page_start, page_end, str(job_id), page_end, str(job_id), page_end, page_start, cutoff, interval)).fetchall()
         sql = "b.monitor_id=? AND b.interval_seconds=? AND b.bucket_start>=? AND b.bucket_start<? AND s.closed_at>=?"
         args = [str(job_id), interval, page_start, page_end, cutoff]
         if direction:

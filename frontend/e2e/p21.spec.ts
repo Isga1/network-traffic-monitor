@@ -98,6 +98,7 @@ test("P2.1 实时累计、暂停恢复及节点切换隔离", async ({ page }) =
           token_configured: true,
           reachability: "online",
           checked_at: "2026-12-11T04:00:00Z",
+          health: { mode: "agent", capture_ready: true },
         })),
         total: 2,
       },

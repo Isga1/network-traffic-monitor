@@ -290,6 +290,7 @@ class MonitorScope:
             "packet_index_error": None,
             "status": "completed",
             "monitor_status": self.job["status"],
+            "data_version": self.job["data_version"],
             "analysis_kind": "monitor",
             "monitor_id": self.job_id,
             "created_at": utc(self.job["created_at"]),

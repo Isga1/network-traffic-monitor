@@ -84,58 +84,116 @@ class ImportService:
                     connection.execute("UPDATE captures SET packet_index_status='failed', packet_index_error=? WHERE id=?",
                                        (str(error) if isinstance(error, AnalysisError) else "逐包索引建立失败，请检查原始文件后重启服务或重新导入", capture_id))
 
-    def analyze_saved(self, capture_id: str, raw_path: str, local_ips: list[str]):
+    def analyze_saved(self, capture_id: str, raw_path: str, local_ips: list[str], phases=None):
+        from .monitor import publish_segment
+        from .pcap import interface_statistics
+        from .storage import protect_alerts, publish_rollups
+
+        storage = getattr(self.database, "storage", None)
+        if phases is None:
+            phases = {}
         try:
             with self.database.connect() as connection:
-                current=connection.execute('SELECT status FROM captures WHERE id=?',(capture_id,)).fetchone()
-                if not current or current['status']=='completed':return
-                connection.execute("UPDATE captures SET status='analyzing' WHERE id=?", (capture_id,))
+                changed = connection.execute(
+                    "UPDATE captures SET status='analyzing' WHERE id=? AND status IN ('queued','analyzing')",
+                    (capture_id,),
+                ).rowcount
+                if not changed:
+                    return
+                connection.execute("UPDATE monitor_segments SET status='analyzing' WHERE capture_id=?", (capture_id,))
 
             def progress(count: int):
                 with self.database.connect() as connection:
                     connection.execute("UPDATE captures SET processed_packets=? WHERE id=?", (count, capture_id))
 
+            ips = set(local_ips)
+            raw_file = self.settings.data_dir / raw_path
             with PacketStage(self.settings.data_dir) as stage:
-                analysis = analyze_capture(self.settings.data_dir / raw_path, self.settings.tshark_path,
-                                           set(local_ips), self.settings.analysis_timeout_seconds, progress,
-                                           packet_sink=stage.append)
+                stage_time = 0.0
+
+                def append(packet):
+                    nonlocal stage_time
+                    started = time.monotonic()
+                    stage.append(packet)
+                    stage_time += time.monotonic() - started
+
+                started = time.monotonic()
+                analysis = analyze_capture(
+                    raw_file, self.settings.tshark_path, ips, self.settings.analysis_timeout_seconds,
+                    progress if "receive" not in phases else None, packet_sink=append,
+                )
+                phases["decode"] = max(0, time.monotonic() - started - stage_time)
+                started = time.monotonic()
+                stage.flush()
+                phases["stage"] = stage_time + time.monotonic() - started
+                started = time.monotonic()
+                insights = stage.insights(capture_id, local_ips)
+                phases["aggregate"] = time.monotonic() - started
+                started = time.monotonic()
                 stage.finish()
-                if hasattr(self.database,'storage'):
-                    self.database.storage.expire_metadata(stage.path.stat().st_size*2)
-                from .pcap import interface_statistics
-                statistics=interface_statistics(self.settings.data_dir/raw_path)
-                # Flows, packet index, time buckets and success are committed together.
-                with self.database.storage_lock,self.database.connect() as connection:
+                phases["stage"] += time.monotonic() - started
+
+                started = time.monotonic()
+                if storage:
+                    storage.prepare_metadata(stage.path.stat().st_size)
+                phases["capacity"] = time.monotonic() - started
+
+                started = time.monotonic()
+                stats = interface_statistics(raw_file)
+                statistics = json.dumps({"source": "pcapng_isb", "interfaces": stats, "available": bool(stats), "estimated": False})
+                flow_rows = [
+                    (flow.index, (capture_id, flow.protocol, *flow.a, *flow.b, flow.start_time, flow.end_time,
+                                  flow.a_to_b_packets, flow.a_to_b_bytes, flow.b_to_a_packets, flow.b_to_a_bytes,
+                                  flow.direction(ips)))
+                    for flow in analysis.flows.values()
+                ]
+                raw_size = raw_file.stat().st_size
+                phases["prepare"] = time.monotonic() - started
+                with self.database.connect() as connection:
+                    started = time.monotonic()
+                    connection.execute("BEGIN IMMEDIATE")
+                    phases["lock_wait"] = time.monotonic() - started
+                    started = time.monotonic()
+                    policy = storage.policy(connection) if storage else None
                     flow_ids = []
-                    for flow in analysis.flows.values():
+                    for flow_index, values in flow_rows:
                         cursor = connection.execute(
-                            "INSERT INTO flows (capture_id, protocol, a_ip, a_port, b_ip, b_port, start_time, end_time, "
-                            "a_to_b_packets, a_to_b_bytes, b_to_a_packets, b_to_a_bytes, direction) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                            (capture_id, flow.protocol, *flow.a, *flow.b, flow.start_time, flow.end_time,
-                             flow.a_to_b_packets, flow.a_to_b_bytes, flow.b_to_a_packets, flow.b_to_a_bytes,
-                             flow.direction(set(local_ips))))
-                        flow_ids.append((flow.index, cursor.lastrowid))
+                            "INSERT INTO flows (capture_id,protocol,a_ip,a_port,b_ip,b_port,start_time,end_time,"
+                            "a_to_b_packets,a_to_b_bytes,b_to_a_packets,b_to_a_bytes,direction) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                            values,
+                        )
+                        flow_ids.append((flow_index, cursor.lastrowid))
                     stage.publish(connection, capture_id, flow_ids)
-                    if hasattr(self.database,'storage'):self.database.storage.check_metadata(connection)
+                    phases["insert"] = time.monotonic() - started
+                    started = time.monotonic()
+                    if storage:
+                        storage.check_metadata(connection, policy.metadata_quota_bytes)
+                    phases["capacity"] += time.monotonic() - started
+                    started = time.monotonic()
                     connection.executemany(
                         "INSERT INTO traffic_buckets VALUES (?,?,?,?,?)",
-                        ((capture_id, second, direction, *counts) for (second, direction), counts in analysis.buckets.items()))
+                        ((capture_id, second, direction, *counts) for (second, direction), counts in analysis.buckets.items()),
+                    )
                     connection.execute(
-                        "UPDATE captures SET status='completed', completed_at=?, start_time=?, end_time=?, "
-                        "total_packet_count=?, analyzed_packet_count=?, total_byte_count=?, analyzed_byte_count=?, "
-                        "flow_count=?, processed_packets=?, packet_index_status='ready' WHERE id=?",
+                        "UPDATE captures SET status='completed',completed_at=?,start_time=?,end_time=?,"
+                        "total_packet_count=?,analyzed_packet_count=?,total_byte_count=?,analyzed_byte_count=?,"
+                        "flow_count=?,processed_packets=?,packet_index_status='ready',metadata_available=1,tool_statistics=? WHERE id=?",
                         (time.time(), analysis.start_time, analysis.end_time, analysis.total_packets,
                          analysis.analyzed_packets, analysis.total_bytes, analysis.analyzed_bytes,
-                         len(analysis.flows), analysis.total_packets, capture_id))
+                         len(analysis.flows), analysis.total_packets, statistics, capture_id),
+                    )
                     evaluate_capture(connection, capture_id)
-                    save_insights(connection, capture_id)
-                    from .storage import publish_rollups,protect_alerts
-                    publish_rollups(connection,capture_id)
-                    protect_alerts(connection,capture_id,self.database.storage.policy().full_hours if hasattr(self.database,'storage') else 24)
-                    connection.execute('UPDATE captures SET metadata_available=1,tool_statistics=? WHERE id=?',(json.dumps({'source':'pcapng_isb','interfaces':statistics,'available':bool(statistics),'estimated':False}),capture_id))
-                    from .monitor import publish_segment
-                    publish_segment(connection,capture_id)
-                    if hasattr(self.database,'storage'):self.database.storage.register_asset(connection,capture_id)
+                    save_insights(connection, capture_id, insights)
+                    publish_rollups(connection, capture_id)
+                    protect_alerts(connection, capture_id, policy.full_hours if policy else 24)
+                    publish_segment(connection, capture_id)
+                    if storage:
+                        storage.register_asset(connection, capture_id, size=raw_size, policy=policy)
+                    phases["aggregate"] += time.monotonic() - started
+                    started = time.monotonic()
+                    connection.commit()
+                    phases["commit"] = time.monotonic() - started
+                return analysis.total_packets, analysis.total_bytes
         except Exception as error:
             if isinstance(error, AnalysisError):
                 code, message = error.code, str(error)
@@ -143,16 +201,30 @@ class ImportService:
                 logger.exception("Import failed: %s", capture_id)
                 code, message = "ANALYSIS_FAILED", "导入失败，请检查文件或查看服务日志"
             with self.database.connect() as connection:
-                connection.execute("UPDATE captures SET status='failed', packet_index_status='unavailable', error_code=?, error_message=? WHERE id=?",
-                                   (code, message, capture_id))
+                if storage:
+                    storage.register_asset(connection, capture_id)
+                connection.execute(
+                    "UPDATE captures SET status='failed',packet_index_status='unavailable',error_code=?,error_message=? WHERE id=?",
+                    (code, message, capture_id),
+                )
+                segment = connection.execute(
+                    "UPDATE monitor_segments SET status='failed',error=? WHERE capture_id=? RETURNING monitor_id",
+                    (message, capture_id),
+                ).fetchone()
+                if segment:
+                    connection.execute(
+                        "UPDATE monitor_jobs SET failed_segments=failed_segments+1 WHERE id=?", (segment[0],)
+                    )
+            return 0, 0
 
 
 def maintain_storage(settings: Settings, database: Database, reserve_bytes: int = 0):
+    if hasattr(database, "storage"):
+        return database.storage.maintain(reserve_bytes)
     with database.storage_lock:
         from .removal import recover_removals
+
         recover_removals(settings, database)
-        if hasattr(database,'storage'):
-            return database.storage.maintain(reserve_bytes)
         return _maintain_storage(settings, database, reserve_bytes)
 
 

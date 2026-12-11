@@ -53,6 +53,49 @@ def test_restart_replays_owned_segment_without_restarting_capture(tmp_path, tsha
             assert not list(root.glob("*.pcapng"))
 
 
+def test_restart_finishes_durable_transfer_when_rename_was_interrupted(tmp_path, tshark, monkeypatch):
+    import threading
+    from pathlib import Path
+
+    settings = Settings(data_dir=tmp_path / "transfer", mode="agent", agent_token=TOKEN, tshark_path=tshark)
+    identifier = str(uuid4())
+    with TestClient(create_app(settings)) as client:
+        monitor = client.app.state.monitor
+        with monitor.database.connect() as connection:
+            connection.execute(
+                "INSERT INTO monitor_jobs(id,request_id,parameters,interface,profile,local_ips,source_label,status,created_at)"
+                " VALUES (?,?,'{}','lo','all','[]','','running',?)",
+                (identifier, str(uuid4()), time.time()),
+            )
+        root = settings.data_dir / "rings" / identifier
+        root.mkdir()
+        source = write_pcap(root / "segment_1.pcapng", [(1.0, frame(), None)])
+        ring_id = "ring-" + identifier
+        assert monitor.storage.reserve(ring_id, identifier, "ring", f"rings/{identifier}/", 131072)
+
+        def interrupted_rename(*_):
+            raise OSError("simulated crash after transfer intent")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "replace", interrupted_rename)
+            with pytest.raises(OSError, match="transfer intent"):
+                monitor._closed(identifier, source, ring_id, {"stop": threading.Event(), "reason": None})
+        with monitor.database.connect() as connection:
+            segment = connection.execute("SELECT capture_id,status FROM monitor_segments").fetchone()
+        assert segment["status"] == "transferring"
+        capture_id = segment["capture_id"]
+
+    with TestClient(create_app(settings)) as client:
+        client.headers["Authorization"] = "Bearer " + TOKEN
+        assert client.app.state.monitor.controls[identifier]["done"].wait(15)
+        result = client.get(f"/api/v1/monitor/jobs/{identifier}").json()
+        assert result["processed_segments"] == result["processed_packets"] == 1
+        assert client.get(f"/api/v1/captures/{capture_id}/packets/1/bytes").content == frame()
+        assert not source.exists()
+        with client.app.state.database.connect() as connection:
+            assert not connection.execute("SELECT 1 FROM storage_reservations WHERE id=?", (ring_id,)).fetchone()
+
+
 def test_quick_resume_keeps_segments_distinct_with_same_dumpcap_timestamp(
     tmp_path, tshark, monkeypatch
 ):
@@ -171,6 +214,13 @@ def test_bounded_queue_pause_exactly_once_and_mutual_exclusion(
             and result["processed_segments"] == 4
             and result["process_starts"] == 1
         )
+        assert result["queue_pauses"] == 1
+        assert result["lost_segments"] == result["failed_segments"] == 0
+        assert result["performance"]["segments"] == 4
+        assert {"receive", "queued", "decode", "stage", "lock_wait", "commit"} <= result["performance"]["stages"].keys()
+        version = client.get(f"/api/v1/monitor/jobs/{job_id}?light=true").json()
+        assert version["status"] == "paused"
+        assert version["data_version"] >= result["data_version"]
         assert (
             client.post("/api/v1/monitor/jobs", json=payload).json()["job_id"] == job_id
         )
@@ -202,6 +252,7 @@ def test_bounded_queue_pause_exactly_once_and_mutual_exclusion(
             == 4
         )
         assert client.delete("/api/v1/captures/" + first).status_code == 200
+        assert client.get(root + "?light=true").json()["data_version"] > version["data_version"]
         assert client.get(root).json()["processed_packets"] == 4
         assert client.post(root + "/stop").json()["status"] == "completed"
 

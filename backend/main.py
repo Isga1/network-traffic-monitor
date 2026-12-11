@@ -169,7 +169,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         application.state.tshark = check_tshark(settings.tshark_path)
         if not application.state.tshark["available"]:
             logger.warning(application.state.tshark["message"])
-        maintain_storage(settings, database)
         application.state.imports = ImportService(settings, database)
         if application.state.tshark["available"]:
             application.state.imports.backfill_existing()
@@ -194,16 +193,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             application.state.gateway = NodeGateway(
                 settings, database, application.state.links
             )
+        maintain_storage(settings, database)
 
         async def cleanup_loop():
             while True:
                 await asyncio.sleep(10)
-                async with application.state.upload_lock:
-                    try:
-                        await asyncio.to_thread(maintain_storage, settings, database)
-                        application.state.storage.schedule_pending()
-                    except OSError:
-                        logger.exception("Raw capture cleanup failed")
+                application.state.storage.request_maintenance()
 
         cleanup = asyncio.create_task(cleanup_loop())
 
@@ -259,7 +254,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(
         title="流量观测台" if settings.mode == "panel" else "流量采集 Agent",
-        version="0.6.1",
+        version="0.6.2",
         lifespan=lifespan,
         description="离线与远程采集、多节点查询、协议与字节双向定位、协议分布、批次清理和秒级阈值告警。",
     )
@@ -389,7 +384,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/api/v1/storage/maintenance", tags=["存储策略"])
     def storage_cleanup():
         app.state.storage.maintain()
-        app.state.storage.schedule_pending()
         return app.state.storage.status()
 
     @app.post(
@@ -435,8 +429,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 reserve_bytes = (
                     file.size if file.size is not None else settings.max_upload_bytes
                 )
+                storage = app.state.storage
+                if not storage.has_capacity(reserve_bytes):
+                    await asyncio.to_thread(storage.reclaim_capacity, reserve_bytes)
                 with database.storage_lock:
-                    if not maintain_storage(settings, database, reserve_bytes):
+                    if not storage.has_capacity(reserve_bytes):
                         raise APIError(
                             507,
                             "STORAGE_QUOTA_EXCEEDED",
@@ -462,7 +459,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     with target.open("xb") as output:
                         while chunk := await file.read(1024**2):
                             size += len(chunk)
-                            if size > settings.max_upload_bytes:
+                            if size > reserve_bytes:
                                 raise APIError(
                                     413, "FILE_TOO_LARGE", "文件超过单文件大小限制"
                                 )

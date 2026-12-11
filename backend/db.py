@@ -218,15 +218,83 @@ CREATE TABLE IF NOT EXISTS credential_rotations (
 );
 CREATE TABLE IF NOT EXISTS panel_admin (id INTEGER PRIMARY KEY CHECK(id=1),password_hash TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS panel_sessions (token_hash TEXT PRIMARY KEY,expires_at REAL NOT NULL);
-PRAGMA user_version = 7;
+"""
+
+STORAGE_INDEXES = """
+CREATE TABLE IF NOT EXISTS storage_ledger (
+    id INTEGER PRIMARY KEY CHECK(id=1), assets INTEGER NOT NULL,
+    reservations INTEGER NOT NULL, revision INTEGER NOT NULL DEFAULT 0,
+    untracked INTEGER NOT NULL DEFAULT 0
+);
+INSERT OR IGNORE INTO storage_ledger(id,assets,reservations)
+SELECT 1, (SELECT COALESCE(SUM(size),0) FROM storage_assets),
+          (SELECT COALESCE(SUM(bytes),0) FROM storage_reservations)
+WHERE NOT EXISTS(SELECT 1 FROM storage_ledger WHERE id=1);
+CREATE INDEX IF NOT EXISTS storage_assets_expiry ON storage_assets(expires_at);
+CREATE INDEX IF NOT EXISTS storage_assets_age ON storage_assets(created_at,layer,id);
+CREATE INDEX IF NOT EXISTS storage_assets_compression ON storage_assets(created_at)
+    WHERE layer='L0' AND encoding='plain';
+CREATE INDEX IF NOT EXISTS storage_operations_pending ON storage_operations(capture_id)
+    WHERE state!='completed';
+CREATE INDEX IF NOT EXISTS storage_events_age ON storage_events(created_at);
+CREATE INDEX IF NOT EXISTS storage_events_reason ON storage_events(reason,capture_id);
+CREATE INDEX IF NOT EXISTS capture_removals_pending ON capture_removals(capture_id) WHERE state='pending';
+CREATE INDEX IF NOT EXISTS captures_unpublished_raw ON captures(raw_path)
+    WHERE status IN ('queued','analyzing') AND raw_path IS NOT NULL;
+CREATE INDEX IF NOT EXISTS capture_jobs_active_raw ON capture_jobs(capture_id)
+    WHERE status IN ('queued','capturing');
+CREATE INDEX IF NOT EXISTS captures_retention_metadata ON captures(COALESCE(completed_at,created_at),id)
+    WHERE status='completed' AND metadata_available=1;
+CREATE INDEX IF NOT EXISTS monitor_segments_pending ON monitor_segments(monitor_id,sequence)
+    WHERE status IN ('transferring','queued','analyzing');
+CREATE INDEX IF NOT EXISTS monitor_segments_capture ON monitor_segments(capture_id);
+CREATE INDEX IF NOT EXISTS monitor_segments_run_writing ON monitor_segments(capture_run_id) WHERE status='writing';
+CREATE INDEX IF NOT EXISTS monitor_events_recent ON monitor_events(monitor_id,id DESC);
+CREATE INDEX IF NOT EXISTS alerts_retention ON alerts(created_at,id);
+CREATE INDEX IF NOT EXISTS alerts_windows ON alerts(window_start,window_end);
+CREATE INDEX IF NOT EXISTS captures_missing_protection ON captures(protected_until) WHERE raw_path IS NULL;
+CREATE INDEX IF NOT EXISTS monitor_segments_closed ON monitor_segments(monitor_id,closed_at);
+CREATE INDEX IF NOT EXISTS monitor_segments_coverage_end ON monitor_segments(monitor_id,coverage_end)
+    WHERE coverage_end IS NOT NULL;
+CREATE INDEX IF NOT EXISTS monitor_segments_open_coverage ON monitor_segments(monitor_id,coverage_start)
+    WHERE coverage_end IS NULL AND coverage_start IS NOT NULL;
+CREATE INDEX IF NOT EXISTS monitor_segments_legacy_coverage ON monitor_segments(monitor_id,start_time,end_time)
+    WHERE coverage_start IS NULL;
+CREATE TRIGGER IF NOT EXISTS monitor_segment_revision AFTER UPDATE OF status,coverage_start,coverage_end,coverage_source,capture_id ON monitor_segments
+WHEN OLD.status IS NOT NEW.status OR OLD.coverage_start IS NOT NEW.coverage_start OR
+     OLD.coverage_end IS NOT NEW.coverage_end OR OLD.coverage_source IS NOT NEW.coverage_source OR
+     OLD.capture_id IS NOT NEW.capture_id
+BEGIN UPDATE monitor_jobs SET data_version=data_version+1 WHERE id=NEW.monitor_id; END;
+CREATE TRIGGER IF NOT EXISTS monitor_segment_insert_revision AFTER INSERT ON monitor_segments
+BEGIN UPDATE monitor_jobs SET data_version=data_version+1 WHERE id=NEW.monitor_id; END;
+CREATE TRIGGER IF NOT EXISTS monitor_capture_revision AFTER UPDATE OF raw_path,raw_layer,raw_snaplen,metadata_available,packet_index_status,alert_count ON captures
+WHEN NEW.monitor_id IS NOT NULL AND NEW.status='completed' AND
+    ((OLD.raw_path IS NULL) != (NEW.raw_path IS NULL) OR OLD.raw_layer IS NOT NEW.raw_layer OR
+     OLD.raw_snaplen IS NOT NEW.raw_snaplen OR OLD.metadata_available IS NOT NEW.metadata_available OR
+     OLD.packet_index_status IS NOT NEW.packet_index_status OR OLD.alert_count IS NOT NEW.alert_count)
+BEGIN UPDATE monitor_jobs SET data_version=data_version+1 WHERE id=NEW.monitor_id; END;
+CREATE TRIGGER IF NOT EXISTS monitor_status_revision AFTER UPDATE OF status ON monitor_jobs
+WHEN OLD.status IS NOT NEW.status
+BEGIN UPDATE monitor_jobs SET data_version=data_version+1 WHERE id=NEW.id; END;
+CREATE TRIGGER IF NOT EXISTS monitor_statistics_revision AFTER DELETE ON monitor_statistics
+BEGIN UPDATE monitor_jobs SET data_version=data_version+1
+    WHERE id=(SELECT monitor_id FROM monitor_segments WHERE id=OLD.segment_id); END;
+CREATE TRIGGER IF NOT EXISTS monitor_gap_insert_revision AFTER INSERT ON monitor_events WHEN NEW.kind='gap'
+BEGIN UPDATE monitor_jobs SET data_version=data_version+1 WHERE id=NEW.monitor_id; END;
+CREATE TRIGGER IF NOT EXISTS monitor_gap_update_revision AFTER UPDATE OF ended_at ON monitor_events
+WHEN NEW.kind='gap' AND NEW.ended_at IS NOT OLD.ended_at
+BEGIN UPDATE monitor_jobs SET data_version=data_version+1 WHERE id=NEW.monitor_id; END;
 """
 
 
 class Database:
     def __init__(self, path: Path):
         self.path = path
+        # Capacity changes acquire storage_lock before raw_lock, then SQLite.
+        # Publication through SQLite alone never takes either process lock.
         self.raw_lock = threading.RLock()
         self.storage_lock = threading.RLock()
+        self.capture_lock = threading.Lock()
         self.raw_readers: dict[str, int] = {}
 
     @contextmanager
@@ -259,6 +327,7 @@ class Database:
         connection = sqlite3.connect(self.path, timeout=30)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
+        connection.execute("PRAGMA recursive_triggers = ON")
         try:
             with connection:
                 yield connection
@@ -273,7 +342,7 @@ class Database:
             # Publish the schema version only after idempotent column additions
             # and statistic markers have completed, so an interrupted upgrade
             # can safely run the backfill again.
-            connection.executescript(SCHEMA.replace("PRAGMA user_version = 7;", ""))
+            connection.executescript(SCHEMA)
             columns = {
                 row["name"] for row in connection.execute("PRAGMA table_info(captures)")
             }
@@ -346,13 +415,20 @@ class Database:
                     "next_resume_at": "REAL",
                     "healthy_checks": "INTEGER NOT NULL DEFAULT 0",
                     "epoch_started_at": "REAL",
+                    "data_version": "INTEGER NOT NULL DEFAULT 0",
+                    "lost_segments": "INTEGER NOT NULL DEFAULT 0",
+                    "failed_segments": "INTEGER NOT NULL DEFAULT 0",
+                    "queue_pauses": "INTEGER NOT NULL DEFAULT 0",
                 },
                 "monitor_segments": {
                     "capture_run_id": "TEXT REFERENCES monitor_capture_runs(id)",
                     "coverage_start": "REAL",
                     "coverage_end": "REAL",
                     "coverage_source": "TEXT",
+                    "retention_mask": "INTEGER NOT NULL DEFAULT 0",
                 },
+                "captures": {"retention_mask": "INTEGER NOT NULL DEFAULT 0"},
+                "storage_operations": {"snaplen": "INTEGER"},
             }.items():
                 existing = {
                     r["name"] for r in connection.execute(f"PRAGMA table_info({table})")
@@ -368,7 +444,35 @@ class Database:
                 connection.execute(
                     "INSERT OR IGNORE INTO monitor_statistics SELECT DISTINCT segment_id,interval_seconds FROM monitor_buckets"
                 )
-            connection.execute("PRAGMA user_version = 7")
+            connection.executescript(STORAGE_INDEXES)
+            for table, total, column in (
+                ("storage_assets", "assets", "size"),
+                ("storage_reservations", "reservations", "bytes"),
+            ):
+                for action, delta in (
+                    ("INSERT", f"NEW.{column}"),
+                    ("DELETE", f"-OLD.{column}"),
+                    ("UPDATE", f"NEW.{column}-OLD.{column}"),
+                ):
+                    connection.execute(f"""
+                        CREATE TRIGGER IF NOT EXISTS {table}_ledger_{action.lower()}
+                        AFTER {action} ON {table}
+                        BEGIN
+                            UPDATE storage_ledger SET {total}={total}+({delta}),
+                                revision=revision+1 WHERE id=1;
+                        END
+                    """)
+            for bit in (1, 2, 4):
+                connection.execute(f"""
+                    CREATE INDEX IF NOT EXISTS captures_retention_{bit}
+                    ON captures(COALESCE(completed_at,created_at),id)
+                    WHERE status='completed' AND (retention_mask & {bit})=0
+                """)
+                connection.execute(f"""
+                    CREATE INDEX IF NOT EXISTS monitor_segments_retention_{bit}
+                    ON monitor_segments(closed_at,id) WHERE (retention_mask & {bit})=0
+                """)
+            connection.execute("PRAGMA user_version = 8")
 
     def recover_interrupted(self):
         with self.connect() as connection:
@@ -407,4 +511,3 @@ class Database:
             connection.execute(
                 "UPDATE monitor_segments SET status='queued' WHERE status='analyzing'"
             )
-            connection.execute("DELETE FROM storage_reservations WHERE kind='ring'")

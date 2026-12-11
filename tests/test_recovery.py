@@ -40,6 +40,7 @@ def test_recovery_opt_in_hysteresis_backoff_and_manual_intent(
             lambda: {
                 "free_ratio": 0.5 if safe[0] else 0.15,
                 "free_bytes": 10 * 1024**3,
+                "safe": True,
             },
         )
         monkeypatch.setattr(service.storage, "usage", lambda: {"accounted_bytes": 0})

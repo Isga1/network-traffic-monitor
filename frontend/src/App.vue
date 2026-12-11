@@ -7,6 +7,7 @@ import {
   onUnmounted,
   reactive,
   ref,
+  watch,
 } from "vue";
 import Icon from "./components/AppIcon.vue";
 import TrafficChart from "./components/TrafficChart.vue";
@@ -48,6 +49,42 @@ const analysisTab = ref<"overview" | "packets" | "alerts" | "insights">(
 );
 const nodes = ref<NodeInfo[]>([]),
   sourceNodeId = ref("");
+const monitorNodeId = ref("");
+const captureNodes = computed(() =>
+  nodes.value.filter((node) => node.health?.mode === "agent" && node.health.capture_ready),
+);
+const monitorPrefix = computed(() =>
+  monitorNodeId.value ? `/nodes/${monitorNodeId.value}` : "",
+);
+const recentMonitorNodes = () =>
+  (localStorage.getItem("traffic-monitor-node") || "").split(",").filter(Boolean);
+function chooseMonitorNode(id: string) {
+  monitorNodeId.value = id;
+  if (id) {
+    const history = [id, ...recentMonitorNodes().filter((nodeId) => nodeId !== id)];
+    localStorage.setItem("traffic-monitor-node", history.slice(0, 50).join(","));
+  }
+}
+function restoreMonitorNode() {
+  if (captureNodes.value.some((node) => node.node_id === monitorNodeId.value)) return;
+  const recent = recentMonitorNodes().find((id) =>
+    captureNodes.value.some((node) => node.node_id === id),
+  );
+  chooseMonitorNode(
+    captureNodes.value.find((node) => node.node_id === recent)?.node_id
+      ?? captureNodes.value.find((node) => node.node_id === sourceNodeId.value)?.node_id
+      ?? captureNodes.value[0]?.node_id
+      ?? "",
+  );
+}
+watch(captureNodes, () => {
+  if (view.value === "monitor") restoreMonitorNode();
+});
+function openContinuous() {
+  view.value = "monitor";
+  restoreMonitorNode();
+  void loadNodes().catch(() => {});
+}
 defineProps<{ authenticated?: boolean }>();
 const emit = defineEmits<{ logout: [] }>();
 const sourceName = computed(() =>
@@ -240,6 +277,12 @@ const monitorQueryBase = computed(() =>
 const monitorRange = computed(() =>
   analysisKind.value === "monitor" ? { ...appliedRange } : undefined,
 );
+const scopeRefreshState = ref<"idle" | "manual" | "automatic">("idle");
+const scopeError = ref("");
+const fixedHistory = computed(() =>
+  windowPreset.value === "custom" && !!appliedRange.end &&
+  Date.parse(appliedRange.end) <= Date.now(),
+);
 function updateWindow() {
   if (analysisKind.value === "monitor" && windowPreset.value !== "custom") {
     const end = Math.floor(Date.now() / 1000) * 1000;
@@ -249,34 +292,52 @@ function updateWindow() {
     });
   }
 }
-let scopePolling = false;
-async function refreshScope() {
-  if (scopePolling || analysisKind.value !== "monitor" || !selectedId.value)
-    return;
-  scopePolling = true;
+let scopeRequest = 0;
+let scopeDataVersion: number | undefined;
+async function refreshScope(automatic = false) {
+  if (analysisKind.value !== "monitor" || !selectedId.value || captureLoading.value) return;
+  if (automatic && (scopeRefreshState.value !== "idle" || fixedHistory.value ||
+    flowLoading.value || trafficLoading.value)) return;
+  const generation = ++scopeRequest;
+  scopeRefreshState.value = automatic ? "automatic" : "manual";
   const id = selectedId.value,
     node = sourceNodeId.value;
+  const current = () => generation === scopeRequest && id === selectedId.value &&
+    node === sourceNodeId.value && view.value === "analysis";
   try {
+    if (automatic && capture.value?.data_version !== undefined) {
+      const version = await request<{ data_version: number; status: string }>(
+        scoped(`/monitor/jobs/${id}?light=true`, node),
+      );
+      if (!current()) return;
+      if (version.data_version === scopeDataVersion) {
+        scopeError.value = "";
+        return;
+      }
+    }
     updateWindow();
     const result = await request<Capture>(
       scoped(analysisRoot() + query(timeParams()), node),
     );
-    if (id !== selectedId.value || node !== sourceNodeId.value) return;
+    if (!current()) return;
     capture.value = result;
     scopeTick.value++;
     await Promise.all([
-      loadFlows(flows.value.offset),
-      loadTraffic(traffic.value?.offset || 0),
+      loadFlows(flows.value.offset, automatic),
+      loadTraffic(traffic.value?.offset || 0, automatic),
     ]);
+    if (current()) {
+      scopeDataVersion = result.data_version;
+      scopeError.value = "";
+    }
   } catch (reason) {
-    if (id === selectedId.value && node === sourceNodeId.value)
-      error.value = message(reason);
+    if (current()) scopeError.value = message(reason);
   } finally {
-    scopePolling = false;
+    if (generation === scopeRequest) scopeRefreshState.value = "idle";
   }
 }
 async function openMonitor(id: string) {
-  await selectCapture(id, sourceNodeId.value, "monitor");
+  await selectCapture(id, monitorNodeId.value, "monitor");
 }
 const loading = ref(true),
   captureLoading = ref(false),
@@ -378,12 +439,12 @@ async function run(action: () => Promise<unknown>) {
 function timeParams() {
   return { start: appliedRange.start, end: appliedRange.end };
 }
-async function loadFlows(offset = 0) {
+async function loadFlows(offset = 0, automatic = false) {
   const id = selectedId.value,
     version = ++flowVersion;
   const nodeId = sourceNodeId.value;
   if (!id) return;
-  flowLoading.value = true;
+  if (!automatic) flowLoading.value = true;
   try {
     const data = await request<Page<Flow>>(
       scoped(
@@ -402,12 +463,12 @@ async function loadFlows(offset = 0) {
   }
 }
 const trafficInterval = ref(1);
-async function loadTraffic(offset = 0) {
+async function loadTraffic(offset = 0, automatic = false) {
   const id = selectedId.value,
     version = ++trafficVersion;
   const nodeId = sourceNodeId.value;
   if (!id) return;
-  trafficLoading.value = true;
+  if (!automatic) trafficLoading.value = true;
   try {
     const data = await request<TrafficPage>(
       scoped(
@@ -431,6 +492,8 @@ async function selectCapture(
   kind?: "capture" | "monitor",
 ) {
   const version = ++summaryVersion;
+  scopeDataVersion = undefined;
+  scopeError.value = "";
   loading.value = false;
   sourceNodeId.value = nodeId;
   selectedId.value = id;
@@ -474,6 +537,7 @@ async function selectCapture(
           ? Promise.resolve()
           : loadTraffic(),
       ]);
+      if (version === summaryVersion) scopeDataVersion = data.data_version;
     } catch (reason) {
       if (version === summaryVersion) throw reason;
     } finally {
@@ -662,7 +726,7 @@ onMounted(async () => {
       analysisKind.value === "monitor" &&
       autoRefresh.value
     )
-      void refreshScope();
+      void refreshScope(true);
   }, 2000);
 });
 onUnmounted(() => {
@@ -734,7 +798,7 @@ onUnmounted(() => {
         <button
           aria-label="持续监控"
           :class="{ active: view === 'monitor' }"
-          @click="view = 'monitor'"
+          @click="openContinuous"
         >
           <Icon name="pulse" />持续监控
         </button>
@@ -786,7 +850,7 @@ onUnmounted(() => {
             ></span
           >
         </div>
-        <div class="version">网络观测工作空间 <span>v0.6.1</span></div>
+        <div class="version">网络观测工作空间 <span>v0.6.2</span></div>
       </div>
     </aside>
 
@@ -892,17 +956,20 @@ onUnmounted(() => {
               view,
             )
           "
+          v-show="view !== 'monitor' || captureNodes.length > 0"
           class="source-switch"
         >
           <label
             ><Icon name="network" :size="16" />数据来源<select
-              :value="sourceNodeId"
+              :value="view === 'monitor' ? monitorNodeId : sourceNodeId"
               aria-label="数据来源"
-              @change="switchSource(($event.target as HTMLSelectElement).value)"
+              @change="view === 'monitor'
+                ? chooseMonitorNode(($event.target as HTMLSelectElement).value)
+                : switchSource(($event.target as HTMLSelectElement).value)"
             >
-              <option value="">本地面板</option>
+              <option v-if="view !== 'monitor'" value="">本地面板</option>
               <option
-                v-for="node in nodes"
+                v-for="node in (view === 'monitor' ? captureNodes : nodes)"
                 :key="node.node_id"
                 :value="node.node_id"
               >
@@ -911,7 +978,7 @@ onUnmounted(() => {
               </option>
             </select></label
           ><span>{{
-            sourceNodeId
+            (view === 'monitor' ? monitorNodeId : sourceNodeId)
               ? "采集与原始数据保存在该节点"
               : "手动上传文件的本地分析结果"
           }}</span>
@@ -980,7 +1047,7 @@ onUnmounted(() => {
                 >分析时间范围<select
                   v-model="windowPreset"
                   aria-label="分析时间范围"
-                  @change="refreshScope"
+                  @change="refreshScope()"
                 >
                   <option value="300">最近 5 分钟</option>
                   <option value="3600">最近 1 小时</option>
@@ -993,10 +1060,13 @@ onUnmounted(() => {
                   v-model="autoRefresh"
                   type="checkbox"
                   aria-label="自动刷新分析"
-                />每 2 秒刷新</label
-              ><button class="button small" @click="refreshScope">
+                  :disabled="fixedHistory"
+                />{{ fixedHistory ? "固定历史窗口" : "每 2 秒检查更新" }}</label
+              ><button class="button small" @click="refreshScope()">
                 刷新分析
               </button>
+              <span v-if="scopeRefreshState === 'manual'" role="status">正在查询…</span>
+              <span v-if="scopeError" class="notice error" role="alert">{{ scopeError }}</span>
               <template v-if="windowPreset === 'custom'">
                 <label
                   >开始<input
@@ -1750,9 +1820,10 @@ onUnmounted(() => {
         /></template>
         <MonitorView
           v-else-if="view === 'monitor'"
-          :key="apiPrefix"
-          :api-prefix="apiPrefix"
-          @open-capture="openRemoteCapture($event, sourceNodeId)"
+          :key="monitorPrefix"
+          :api-prefix="monitorPrefix"
+          @deploy="view = 'nodes'"
+          @open-capture="openRemoteCapture($event, monitorNodeId)"
           @open-monitor="openMonitor"
         />
         <StoragePolicy

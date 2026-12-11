@@ -113,6 +113,29 @@ def test_quota_protection_reservations_and_watermarks(client, tmp_path):
     )
 
 
+def test_raw_ledger_tracks_publication_and_needs_no_directory_scan(client, tmp_path, monkeypatch):
+    from pathlib import Path
+
+    storage = client.app.state.storage
+    db = client.app.state.database
+    sample = write_pcap(tmp_path / "ledger.pcap", [(1.0, frame(), None)])
+    expected = sample.stat().st_size
+    monkeypatch.setattr(Path, "rglob", lambda *_: pytest.fail("Scanned raw directories"))
+    assert storage.reserve("ledger-budget", "test", "ring", None, 1000)
+    identifier = import_file(client, sample)["capture_id"]
+    assert storage.usage() == {
+        "used_bytes": expected, "reserved_bytes": 1000, "accounted_bytes": expected + 1000,
+    }
+    # A SQLite cascade and its ledger adjustment roll back together.
+    with pytest.raises(RuntimeError), db.connect() as connection:
+        connection.execute("DELETE FROM captures WHERE id=?", (identifier,))
+        raise RuntimeError("abort")
+    assert storage.usage()["used_bytes"] == expected
+    assert client.delete(f"/api/v1/captures/{identifier}").status_code == 200
+    storage.release("ledger-budget")
+    assert storage.usage()["accounted_bytes"] == 0
+
+
 def test_independent_retention_rollups_and_policy_validation(client, tmp_path):
     capture_id = import_file(
         client, write_pcap(tmp_path / "ages.pcap", [(123.5, frame(), None)])

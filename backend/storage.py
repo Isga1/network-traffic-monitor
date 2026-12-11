@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from .http_utils import APIError, utc
 from .insights import ensure_saved_insights
 from .pcap import compress_capture, truncate_capture
+from .performance import Performance
 
 logger = logging.getLogger(__name__)
 GIB = 1024**3
@@ -119,6 +120,14 @@ class StorageManager:
         )
         self.inflight = set()
         self.inflight_lock = threading.Lock()
+        self.maintenance_lock = threading.Lock()
+        self.reclaim_lock = threading.Lock()
+        self.maintenance_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="storage-maintenance")
+        self.maintenance_task = None
+        self.metadata_lock = threading.Lock()
+        self.size_cache = {}
+        self.next_reconcile = 0
+        self.performance = Performance()
         self.closed = False
         self.last_cleanup = None
         self.last_error = None
@@ -144,12 +153,17 @@ class StorageManager:
             except sqlite3.OperationalError:
                 self.dbstat_available = False
         self.register_existing()
+        with database.connect() as connection:
+            connection.execute("""
+                DELETE FROM storage_reservations WHERE kind IN ('segment','conversion')
+                AND NOT EXISTS(SELECT 1 FROM storage_operations o WHERE o.id=storage_reservations.id)
+            """)
 
-    def policy(self):
-        with self.database.connect() as connection:
-            value = connection.execute(
-                "SELECT configuration FROM storage_policy WHERE id=1"
-            ).fetchone()[0]
+    def policy(self, connection=None):
+        if connection is None:
+            with self.database.connect() as current:
+                return self.policy(current)
+        value = connection.execute("SELECT configuration FROM storage_policy WHERE id=1").fetchone()[0]
         policy = StoragePolicy.model_validate_json(value)
         # Settings remains the authoritative in-process quota, including explicit
         # test/deployment overrides; API updates persist it and update Settings.
@@ -166,7 +180,7 @@ class StorageManager:
                     "STORAGE_RESERVED",
                     "新配额小于当前文件与预留空间，请先停止采集并清理原包",
                 )
-            if body.metadata_quota_bytes < self.metadata_bytes():
+            if body.metadata_quota_bytes < self.measured_size(max_age=0):
                 raise APIError(
                     409,
                     "METADATA_QUOTA_IN_USE",
@@ -186,7 +200,7 @@ class StorageManager:
                     (body.full_hours * 3600,),
                 )
             self.settings.raw_quota_bytes = body.raw_quota_bytes
-            self.maintain()
+        self.maintain()
         return self.status()
 
     def path(self, value):
@@ -217,16 +231,19 @@ class StorageManager:
         with self.database.storage_lock, self.database.connect() as connection:
             self.register_asset(connection, capture_id)
 
-    def register_asset(self, connection, capture_id):
+    def register_asset(self, connection, capture_id, size=None, policy=None):
         row = connection.execute(
             "SELECT * FROM captures WHERE id=?", (capture_id,)
         ).fetchone()
         if not row or not row["raw_path"]:
             return
         path = self.path(row["raw_path"])
-        if not path.is_file():
-            return
-        policy = self.policy()
+        if size is None:
+            try:
+                size = path.stat().st_size
+            except FileNotFoundError:
+                return
+        policy = policy or self.policy(connection)
         layer = row["raw_layer"] or "L0"
         lifetime = (
             policy.full_hours * 3600 if layer == "L0" else policy.truncated_days * 86400
@@ -238,7 +255,7 @@ class StorageManager:
                 capture_id,
                 layer,
                 row["raw_path"],
-                path.stat().st_size,
+                size,
                 "zstd" if path.suffix == ".zst" else "plain",
                 row["raw_snaplen"],
                 row["created_at"],
@@ -248,19 +265,33 @@ class StorageManager:
 
     def usage(self):
         with self.database.connect() as connection:
-            reservations = [
-                dict(row)
-                for row in connection.execute("SELECT * FROM storage_reservations")
-            ]
-            active = connection.execute(
-                "SELECT c.raw_path,c.file_size,j.max_bytes,j.status AS job_status FROM captures c LEFT JOIN capture_jobs j ON j.capture_id=c.id AND j.status IN ('queued','capturing') WHERE c.raw_path IS NOT NULL AND c.status IN ('queued','analyzing') AND c.monitor_id IS NULL"
-            ).fetchall()
-            active_extra = connection.execute(
-                "SELECT COALESCE(SUM(max_bytes),0) FROM capture_jobs WHERE status IN ('queued','capturing') AND capture_id IS NULL"
-            ).fetchone()[0]
-        prefixes = [r["path_prefix"] for r in reservations if r["path_prefix"]]
-        active_paths = {r["raw_path"] for r in active}
-        actual = 0
+            used, reserved = connection.execute("""
+                SELECT assets+untracked, reservations
+                    + (SELECT COALESCE(SUM(c.file_size),0) FROM captures c
+                       WHERE c.status IN ('queued','analyzing') AND c.raw_path IS NOT NULL
+                       AND NOT EXISTS(SELECT 1 FROM storage_assets a WHERE a.capture_id=c.id)
+                       AND NOT EXISTS(SELECT 1 FROM capture_jobs j WHERE j.capture_id=c.id
+                                      AND j.status IN ('queued','capturing')))
+                    + (SELECT COALESCE(SUM(max_bytes),0) FROM capture_jobs
+                       WHERE status IN ('queued','capturing'))
+                FROM storage_ledger WHERE id=1
+            """).fetchone()
+        return {"used_bytes": used, "reserved_bytes": reserved, "accounted_bytes": used + reserved}
+
+    def reconcile(self):
+        """Count filesystem discrepancies outside locks and publish against the same ledger revision."""
+        with self.database.connect() as connection:
+            connection.execute("BEGIN")
+            revision = connection.execute("SELECT revision FROM storage_ledger").fetchone()[0]
+            assets = dict(connection.execute("SELECT path,size FROM storage_assets").fetchall())
+            active = {row[0] for row in connection.execute(
+                "SELECT raw_path FROM captures WHERE status IN ('queued','analyzing') AND raw_path IS NOT NULL"
+            )}
+            prefixes = [row[0] for row in connection.execute(
+                "SELECT path_prefix FROM storage_reservations WHERE path_prefix IS NOT NULL"
+            )]
+        extra = 0
+        missing = set(assets) - active
         for directory in ("captures", "rings"):
             base = self.settings.data_dir / directory
             if not base.exists():
@@ -269,24 +300,27 @@ class StorageManager:
                 if not path.is_file():
                     continue
                 relative = path.relative_to(self.settings.data_dir).as_posix()
-                if relative in active_paths or any(
+                missing.discard(relative)
+                if relative in active or any(
                     relative.startswith(prefix) for prefix in prefixes
                 ):
                     continue
                 try:
-                    actual += path.stat().st_size
+                    extra += max(0, path.stat().st_size - assets.get(relative, 0))
                 except FileNotFoundError:
                     pass
-        reserved = (
-            sum(r["bytes"] for r in reservations)
-            + active_extra
-            + sum(r["max_bytes"] if r["job_status"] else r["file_size"] for r in active)
-        )
-        return {
-            "used_bytes": actual,
-            "reserved_bytes": reserved,
-            "accounted_bytes": actual + reserved,
-        }
+        with self.database.storage_lock, self.database.connect() as connection:
+            changed = connection.execute(
+                "UPDATE storage_ledger SET untracked=? WHERE id=1 AND revision=?",
+                (extra, revision),
+            ).rowcount
+        self.next_reconcile = time.monotonic() + (300 if changed else 10)
+        if changed:
+            for relative in sorted(missing)[:32]:
+                with self.database.connect() as connection:
+                    row = connection.execute("SELECT * FROM storage_assets WHERE path=?", (relative,)).fetchone()
+                if row and not self.path(relative).exists():
+                    self._delete(row, "missing_file")
 
     def disk(self):
         usage = self.disk_usage(self.settings.data_dir)
@@ -297,9 +331,24 @@ class StorageManager:
             "safe": usage.free >= GIB and usage.free >= usage.total * 0.15,
         }
 
+    def measured_size(self, tables=("packets", "flows"), max_age=30):
+        with self.metadata_lock:
+            now = time.monotonic()
+            cached = self.size_cache.get(tables)
+            if cached and now - cached[0] < max_age:
+                return cached[1]
+            with self.database.connect() as connection:
+                size = self.metadata_size(connection, tables)
+            self.size_cache[tables] = (now, size)
+            return size
+
     def metadata_bytes(self):
-        with self.database.connect() as connection:
-            return self.metadata_size(connection)
+        return self.measured_size()
+
+    def prepare_metadata(self, stage_bytes):
+        estimate = stage_bytes * 2
+        if self.metadata_bytes() + estimate > self.policy().metadata_quota_bytes:
+            self.expire_metadata(estimate)
 
     @staticmethod
     def metadata_size(connection, tables=("packets", "flows")):
@@ -317,8 +366,15 @@ class StorageManager:
             size = connection.execute("PRAGMA main.page_size").fetchone()[0]
             return (pages - free) * size
 
-    def check_metadata(self, connection):
-        if self.metadata_size(connection) > self.policy().metadata_quota_bytes:
+    def check_metadata(self, connection, quota=None):
+        if quota is None:
+            quota = self.policy().metadata_quota_bytes
+        # Whole-database allocation is a cheap conservative bound. Only walk
+        # dbstat when that bound cannot prove the transaction fits.
+        pages = connection.execute("PRAGMA page_count").fetchone()[0]
+        free = connection.execute("PRAGMA freelist_count").fetchone()[0]
+        size = connection.execute("PRAGMA page_size").fetchone()[0]
+        if (pages - free) * size > quota and self.metadata_size(connection) > quota:
             from .core.analyzer import AnalysisError
 
             raise AnalysisError(
@@ -330,17 +386,10 @@ class StorageManager:
         policy = self.policy()
         usage = self.usage()
         disk = self.disk()
+        aggregate_bytes = self.measured_size(
+            ("traffic_buckets", "traffic_rollups", "monitor_buckets", "alerts", "capture_insights")
+        )
         with self.database.connect() as connection:
-            aggregate_bytes = self.metadata_size(
-                connection,
-                (
-                    "traffic_buckets",
-                    "traffic_rollups",
-                    "monitor_buckets",
-                    "alerts",
-                    "capture_insights",
-                ),
-            )
             protected_bytes = connection.execute(
                 "SELECT COALESCE(SUM(a.size),0) FROM storage_assets a JOIN captures c ON c.id=a.capture_id WHERE a.layer='L0' AND c.protected_until>?",
                 (time.time(),),
@@ -389,6 +438,8 @@ class StorageManager:
         }
 
     def reserve(self, reservation_id, owner, kind, prefix, amount, evict=True):
+        if evict and not self.has_capacity(amount):
+            self.reclaim_capacity(amount)
         with self.database.storage_lock:
             with self.database.connect() as connection:
                 old = connection.execute(
@@ -397,15 +448,7 @@ class StorageManager:
                 ).fetchone()
             if old:
                 return old[0] == amount
-            if amount > self.policy().raw_quota_bytes:
-                return False
-            if evict:
-                self._evict(amount)
-            usage = self.usage()
-            if (
-                usage["accounted_bytes"] + amount > self.policy().raw_quota_bytes
-                or not self.disk()["safe"]
-            ):
+            if not self.has_capacity(amount):
                 return False
             with self.database.connect() as connection:
                 connection.execute(
@@ -413,6 +456,12 @@ class StorageManager:
                     (reservation_id, owner, kind, prefix, amount, time.time()),
                 )
             return True
+
+    def has_capacity(self, amount=0):
+        return (
+            self.usage()["accounted_bytes"] + amount <= self.settings.raw_quota_bytes
+            and self.disk()["safe"]
+        )
 
     def release(self, reservation_id):
         with self.database.storage_lock, self.database.connect() as connection:
@@ -447,18 +496,31 @@ class StorageManager:
                 "SELECT 1 FROM storage_operations WHERE capture_id=? AND state!='completed'",
                 (capture_id,),
             ).fetchone()
+            removing = connection.execute(
+                "SELECT 1 FROM capture_removals WHERE capture_id=? AND state='pending'",
+                (capture_id,),
+            ).fetchone()
         return (
             not row
             or row["status"] not in ("completed", "failed")
             or row["packet_index_status"] == "indexing"
             or pending is not None
+            or removing is not None
         )
 
     def _delete(self, asset, reason):
-        with self.database.raw_lock:
+        with self.database.storage_lock, self.database.raw_lock:
             if self._busy(asset["capture_id"]):
                 return False
             with self.database.connect() as connection:
+                if not connection.execute(
+                    "SELECT 1 FROM storage_assets WHERE id=? AND path=?", (asset["id"], asset["path"])
+                ).fetchone():
+                    return False
+                if reason != "missing_file" and asset["layer"] == "L0" and connection.execute(
+                    "SELECT protected_until FROM captures WHERE id=?", (asset["capture_id"],)
+                ).fetchone()[0] > time.time():
+                    return False
                 ensure_saved_insights(connection, asset["capture_id"])
                 op = str(uuid4())
                 connection.execute(
@@ -486,14 +548,18 @@ class StorageManager:
         target = self.path(op["target_path"]) if op["target_path"] else None
         try:
             if op["state"] == "published":
-                source.unlink(missing_ok=True)
-                with self.database.connect() as connection:
+                with self.database.storage_lock, self.database.raw_lock, self.database.connect() as connection:
+                    source.unlink(missing_ok=True)
                     connection.execute(
                         "UPDATE storage_operations SET state='completed',error=NULL,completed_at=? WHERE id=?",
                         (time.time(), operation_id),
                     )
+                    connection.execute("DELETE FROM storage_reservations WHERE id=?", (operation_id,))
                 return True
+            policy = self.policy()
+            snaplen = op["snaplen"] or policy.truncate_bytes
             if op["kind"] != "delete" and not target.is_file():
+                started = time.monotonic()
                 temporary = Path(str(target) + ".part")
                 temporary.unlink(missing_ok=True)
                 if op["kind"] == "compress":
@@ -502,14 +568,22 @@ class StorageManager:
                     truncate_capture(
                         source,
                         temporary,
-                        self.policy().truncate_bytes,
+                        snaplen,
                         op["reserve_bytes"],
                     )
                 temporary.replace(target)
-            with self.database.raw_lock:
+                self.performance.record(op["kind"], started)
+            target_size = target.stat().st_size if target else None
+            with self.database.storage_lock, self.database.raw_lock:
                 if self.database.raw_readers.get(op["capture_id"]):
                     return False
                 with self.database.connect() as connection:
+                    connection.execute("BEGIN IMMEDIATE")
+                    state = connection.execute(
+                        "SELECT state FROM storage_operations WHERE id=?", (operation_id,)
+                    ).fetchone()
+                    if not state or state["state"] != op["state"]:
+                        return not state or state["state"] == "completed"
                     asset = connection.execute(
                         "SELECT * FROM storage_assets WHERE id=?", (op["asset_id"],)
                     ).fetchone()
@@ -521,6 +595,12 @@ class StorageManager:
                         if target:
                             target.unlink(missing_ok=True)
                     elif op["kind"] == "delete":
+                        if op["reason"] != "missing_file" and op["layer"] == "L0" and capture["protected_until"] > time.time():
+                            connection.execute(
+                                "UPDATE storage_operations SET state='completed',error=NULL WHERE id=?",
+                                (operation_id,),
+                            )
+                            return False
                         source.unlink(missing_ok=True)
                         connection.execute(
                             "DELETE FROM storage_assets WHERE id=?", (op["asset_id"],)
@@ -528,7 +608,7 @@ class StorageManager:
                     elif op["kind"] == "compress":
                         connection.execute(
                             "UPDATE storage_assets SET path=?,size=?,encoding='zstd' WHERE id=?",
-                            (op["target_path"], target.stat().st_size, op["asset_id"]),
+                            (op["target_path"], target_size, op["asset_id"]),
                         )
                     elif op["kind"] == "truncate":
                         connection.execute(
@@ -538,12 +618,12 @@ class StorageManager:
                                 op["capture_id"],
                                 "L1",
                                 op["target_path"],
-                                target.stat().st_size,
+                                target_size,
                                 "plain",
-                                self.policy().truncate_bytes,
+                                snaplen,
                                 capture["created_at"],
                                 capture["created_at"]
-                                + self.policy().truncated_days * 86400,
+                                + self.policy(connection).truncated_days * 86400,
                             ),
                         )
                     if capture:
@@ -556,9 +636,13 @@ class StorageManager:
                             operation_id,
                         ),
                     )
-                    connection.execute(
-                        "DELETE FROM storage_reservations WHERE id=?", (operation_id,)
-                    )
+                    if op["kind"] == "compress" and asset:
+                        connection.execute(
+                            "UPDATE storage_reservations SET path_prefix=?,bytes=? WHERE id=?",
+                            (op["source_path"], asset["size"], operation_id),
+                        )
+                    else:
+                        connection.execute("DELETE FROM storage_reservations WHERE id=?", (operation_id,))
                 # Conversion commits the new path before removing the immutable old
                 # copy. A crash here is recovered from the completed operation.
                 if op["kind"] == "compress" and source != target:
@@ -568,6 +652,7 @@ class StorageManager:
                             "UPDATE storage_operations SET state='completed',error=NULL WHERE id=?",
                             (operation_id,),
                         )
+                        connection.execute("DELETE FROM storage_reservations WHERE id=?", (operation_id,))
             if op["kind"] == "delete":
                 self.event(
                     op["reason"] or "retention",
@@ -592,7 +677,7 @@ class StorageManager:
     def recover(self, retry=True):
         with self.database.connect() as connection:
             pending = connection.execute(
-                "SELECT * FROM storage_operations WHERE state!='completed'"
+                "SELECT * FROM storage_operations WHERE state!='completed' ORDER BY created_at LIMIT 32"
             ).fetchall()
         for op in pending:
             with self.inflight_lock:
@@ -602,7 +687,6 @@ class StorageManager:
                 retry
                 or op["kind"] == "delete"
                 or op["state"] == "published"
-                or (op["target_path"] and self.path(op["target_path"]).exists())
             ):
                 self._execute(op["id"])
 
@@ -640,13 +724,17 @@ class StorageManager:
                 else capture["file_size"] + 4096
             )
             op = str(uuid4())
-            if not self.reserve(
-                op, capture_id, "conversion", target, reserve, evict=False
-            ):
+            if not self.has_capacity(reserve):
                 return False
             with self.database.connect() as connection:
+                now = time.time()
+                snaplen = self.policy(connection).truncate_bytes if kind == "truncate" else None
                 connection.execute(
-                    "INSERT INTO storage_operations (id,capture_id,asset_id,kind,source_path,target_path,layer,state,reserve_bytes,created_at) VALUES (?,?,?,?,?,?,?,'pending',?,?)",
+                    "INSERT INTO storage_reservations VALUES (?,?,'conversion',?,?,?)",
+                    (op, capture_id, target, reserve, now),
+                )
+                connection.execute(
+                    "INSERT INTO storage_operations (id,capture_id,asset_id,kind,source_path,target_path,layer,state,reserve_bytes,created_at,snaplen) VALUES (?,?,?,?,?,?,?,'pending',?,?,?)",
                     (
                         op,
                         capture_id,
@@ -656,20 +744,21 @@ class StorageManager:
                         target,
                         "L0" if kind == "compress" else "L1",
                         reserve,
-                        time.time(),
+                        now,
+                        snaplen,
                     ),
                 )
         return self._execute(op)
 
-    def schedule(self, capture_id):
+    def schedule(self, capture_id, kind="compress"):
         with self.inflight_lock:
-            if self.closed or capture_id in self.inflight:
+            if self.closed or capture_id in self.inflight or len(self.inflight) >= 32:
                 return
             self.inflight.add(capture_id)
 
         def run():
             try:
-                self.convert(capture_id, "compress")
+                self.convert(capture_id, kind)
             finally:
                 with self.inflight_lock:
                     self.inflight.discard(capture_id)
@@ -677,51 +766,80 @@ class StorageManager:
         self.executor.submit(run)
 
     def _evict(self, reserve_bytes=0):
-        policy = self.policy()
-        with self.database.connect() as connection:
-            rows = connection.execute(
-                "SELECT a.*,c.protected_until FROM storage_assets a JOIN captures c ON c.id=a.capture_id ORDER BY a.created_at,a.layer"
-            ).fetchall()
-        for asset in rows:
-            if (
-                self.usage()["accounted_bytes"] + reserve_bytes
-                <= policy.raw_quota_bytes
-                and self.disk()["safe"]
-            ):
+        if reserve_bytes > self.settings.raw_quota_bytes:
+            return False
+        disk = self.disk()
+        needed = max(
+            self.usage()["accounted_bytes"] + reserve_bytes - self.settings.raw_quota_bytes,
+            max(GIB, int(disk["total_bytes"] * 0.15) + 1) - disk["free_bytes"] if not disk["safe"] else 0,
+        )
+        if needed <= 0:
+            return True
+        cursor = (0, "", "")
+        while needed > 0:
+            with self.database.connect() as connection:
+                rows = connection.execute("""
+                    SELECT a.* FROM storage_assets a JOIN captures c ON c.id=a.capture_id
+                    WHERE (a.created_at,a.layer,a.id)>(?,?,?)
+                    AND (a.layer!='L0' OR c.protected_until<=?)
+                    AND c.status IN ('completed','failed') AND c.packet_index_status!='indexing'
+                    ORDER BY a.created_at,a.layer,a.id LIMIT 64
+                """, (*cursor, time.time())).fetchall()
+            if not rows:
                 break
-            if asset["layer"] == "L0" and asset["protected_until"] > time.time():
-                continue
-            self._delete(asset, "quota" if self.disk()["safe"] else "disk_watermark")
+            for asset in rows:
+                cursor = (asset["created_at"], asset["layer"], asset["id"])
+                if self._delete(asset, "quota" if disk["safe"] else "disk_watermark"):
+                    needed -= asset["size"]
+                    if needed <= 0:
+                        break
+        return self.has_capacity(reserve_bytes)
+
+    def reclaim_capacity(self, reserve_bytes=0):
+        with self.reclaim_lock:
+            return self._evict(reserve_bytes)
+
+    def request_maintenance(self):
+        with self.inflight_lock:
+            if self.closed or (self.maintenance_task and not self.maintenance_task.done()):
+                return
+            self.maintenance_task = self.maintenance_executor.submit(self.maintain)
 
     def maintain(self, reserve_bytes=0):
-        with self.database.storage_lock:
-            self.register_existing()
+        with self.maintenance_lock:
+            started = time.monotonic()
+            from .removal import recover_removals
+
+            recover_removals(self.settings, self.database)
             self.recover(retry=False)
+            if time.monotonic() >= self.next_reconcile:
+                self.reconcile()
             policy = self.policy()
             now = time.time()
             with self.database.connect() as connection:
                 assets = connection.execute(
-                    "SELECT a.*,c.protected_until FROM storage_assets a JOIN captures c ON c.id=a.capture_id ORDER BY a.created_at"
+                    """SELECT a.*,l1.id AS truncated FROM storage_assets a JOIN captures c ON c.id=a.capture_id
+                       LEFT JOIN storage_assets l1 ON l1.capture_id=c.id AND l1.layer='L1'
+                       WHERE a.expires_at<=? AND (a.layer!='L0' OR c.protected_until<=?)
+                       AND c.status IN ('completed','failed') AND c.packet_index_status!='indexing'
+                       AND NOT EXISTS(SELECT 1 FROM storage_operations o WHERE o.capture_id=c.id AND o.state!='completed')
+                       ORDER BY a.expires_at LIMIT 64""", (now, now)
                 ).fetchall()
             for asset in assets:
-                if asset["expires_at"] > now or (
-                    asset["layer"] == "L0" and asset["protected_until"] > now
-                ):
-                    continue
                 if (
                     asset["layer"] == "L0"
+                    and not asset["truncated"]
                     and asset["created_at"] + policy.truncated_days * 86400 > now
                 ):
-                    self.convert(asset["capture_id"], "truncate")
+                    self.schedule(asset["capture_id"], "truncate")
+                    continue
                 self._delete(asset, "target_retention")
             self.expire_metadata()
-            self._evict(reserve_bytes)
+            safe = self.reclaim_capacity(reserve_bytes)
+            self.schedule_pending()
             self.last_cleanup = now
-            return (
-                self.usage()["accounted_bytes"] + reserve_bytes
-                <= policy.raw_quota_bytes
-                and self.disk()["safe"]
-            )
+            self.performance.record("maintenance", started)
+            return safe
 
     def schedule_pending(self):
         with self.database.connect() as connection:
@@ -734,7 +852,7 @@ class StorageManager:
         for operation in operations:
             capture_id = operation["capture_id"]
             with self.inflight_lock:
-                if self.closed or capture_id in self.inflight:
+                if self.closed or capture_id in self.inflight or len(self.inflight) >= 32:
                     continue
                 self.inflight.add(capture_id)
 
@@ -752,86 +870,95 @@ class StorageManager:
     def expire_metadata(self, reserve_bytes=0):
         policy = self.policy()
         now = time.time()
+        cutoff = now - policy.metadata_days * 86400
         used = self.metadata_bytes()
+        pressure = used + reserve_bytes > policy.metadata_quota_bytes
         with self.database.connect() as connection:
             captures = connection.execute(
-                "SELECT * FROM captures WHERE status='completed' ORDER BY completed_at,id"
+                """SELECT id,COALESCE(completed_at,created_at) AS expiry_base FROM captures
+                   WHERE status='completed' AND metadata_available=1
+                   AND COALESCE(completed_at,created_at)<=?
+                   ORDER BY COALESCE(completed_at,created_at),id LIMIT 32""",
+                (now if pressure else cutoff,),
             ).fetchall()
         for capture in captures:
+            if capture["expiry_base"] > cutoff and not pressure:
+                break
             with self.database.raw_lock:
                 if self.database.raw_readers.get(capture["id"]):
                     continue
-                age = now - (capture["completed_at"] or capture["created_at"])
-                expire = capture["metadata_available"] and (
-                    age > policy.metadata_days * 86400
-                    or used + reserve_bytes > policy.metadata_quota_bytes
-                )
                 with self.database.connect() as connection:
-                    if expire:
-                        connection.execute(
-                            "DELETE FROM packets WHERE capture_id=?", (capture["id"],)
-                        )
-                        connection.execute(
-                            "DELETE FROM flows WHERE capture_id=?", (capture["id"],)
-                        )
-                        connection.execute(
-                            "UPDATE captures SET metadata_available=0,packet_index_status='unavailable' WHERE id=?",
-                            (capture["id"],),
-                        )
-                    if age > policy.seconds_days * 86400:
-                        connection.execute(
-                            "DELETE FROM traffic_buckets WHERE capture_id=?",
-                            (capture["id"],),
-                        )
-                    if age > policy.minutes_days * 86400:
-                        connection.execute(
-                            "DELETE FROM traffic_rollups WHERE capture_id=? AND interval_seconds=60",
-                            (capture["id"],),
-                        )
-                    if age > policy.hours_days * 86400:
-                        connection.execute(
-                            "DELETE FROM traffic_rollups WHERE capture_id=?",
-                            (capture["id"],),
-                        )
-                        connection.execute(
-                            "DELETE FROM capture_insights WHERE capture_id=?",
-                            (capture["id"],),
-                        )
-                if expire:
-                    self.event(
-                        (
-                            "metadata_quota"
-                            if age <= policy.metadata_days * 86400
-                            else "metadata_retention"
-                        ),
-                        "逐包元数据与流记录已回收，聚合按各层目标保留",
-                        capture["id"],
-                        "L2",
+                    remaining = connection.execute(
+                        "UPDATE captures SET metadata_available=0,packet_index_status='unavailable' "
+                        "WHERE id=? AND metadata_available=1 AND packet_index_status!='indexing'",
+                        (capture["id"],),
+                    ).rowcount
+                    if not remaining:
+                        continue
+                    connection.execute("DELETE FROM packets WHERE capture_id=?", (capture["id"],))
+                    connection.execute("DELETE FROM flows WHERE capture_id=?", (capture["id"],))
+            self.event(
+                "metadata_retention" if capture["expiry_base"] <= cutoff else "metadata_quota",
+                "逐包元数据与流记录已回收，聚合按各层目标保留", capture["id"], "L2",
+            )
+            if pressure and capture["expiry_base"] > cutoff:
+                used = self.measured_size(max_age=0)
+                pressure = used + reserve_bytes > policy.metadata_quota_bytes
+        if reserve_bytes:
+            return not pressure
+
+        for bit, interval, days in (
+            (1, 1, policy.seconds_days),
+            (2, 60, policy.minutes_days),
+            (4, 3600, policy.hours_days),
+        ):
+            cutoff = now - days * 86400
+            with self.database.connect() as connection:
+                rows = connection.execute(f"""
+                    SELECT id FROM captures
+                    WHERE status='completed' AND (retention_mask & {bit})=0
+                    AND COALESCE(completed_at,created_at)<=?
+                    ORDER BY COALESCE(completed_at,created_at),id LIMIT 64
+                """, (cutoff,)).fetchall()
+                segments = connection.execute(f"""
+                    SELECT id FROM monitor_segments WHERE (retention_mask & {bit})=0
+                    AND closed_at<=? AND status IN ('completed','failed')
+                    ORDER BY closed_at,id LIMIT 64
+                """, (cutoff,)).fetchall()
+                if interval == 1:
+                    connection.executemany("DELETE FROM traffic_buckets WHERE capture_id=?", rows)
+                else:
+                    connection.executemany(
+                        "DELETE FROM traffic_rollups WHERE interval_seconds=? AND capture_id=?",
+                        ((interval, row[0]) for row in rows),
                     )
-                    used = self.metadata_bytes()
+                if interval == 3600:
+                    connection.executemany("DELETE FROM capture_insights WHERE capture_id=?", rows)
+                connection.executemany(f"UPDATE captures SET retention_mask=retention_mask|{bit} WHERE id=?", rows)
+                for table in ("monitor_buckets", "monitor_statistics"):
+                    connection.executemany(
+                        f"DELETE FROM {table} WHERE interval_seconds=? AND segment_id=?",
+                        ((interval, row[0]) for row in segments),
+                    )
+                connection.executemany(f"UPDATE monitor_segments SET retention_mask=retention_mask|{bit} WHERE id=?", segments)
         with self.database.connect() as connection:
-            connection.execute(
-                "DELETE FROM alerts WHERE created_at<?",
+            alerts = connection.execute(
+                "SELECT id,capture_id FROM alerts WHERE created_at<? ORDER BY created_at,id LIMIT 256",
                 (now - policy.hours_days * 86400,),
-            )
-            for interval, days in (
-                (1, policy.seconds_days),
-                (60, policy.minutes_days),
-                (3600, policy.hours_days),
-            ):
-                connection.execute(
-                    "DELETE FROM monitor_buckets WHERE interval_seconds=? AND segment_id IN (SELECT id FROM monitor_segments WHERE closed_at<?)",
-                    (interval, now - days * 86400),
-                )
-                connection.execute('DELETE FROM monitor_statistics WHERE interval_seconds=? AND segment_id IN (SELECT id FROM monitor_segments WHERE closed_at<?)',(interval,now-days*86400))
-            connection.execute(
-                "UPDATE captures SET alert_count=(SELECT COUNT(*) FROM alerts WHERE capture_id=captures.id)"
+            ).fetchall()
+            connection.executemany("DELETE FROM alerts WHERE id=?", ((row["id"],) for row in alerts))
+            connection.executemany(
+                "UPDATE captures SET alert_count=(SELECT COUNT(*) FROM alerts WHERE capture_id=?) WHERE id=?",
+                ((cid, cid) for cid in {row["capture_id"] for row in alerts}),
             )
             connection.execute(
-                "DELETE FROM storage_events WHERE created_at<?", (now - 365 * 86400,)
+                "DELETE FROM storage_events WHERE id IN (SELECT id FROM storage_events WHERE created_at<? ORDER BY created_at LIMIT 256)",
+                (now - 365 * 86400,),
             )
-        return used + reserve_bytes <= policy.metadata_quota_bytes
+        return not pressure
 
     def close(self):
-        self.closed = True
+        with self.inflight_lock:
+            self.closed = True
+        self.maintenance_executor.shutdown(wait=True)
         self.executor.shutdown(wait=True)

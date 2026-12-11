@@ -7,6 +7,7 @@ import re
 import signal
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -16,7 +17,7 @@ from uuid import uuid4
 from .config import Settings
 from .db import Database
 from .http_utils import APIError, normalize_ip, utc
-from .service import ImportService, maintain_storage
+from .service import ImportService
 
 logger = logging.getLogger(__name__)
 
@@ -60,15 +61,30 @@ def capture_interfaces(settings: Settings) -> list[dict]:
         except (ValueError, TypeError, AttributeError):
             # Older dumpcap builds may only have the textual listing.
             result = subprocess.run([settings.dumpcap_path, "-D"], capture_output=True, text=True,
-                                    encoding="utf-8", errors="replace", timeout=10)
+                                    encoding="utf-8", errors="replace", timeout=10, check=True)
             for line in result.stdout.splitlines():
                 match = re.match(r"^(\d+)\.\s+(\S+)(?:\s+\((.*)\))?$", line)
                 if match and not match[2].startswith(("rpcap:", "TCP@", "sshdump")):
                     interfaces.append({"name": match[2], "index": int(match[1]), "description": match[3] or match[2],
                                        "addresses": [], "loopback": match[2] in ("lo", "lo0", r"\Device\NPF_Loopback")})
-        return [item for item in interfaces if not settings.capture_interfaces or item["name"] in settings.capture_interfaces]
+        enabled = None
+        if sys.platform.startswith("linux"):
+            links = subprocess.run(["ip", "-j", "link", "show", "up"], capture_output=True,
+                                   text=True, encoding="utf-8", timeout=10, check=True)
+            entries = json.loads(links.stdout)
+            if not isinstance(entries, list) or any(
+                not isinstance(entry, dict) or not isinstance(entry.get("ifname"), str)
+                for entry in entries
+            ):
+                raise ValueError("Invalid ip link output")
+            enabled = {entry["ifname"] for entry in entries}
+        return [item for item in interfaces
+                if (enabled is None or item["name"] in enabled)
+                and (not settings.capture_interfaces or item["name"] in settings.capture_interfaces)]
+    except (ValueError, subprocess.CalledProcessError) as error:
+        raise APIError(503, "INTERFACE_QUERY_FAILED", "无法枚举已启用的网卡，请检查 iproute2 和 ip link 输出") from error
     except (OSError, subprocess.SubprocessError) as error:
-        raise APIError(503, "INTERFACE_QUERY_FAILED", "网卡查询失败或超时，请检查采集工具") from error
+        raise APIError(503, "INTERFACE_QUERY_FAILED", "网卡查询失败或超时，请检查采集工具及 Linux 的 iproute2") from error
 
 
 def job_summary(row) -> dict:
@@ -106,7 +122,7 @@ class CaptureService:
         parameters["max_bytes"] = body.max_bytes if body.max_bytes is not None else self.settings.capture_max_bytes
         request_id = str(body.request_id)
         canonical = json.dumps({key: value for key, value in parameters.items() if key != "request_id"}, sort_keys=True)
-        with self.database.storage_lock:
+        with self.database.capture_lock:
             with self.database.connect() as connection:
                 existing = connection.execute("SELECT * FROM capture_jobs WHERE request_id=?", (request_id,)).fetchone()
                 if existing:
@@ -127,11 +143,15 @@ class CaptureService:
             if body.interface not in interfaces:
                 raise APIError(422, "INVALID_INTERFACE", "网卡不存在或不在节点允许列表中")
             local_ips = parameters["local_ips"] if parameters["local_ips"] is not None else interfaces[body.interface]["addresses"]
-            if not maintain_storage(self.settings, self.database, parameters["max_bytes"]):
-                raise APIError(507, "STORAGE_QUOTA_EXCEEDED", "节点原包配额不足，无法预留本次采集空间")
+            capacity = parameters["max_bytes"]
+            storage = self.database.storage
+            if not storage.has_capacity(capacity):
+                storage.reclaim_capacity(capacity)
             job_id = str(uuid4())
             try:
-                with self.database.connect() as connection:
+                with self.database.storage_lock, self.database.connect() as connection:
+                    if not storage.has_capacity(capacity):
+                        raise APIError(507, "STORAGE_QUOTA_EXCEEDED", "节点原包配额不足，无法预留本次采集空间")
                     connection.execute("INSERT INTO capture_jobs (id,request_id,parameters,interface,profile,duration_seconds,max_bytes,local_ips,"
                                        "source_label,created_at,status) VALUES (?,?,?,?,?,?,?,?,?,?,'queued')",
                                        (job_id, request_id, canonical, body.interface, body.profile, body.duration_seconds,
@@ -245,7 +265,7 @@ class CaptureService:
             with self.database.storage_lock, self.database.connect() as connection:
                 connection.execute("UPDATE captures SET file_size=? WHERE id=?", (size, capture_id))
                 connection.execute("UPDATE capture_jobs SET status='analyzing', end_reason=? WHERE id=?", (reason, job_id))
-            self.imports.analyze_saved(capture_id, raw_path, json.loads(row["local_ips"]))
+            self.imports.submit(capture_id, raw_path, json.loads(row["local_ips"])).result()
             with self.database.connect() as connection:
                 capture = connection.execute("SELECT * FROM captures WHERE id=?", (capture_id,)).fetchone()
                 connection.execute("UPDATE capture_jobs SET status=?, finished_at=?, error_code=?, error_message=? WHERE id=?",
@@ -257,6 +277,7 @@ class CaptureService:
                 connection.execute("UPDATE capture_jobs SET status='failed', finished_at=?, error_code=?, error_message=? WHERE id=?",
                                    (time.time(), code, message, job_id))
                 if capture_id:
+                    self.database.storage.register_asset(connection, capture_id)
                     connection.execute("UPDATE captures SET status='failed', packet_index_status='unavailable', error_code=?, error_message=? WHERE id=?",
                                        (code, message, capture_id))
         finally:

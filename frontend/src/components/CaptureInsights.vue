@@ -51,9 +51,10 @@ async function load(preserve = false) {
   const version = ++generation;
   controller?.abort();
   controller = new AbortController();
-  busy.value = true;
-  error.value = "";
-  if (!preserve) data.value = null;
+  if (!preserve) {
+    busy.value = true;
+    error.value = "";
+  }
   try {
     const result = await request<CaptureInsights>(
       `${props.apiPrefix}${props.queryBase || "/captures/" + props.captureId}/insights${query({ ...props.scopeRange, ...applied, start: applied.start || props.scopeRange?.start, end: applied.end || props.scopeRange?.end, metric: metric.value, top_n: topN.value })}`,
@@ -64,7 +65,10 @@ async function load(preserve = false) {
         ]),
       },
     );
-    if (version === generation && !disposed) data.value = result;
+    if (version === generation && !disposed) {
+      data.value = result;
+      error.value = "";
+    }
   } catch (reason) {
     if (version === generation && !disposed)
       error.value = reason instanceof Error ? reason.message : "统计查询失败";
@@ -288,9 +292,10 @@ onUnmounted(() => {
       {{ error }}<button class="text-button" @click="load()">重试统计</button>
     </div>
     <template v-else-if="data">
-      <p v-if="error" class="notice error" role="alert">
-        {{ error }}；当前仍显示上次查询结果。
-      </p>
+      <div v-if="error" class="notice error" role="alert">
+        <span>{{ error }}；当前仍显示上次查询结果。</span>
+        <button class="text-button" @click="load()">重试统计</button>
+      </div>
       <div class="insight-summary" role="status">
         当前统计 {{ number(data.total_packet_count) }} 包 /
         {{ bytes(data.total_byte_count)

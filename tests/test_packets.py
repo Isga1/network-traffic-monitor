@@ -169,6 +169,7 @@ def test_legacy_database_upgrade_backfills_without_changing_flows(settings, base
         before = client.get(root + "/flows?limit=200").json()
     # Recreate the actual v1 database shape, not just a pending flag.
     with client.app.state.database.connect() as connection:
+        connection.execute("DROP TRIGGER IF EXISTS monitor_capture_revision")
         connection.execute("DROP TABLE packets")
         connection.execute("ALTER TABLE captures DROP COLUMN packet_index_status")
         connection.execute("ALTER TABLE captures DROP COLUMN packet_index_error")
@@ -186,7 +187,7 @@ def test_legacy_database_upgrade_backfills_without_changing_flows(settings, base
         assert upgraded.get(root + "/flows?limit=200").json() == before
         assert upgraded.get(root + "/packets/1/bytes").content == first_epb(baseline)[0]
         with upgraded.app.state.database.connect() as connection:
-            assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
+            assert connection.execute("PRAGMA user_version").fetchone()[0] == 8
 
 
 def test_packet_query_timeout(settings, tmp_path):

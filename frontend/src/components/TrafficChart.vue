@@ -14,7 +14,11 @@ const unit = computed(() =>
       ? "h"
       : "s",
 );
-const hovered = ref<number | null>(null);
+const hoveredBucket = ref<string | null>(null);
+const hovered = computed(() => {
+  const index = props.points.findIndex((point) => point.bucket_start === hoveredBucket.value);
+  return index < 0 ? null : index;
+});
 const chartElement = ref<HTMLElement | null>(null);
 const chartWidth = ref(1080);
 const left = 52,
@@ -124,10 +128,10 @@ function move(event: PointerEvent) {
       if (Math.abs(x(i) - position) < Math.abs(x(closest) - position))
         closest = i;
     });
-    hovered.value = closest;
+    hoveredBucket.value = props.points[closest]?.bucket_start ?? null;
     return;
   }
-  hovered.value = Math.max(
+  const index = Math.max(
     0,
     Math.min(
       props.points.length - 1,
@@ -136,17 +140,19 @@ function move(event: PointerEvent) {
       ),
     ),
   );
+  hoveredBucket.value = props.points[index]?.bucket_start ?? null;
 }
 function keyboard(event: KeyboardEvent) {
   if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
     event.preventDefault();
-    hovered.value = Math.max(
+    const index = Math.max(
       0,
       Math.min(
         props.points.length - 1,
         (hovered.value ?? 0) + (event.key === "ArrowRight" ? 1 : -1),
       ),
     );
+    hoveredBucket.value = props.points[index]?.bucket_start ?? null;
   }
 }
 </script>
@@ -161,7 +167,7 @@ function keyboard(event: KeyboardEvent) {
       :aria-label="`${props.intervalSeconds || 1} 秒粒度的${metric === 'bytes' ? '字节' : '包'}流量曲线，共 ${points.length} 桶，可用左右方向键查看`"
       tabindex="0"
       @pointermove="move"
-      @pointerleave="hovered = null"
+      @pointerleave="hoveredBucket = null"
       @keydown="keyboard"
     >
       <defs>
@@ -203,7 +209,7 @@ function keyboard(event: KeyboardEvent) {
       />
       <circle
         v-for="index in isolated"
-        :key="index"
+        :key="points[index]!.bucket_start"
         class="observed-point"
         :cx="x(index)"
         :cy="y(values[index] || 0)"
@@ -276,6 +282,10 @@ function keyboard(event: KeyboardEvent) {
   <div v-else class="empty chart-empty">当前时段没有已覆盖的数据</div>
 </template>
 <style scoped>
+@media (prefers-reduced-motion: no-preference) {
+  .traffic-series { transition: d 220ms ease-out; }
+  .observed-point { transition: cx 220ms ease-out, cy 220ms ease-out; }
+}
 .traffic-states {
   display: flex;
   flex-wrap: wrap;

@@ -31,13 +31,14 @@ def exclusive_distribution(stacks):
     return list(counts.values())
 
 
-def aggregate_packets(connection, capture_id, where='capture_id=?', parameters=None):
+def aggregate_packets(connection, capture_id, where='capture_id=?', parameters=None, local_ips=None):
     parameters = parameters if parameters is not None else [capture_id]
-    capture = connection.execute('SELECT * FROM captures WHERE id=?', (capture_id,)).fetchone()
+    if local_ips is None:
+        capture = connection.execute('SELECT local_ips FROM captures WHERE id=?', (capture_id,)).fetchone()
+        local_ips = json.loads(capture['local_ips'])
     totals = connection.execute(f'SELECT COUNT(*) AS packets,COALESCE(SUM(frame_length),0) AS bytes FROM packets WHERE {where}', parameters).fetchone()
     stacks = [dict(row) for row in connection.execute(
         f'SELECT protocols,protocol,COUNT(*) AS packet_count,SUM(frame_length) AS byte_count FROM packets WHERE {where} GROUP BY protocols,protocol', parameters)]
-    local_ips = json.loads(capture['local_ips'])
     hosts, ports, remote_packets, remote_bytes = [], [], 0, 0
     if local_ips:
         placeholders = ','.join('?' for _ in local_ips)
@@ -60,8 +61,9 @@ def aggregate_packets(connection, capture_id, where='capture_id=?', parameters=N
             'local_ips': local_ips, 'byte_basis': 'frame.len', 'population': 'all_captured_frames'}
 
 
-def save_insights(connection, capture_id):
-    summary = aggregate_packets(connection, capture_id)
+def save_insights(connection, capture_id, summary=None):
+    if summary is None:
+        summary = aggregate_packets(connection, capture_id)
     capture = connection.execute('SELECT total_packet_count,total_byte_count FROM captures WHERE id=?', (capture_id,)).fetchone()
     if (summary['total_packet_count'], summary['total_byte_count']) != tuple(capture):
         raise ValueError('Packet index and capture totals differ; refusing incomplete distribution')

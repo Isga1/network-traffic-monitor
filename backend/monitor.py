@@ -4,7 +4,6 @@ import json
 import logging
 import math
 import os
-import queue
 import re
 import subprocess
 import tempfile
@@ -122,10 +121,6 @@ class MonitorService:
                     (row["id"],),
                 )
             ]
-        with self.lock:
-            control = self.controls.get(row["id"])
-            if control:
-                pending = max(pending, len(control.get("closed_files", ())))
         lag = (
             max(
                 0,
@@ -148,6 +143,10 @@ class MonitorService:
                     "processed_packets",
                     "processed_bytes",
                     "process_starts",
+                    "data_version",
+                    "lost_segments",
+                    "failed_segments",
+                    "queue_pauses",
                 )
             },
             "job_id": row["id"],
@@ -164,6 +163,7 @@ class MonitorService:
                 )
             },
             "pending_segments": pending,
+            "performance": self.storage.performance.summary(row["id"]),
             "lag_seconds": lag,
             "lag_target_seconds": 30,
             "poll_seconds": 2,
@@ -183,8 +183,9 @@ class MonitorService:
             ),
         }
 
-    def event(self, job_id, kind, message, ended=None):
-        started = min(time.time(), ended) if ended is not None else time.time()
+    def event(self, job_id, kind, message, ended=None, started=None):
+        if started is None:
+            started = min(time.time(), ended) if ended is not None else time.time()
         with self.database.connect() as connection:
             connection.execute(
                 "INSERT INTO monitor_events (monitor_id,kind,started_at,ended_at,message) VALUES (?,?,?,?,?)",
@@ -200,7 +201,7 @@ class MonitorService:
         if params["local_ips"] is not None:
             params["local_ips"] = sorted({normalize_ip(v) for v in params["local_ips"]})
         canonical = json.dumps(params, sort_keys=True)
-        with self.database.storage_lock:
+        with self.database.capture_lock:
             with self.database.connect() as connection:
                 old = connection.execute(
                     "SELECT * FROM monitor_jobs WHERE request_id=?",
@@ -275,16 +276,17 @@ class MonitorService:
             "stop": threading.Event(),
             "reason": None,
             "done": threading.Event(),
-            "closed_files": set(),
+            "pool": threading.BoundedSemaphore(self.settings.monitor_queue_size + 1),
         }
         with self.lock:
+            self.controls = {key: value for key, value in self.controls.items() if not value["done"].is_set()}
             self.controls[job_id] = control
         self.executor.submit(self._run, job_id, control)
 
     def action(self, job_id, action):
         row = self.get(job_id)
         if action == "resume":
-            with self.database.storage_lock:
+            with self.database.capture_lock:
                 with self.lock:
                     control = self.controls.get(job_id)
                     if control and not control["done"].is_set():
@@ -293,11 +295,13 @@ class MonitorService:
                             "MONITOR_DRAINING",
                             "正在结束采集和解析尾段，请稍后恢复",
                         )
+                row = self.get(job_id)
                 if row["status"] not in ("paused", "interrupted"):
                     raise APIError(
                         409, "MONITOR_NOT_PAUSED", "仅暂停或中断的任务可恢复"
                     )
-                if not self.storage.maintain():
+                if not self.storage.has_capacity():
+                    self.storage.request_maintenance()
                     raise APIError(507, "STORAGE_PRESSURE", "存储条件尚未恢复")
                 with self.database.connect() as connection:
                     connection.execute("BEGIN IMMEDIATE")
@@ -336,165 +340,158 @@ class MonitorService:
                         )
         return self.summary(self.get(job_id))
 
-    def _closed(self, job_id, path, writer_done, control):
-        """Record transfer intent before rename, then publish only after parsing."""
-        if not path.is_file():
-            with self.database.connect() as connection:
-                connection.execute(
-                    "UPDATE monitor_segments SET status='failed',error='source_missing' WHERE monitor_id=? AND source_path=?",
-                    (job_id, path.relative_to(self.settings.data_dir).as_posix()),
-                )
-            self.event(job_id, "gap", "闭合分段已丢失，未计入统计", time.time())
-            control["reason"] = "segment_missing"
+    def _lost(self, job_id, path):
+        relative = path.relative_to(self.settings.data_dir).as_posix()
+        with self.database.connect() as connection:
+            connection.execute(
+                "UPDATE monitor_segments SET status='failed',error='source_missing' "
+                "WHERE monitor_id=? AND source_path=? AND status!='completed'",
+                (job_id, relative),
+            )
+            connection.execute("UPDATE monitor_jobs SET lost_segments=lost_segments+1 WHERE id=?", (job_id,))
+        self.event(job_id, "segment_missing", "闭合分段文件已丢失", time.time())
+
+    def _closed(self, job_id, path, ring_id, control, draining=False):
+        """Persist ownership and quota before renaming a closed file."""
+        started = time.monotonic()
+        try:
+            size = path.stat().st_size
+        except FileNotFoundError:
+            self._lost(job_id, path)
+            control["reason"] = control["reason"] or "segment_missing"
             control["stop"].set()
             return
-        row = self.get(job_id)
+        source = path.relative_to(self.settings.data_dir).as_posix()
         capture_id = str(uuid4())
-        segment_id = str(uuid4())
         relative = f"captures/{capture_id}.pcapng"
-        size = path.stat().st_size
-        reservation = str(uuid4())
-        with self.database.storage_lock:
-            enough = self.storage.reserve(
-                reservation, job_id, "segment", relative, size
-            )
-        if not enough and not writer_done.is_set():
-            control["reason"] = control["reason"] or "storage_pressure"
-            control["stop"].set()
-            writer_done.wait(15)
-        with self.database.storage_lock:
-            if not enough and not writer_done.is_set():
-                raise RuntimeError("Writer did not stop")
-            if not path.is_file():
-                self.storage.release(reservation)
-                with self.database.connect() as connection:
-                    connection.execute(
-                        "UPDATE monitor_segments SET status='failed',error='source_missing' WHERE monitor_id=? AND source_path=?",
-                        (job_id, path.relative_to(self.settings.data_dir).as_posix()),
-                    )
-                self.event(job_id, "gap", "分段在接收前被环形写入器回收", time.time())
+        policy = self.storage.policy()
+        with self.database.storage_lock, self.database.connect() as connection:
+            if not draining and not self.storage.has_capacity(size):
+                control["reason"] = control["reason"] or "storage_pressure"
+                control["stop"].set()
+                self.storage.request_maintenance()
                 return
-            with self.database.connect() as connection:
-                recorded = connection.execute(
-                    "SELECT * FROM monitor_segments WHERE monitor_id=? AND source_path=?",
-                    (job_id, path.relative_to(self.settings.data_dir).as_posix()),
-                ).fetchone()
-                if recorded and recorded["capture_id"]:
-                    self.storage.release(reservation)
-                    return
-                seq = (
-                    recorded["sequence"]
-                    if recorded
-                    else connection.execute(
-                        "SELECT COALESCE(MAX(sequence),0)+1 FROM monitor_segments WHERE monitor_id=?",
-                        (job_id,),
-                    ).fetchone()[0]
-                )
-                if recorded:
-                    segment_id = recorded["id"]
-                connection.execute(
-                    "INSERT INTO captures (id,import_id,filename,source_type,source_label,interface,local_ips,raw_path,file_size,created_at,status,monitor_id,segment_index) VALUES (?,?,?,'monitor',?,?,?,?,?,?,'queued',?,?)",
-                    (
-                        capture_id,
-                        str(uuid4()),
-                        f"monitor-{job_id[:8]}-{seq}.pcapng",
-                        row["source_label"],
-                        row["interface"],
-                        row["local_ips"],
-                        relative,
-                        size,
-                        time.time(),
-                        job_id,
-                        seq,
-                    ),
-                )
-                if recorded:
-                    connection.execute(
-                        "UPDATE monitor_segments SET capture_id=?,status='transferring' WHERE id=?",
-                        (capture_id, segment_id),
-                    )
-                else:
-                    connection.execute(
-                        "INSERT INTO monitor_segments (id,monitor_id,sequence,capture_id,source_path,status,closed_at) VALUES (?,?,?,?,?,'transferring',?)",
-                        (
-                            segment_id,
-                            job_id,
-                            seq,
-                            capture_id,
-                            path.relative_to(self.settings.data_dir).as_posix(),
-                            time.time(),
-                        ),
-                    )
-            path.replace(self.settings.data_dir / relative)
-            with self.database.connect() as connection:
-                connection.execute(
-                    "UPDATE monitor_segments SET status='queued' WHERE id=?",
-                    (segment_id,),
-                )
-                connection.execute(
-                    "UPDATE monitor_jobs SET latest_closed_at=? WHERE id=?",
-                    (time.time(), job_id),
-                )
-            self.storage.release(reservation)
-        self.imports.submit(capture_id, relative, json.loads(row["local_ips"])).result()
-        with self.database.connect() as connection:
-            capture = connection.execute(
-                "SELECT status,error_message,error_code FROM captures WHERE id=?",
-                (capture_id,),
+            connection.execute("BEGIN IMMEDIATE")
+            recorded = connection.execute(
+                "SELECT id,sequence,capture_id FROM monitor_segments WHERE monitor_id=? AND source_path=?",
+                (job_id, source),
             ).fetchone()
-            if capture["status"] != "completed":
+            if recorded and recorded["capture_id"]:
+                return
+            seq = recorded["sequence"] if recorded else connection.execute(
+                "SELECT COALESCE(MAX(sequence),0)+1 FROM monitor_segments WHERE monitor_id=?", (job_id,)
+            ).fetchone()[0]
+            now = time.time()
+            connection.execute("""
+                INSERT INTO captures (id,import_id,filename,source_type,source_label,interface,local_ips,
+                                      raw_path,file_size,created_at,status,monitor_id,segment_index)
+                SELECT ?,?,?,'monitor',source_label,interface,local_ips,?,?,?,'queued',id,?
+                FROM monitor_jobs WHERE id=?
+            """, (capture_id, str(uuid4()), f"monitor-{job_id[:8]}-{seq}.pcapng", relative, size, now, seq, job_id))
+            if recorded:
+                segment_id = recorded["id"]
                 connection.execute(
-                    "UPDATE monitor_segments SET status='failed',error=? WHERE id=?",
-                    (capture["error_message"], segment_id),
+                    "UPDATE monitor_segments SET capture_id=?,status='transferring' WHERE id=?",
+                    (capture_id, segment_id),
                 )
-                control["reason"] = (
-                    "metadata_pressure"
-                    if capture["error_code"] == "METADATA_QUOTA_EXCEEDED"
-                    else "analysis_failed"
+            else:
+                segment_id = str(uuid4())
+                connection.execute("""
+                    INSERT INTO monitor_segments (id,monitor_id,sequence,capture_id,source_path,status,closed_at)
+                    VALUES (?,?,?,?,?,'transferring',?)
+                """, (segment_id, job_id, seq, capture_id, source, now))
+            self.storage.register_asset(connection, capture_id, size=size, policy=policy)
+            if draining:
+                connection.execute(
+                    "UPDATE storage_reservations SET bytes=MAX(0,bytes-?) WHERE id=?", (size, ring_id)
+                )
+            connection.commit()
+            try:
+                path.replace(self.settings.data_dir / relative)
+            except FileNotFoundError:
+                connection.execute("DELETE FROM storage_assets WHERE capture_id=?", (capture_id,))
+                connection.execute(
+                    "UPDATE captures SET status='failed',raw_path=NULL,error_code='SEGMENT_MISSING' WHERE id=?",
+                    (capture_id,),
+                )
+                connection.commit()
+                self._lost(job_id, path)
+                control["reason"] = control["reason"] or "segment_missing"
+                control["stop"].set()
+                return
+            connection.execute("UPDATE monitor_segments SET status='queued' WHERE id=?", (segment_id,))
+            connection.execute("UPDATE monitor_jobs SET latest_closed_at=? WHERE id=?", (now, job_id))
+        return capture_id, time.monotonic() - started
+
+    def _submit_segment(self, capture_id, control, receive=0):
+        queued_at = time.monotonic()
+
+        def analyze():
+            started = time.monotonic()
+            with self.database.connect() as connection:
+                capture = connection.execute(
+                    "SELECT monitor_id,raw_path,local_ips FROM captures WHERE id=?", (capture_id,)
+                ).fetchone()
+            phases = {"receive": receive, "queued": started - queued_at}
+            result = self.imports.analyze_saved(
+                capture_id, capture["raw_path"], json.loads(capture["local_ips"]), phases
+            )
+            with self.database.connect() as connection:
+                status = connection.execute(
+                    "SELECT status,error_code FROM captures WHERE id=?", (capture_id,)
+                ).fetchone()
+            if status["status"] == "completed":
+                self.storage.schedule(capture_id)
+                self.storage.request_maintenance()
+            elif status["status"] == "failed":
+                control["reason"] = control["reason"] or (
+                    "metadata_pressure" if status["error_code"] == "METADATA_QUOTA_EXCEEDED" else "analysis_failed"
                 )
                 control["stop"].set()
-        if capture["status"] != "completed":
-            self.event(job_id, "gap", "分段解析失败，未计入统计", time.time())
-        self.storage.maintain()
-        self.storage.schedule(capture_id)
+            if result is not None:
+                self.storage.performance.segment(capture["monitor_id"], phases, *result)
+
+        def finished(future):
+            try:
+                future.result()
+            except Exception:
+                logger.exception("Segment worker interrupted: %s", capture_id)
+                control["reason"] = control["reason"] or "segment_failed"
+                control["stop"].set()
+            finally:
+                if pool := control.get("pool"):
+                    pool.release()
+
+        future = self.imports.executor.submit(analyze)
+        future.add_done_callback(finished)
+        return future
+
+    def _settle_ring(self, job_id, root):
+        # The writer is gone. Its reservation now covers only files still in the ring.
+        ring_id = f"ring-{job_id}"
+        size = sum(path.stat().st_size for path in root.glob("*.pcapng"))
+        with self.database.storage_lock, self.database.connect() as connection:
+            if size:
+                connection.execute("""
+                    INSERT INTO storage_reservations VALUES (?,?,'ring',?,?,?)
+                    ON CONFLICT(id) DO UPDATE SET bytes=excluded.bytes
+                """, (ring_id, job_id, f"rings/{job_id}/", size, time.time()))
+            else:
+                connection.execute("DELETE FROM storage_reservations WHERE id=?", (ring_id,))
+        return ring_id
 
     def _run(self, job_id, control):
         process = None
+        reader = None
         recorder = None
         last_alive_at = time.time()
         capture_stopped_at = None
-        writer_done = threading.Event()
-        pending = queue.Queue(self.settings.monitor_queue_size)
         reservation = f"ring-{job_id}"
-        seen = set()
-        errors = []
+        pool = control["pool"]
+        last_safety_check = 0.0
         root = self.settings.data_dir / "rings" / job_id
         root.mkdir(exist_ok=True)
 
-        def worker():
-            while True:
-                path = pending.get()
-                try:
-                    if path is None:
-                        return
-                    if self.closing:
-                        continue
-                    self._closed(job_id, path, writer_done, control)
-                except Exception:
-                    logger.exception("Closed segment failed: %s", job_id)
-                    errors.append("segment_failed")
-                    control["reason"] = "segment_failed"
-                    control["stop"].set()
-                    self.event(
-                        job_id, "gap", "分段处理失败，保留文件待重启恢复", time.time()
-                    )
-                finally:
-                    with self.lock:
-                        control["closed_files"].discard(path)
-                    pending.task_done()
-
-        consumer = threading.Thread(target=worker, name="monitor-segments", daemon=True)
-        consumer.start()
         try:
             row = self.get(job_id)
             slots = self.settings.monitor_queue_size + 3
@@ -574,22 +571,14 @@ class MonitorService:
                                 or candidate.suffix != ".pcapng"
                             ):
                                 continue
-                            if candidate in seen:
-                                continue
                             recorder.closed(candidate)
-                            with self.lock:
-                                control["closed_files"].add(candidate)
-                            with self.database.connect() as connection:
-                                connection.execute(
-                                    "UPDATE monitor_jobs SET latest_closed_at=? WHERE id=?",
-                                    (time.time(), job_id),
-                                )
-                            try:
-                                pending.put_nowait(candidate)
-                                seen.add(candidate)
-                            except queue.Full:
-                                control["reason"] = "queue_pressure"
+                            if self.closing or control["stop"].is_set():
+                                continue
+                            if not pool.acquire(blocking=False):
+                                control["reason"] = control["reason"] or "queue_pressure"
                                 control["stop"].set()
+                                continue
+                            self._receive(job_id, candidate, reservation, control)
                     except Exception:
                         logger.exception("Closed-file notification failed: %s", job_id)
                         control["reason"] = "notification_failed"
@@ -609,24 +598,22 @@ class MonitorService:
                         capture_stopped_at = time.time()
                         CaptureService._stop_owned(process)
                         break
-                    if not self.storage.disk()["safe"]:
-                        if not self.storage.maintain():
-                            control["reason"] = "disk_watermark"
+                    now = time.monotonic()
+                    if now - last_safety_check >= 0.2:
+                        last_safety_check = now
+                        if not self.storage.disk()["safe"]:
+                            self.storage.request_maintenance()
+                            control["reason"] = control["reason"] or "disk_watermark"
                             control["stop"].set()
-                    if (
-                        self.storage.usage()["accounted_bytes"]
-                        > self.storage.policy().raw_quota_bytes
-                    ):
-                        control["reason"] = "storage_pressure"
-                        control["stop"].set()
+                        elif self.storage.usage()["accounted_bytes"] > self.settings.raw_quota_bytes:
+                            self.storage.request_maintenance()
+                            control["reason"] = control["reason"] or "storage_pressure"
+                            control["stop"].set()
                 reader.join()
                 recorder.finish(
                     confirmed=process.returncode == 0,
                     ended_at=capture_stopped_at or last_alive_at,
                 )
-                # Once the process is stopped, its ring no longer needs future write budget.
-                self.storage.release(reservation)
-                writer_done.set()
                 stderr.seek(0)
                 diagnostic = stderr.read(1024 * 1024).decode("utf-8", "replace")
                 statistics = {
@@ -646,17 +633,11 @@ class MonitorService:
                     )
                 with self.database.connect() as connection:
                     connection.execute(
-                        "UPDATE monitor_jobs SET tool_statistics=? WHERE id=?",
+                        "UPDATE monitor_jobs SET tool_statistics=?,status='stopping' WHERE id=?",
                         (json.dumps(statistics), job_id),
                     )
                 if process.returncode and not control["reason"]:
                     control["reason"] = "process_exit"
-                for path in sorted(root.glob("*.pcapng")):
-                    if path not in seen:
-                        with self.lock:
-                            control["closed_files"].add(path)
-                        pending.put(path)
-                        seen.add(path)
         except Exception:
             logger.exception("Monitor failed: %s", job_id)
             control["reason"] = "process_failed"
@@ -665,76 +646,126 @@ class MonitorService:
                 if process.poll() is None:
                     capture_stopped_at = time.time()
                 CaptureService._stop_owned(process)
+            if reader and reader.is_alive():
+                reader.join()
             if recorder:
                 recorder.finish(
                     confirmed=False, ended_at=capture_stopped_at or last_alive_at
                 )
-            self.storage.release(reservation)
-            writer_done.set()
-            pending.put(None)
-            pending.join()
-            consumer.join()
+            try:
+                self._settle_ring(job_id, root)
+                if not self.closing:
+                    for path in sorted(root.glob("*.pcapng")):
+                        pool.acquire()
+                        self._receive(job_id, path, reservation, control, draining=True)
+                if not any(root.glob("*.pcapng")):
+                    self.storage.release(reservation)
+                    if recorder:
+                        with self.database.connect() as connection:
+                            lost = connection.execute(
+                                "UPDATE monitor_segments SET status='failed',error='source_missing' "
+                                "WHERE capture_run_id=? AND status='writing'",
+                                (recorder.run_id,),
+                            ).rowcount
+                            if lost:
+                                connection.execute(
+                                    "UPDATE monitor_jobs SET lost_segments=lost_segments+? WHERE id=?",
+                                    (lost, job_id),
+                                )
+                        if lost:
+                            self.event(job_id, "segment_missing", f"{lost} 个环形分段未能接收", time.time())
+            except Exception:
+                logger.exception("Could not drain ring: %s", job_id)
+                control["reason"] = "segment_failed"
+            for _ in range(self.settings.monitor_queue_size + 1):
+                pool.acquire()
             reason = control["reason"] or "process_exit"
             status = (
                 "completed"
                 if reason == "user_stop"
                 else "interrupted" if reason == "service_restart" else "paused"
             )
+            if status != "completed":
+                self.event(
+                    job_id, "gap", f"采集已暂停：{reason}；恢复后继续",
+                    started=capture_stopped_at or last_alive_at,
+                )
             with self.database.connect() as connection:
                 connection.execute(
-                    "UPDATE monitor_jobs SET status=?,pause_reason=?,stopped_at=? WHERE id=?",
+                    "UPDATE monitor_jobs SET status=?,pause_reason=?,stopped_at=?,queue_pauses=queue_pauses+? WHERE id=?",
                     (
                         status,
                         None if status == "completed" else reason,
                         time.time(),
+                        int(reason == "queue_pressure"),
                         job_id,
                     ),
                 )
-            if status != "completed":
-                self.event(job_id, "gap", f"采集已暂停：{reason}；恢复后继续")
             control["done"].set()
 
+    def _receive(self, job_id, path, reservation, control, draining=False):
+        submitted = False
+        try:
+            received = self._closed(job_id, path, reservation, control, draining)
+            if received:
+                self._submit_segment(received[0], control, received[1])
+                submitted = True
+        finally:
+            if not submitted and control.get("pool"):
+                control["pool"].release()
+
     def recover(self):
-        """Never restart capture implicitly; replay owned closed files and intents."""
+        """Replay persisted transfer intents and drain the stopped writer's ring."""
         with self.database.connect() as connection:
-            segments = connection.execute(
-                "SELECT s.*,c.raw_path,c.local_ips FROM monitor_segments s JOIN captures c ON c.id=s.capture_id WHERE s.status IN ('queued','transferring','analyzing')"
-            ).fetchall()
-            jobs = connection.execute(
-                "SELECT * FROM monitor_jobs WHERE status IN ('interrupted','paused')"
-            ).fetchall()
-        for segment in segments:
-            target = self.settings.data_dir / segment["raw_path"]
-            source = self.settings.data_dir / segment["source_path"]
-            if not target.exists() and source.is_file():
-                source.replace(target)
-            if target.is_file():
-                self.imports.submit(
-                    segment["capture_id"],
-                    segment["raw_path"],
-                    json.loads(segment["local_ips"]),
-                )
-            else:
-                with self.database.connect() as connection:
-                    connection.execute(
-                        "UPDATE monitor_segments SET status='failed',error='source_missing' WHERE id=?",
-                        (segment["id"],),
-                    )
-                self.event(
-                    segment["monitor_id"], "gap", "重启时发现闭合分段缺失", time.time()
-                )
+            jobs = connection.execute("""
+                SELECT id FROM monitor_jobs j WHERE status IN ('interrupted','paused')
+                OR EXISTS(SELECT 1 FROM monitor_segments s WHERE s.monitor_id=j.id
+                          AND s.status IN ('queued','transferring','analyzing'))
+            """).fetchall()
+        for job in jobs:
+            job_id = job["id"]
+            root = self.settings.data_dir / "rings" / job_id
+            reservation = self._settle_ring(job_id, root)
+            control = {"reason": None, "stop": threading.Event(), "done": threading.Event()}
+            with self.lock:
+                self.controls[job_id] = control
+            self.executor.submit(self._replay, job_id, root, reservation, control)
 
-        def replay(row):
-            done = threading.Event()
-            done.set()
-            control = {"reason": None, "stop": threading.Event()}
-            root = self.settings.data_dir / "rings" / row["id"]
+    def _replay(self, job_id, root, reservation, control):
+        try:
+            with self.database.connect() as connection:
+                segments = connection.execute("""
+                    SELECT s.id,s.capture_id,s.source_path,c.raw_path FROM monitor_segments s
+                    JOIN captures c ON c.id=s.capture_id WHERE s.monitor_id=?
+                    AND s.status IN ('queued','transferring','analyzing') ORDER BY s.sequence
+                """, (job_id,)).fetchall()
+            for segment in segments:
+                target = self.settings.data_dir / segment["raw_path"]
+                source = self.settings.data_dir / segment["source_path"]
+                if not target.exists() and source.is_file():
+                    source.replace(target)
+                    self._settle_ring(job_id, root)
+                if target.is_file():
+                    with self.database.connect() as connection:
+                        connection.execute("UPDATE monitor_segments SET status='queued' WHERE id=?", (segment["id"],))
+                    self._submit_segment(segment["capture_id"], control).result()
+                else:
+                    with self.database.connect() as connection:
+                        connection.execute("DELETE FROM storage_assets WHERE capture_id=?", (segment["capture_id"],))
+                        connection.execute(
+                            "UPDATE captures SET status='failed',raw_path=NULL,error_code='SEGMENT_MISSING' WHERE id=?",
+                            (segment["capture_id"],),
+                        )
+                    self._lost(job_id, source)
             for path in sorted(root.glob("*.pcapng")):
-                self._closed(row["id"], path, done, control)
-            self.event(row["id"], "gap", "服务重启，采集未自动恢复")
-
-        for row in jobs:
-            self.executor.submit(replay, row)
+                if self.closing:
+                    break
+                received = self._closed(job_id, path, reservation, control, draining=True)
+                if received:
+                    self._submit_segment(received[0], control, received[1]).result()
+            self._settle_ring(job_id, root)
+        finally:
+            control["done"].set()
 
     def close(self):
         self.closing = True
@@ -748,7 +779,7 @@ class MonitorService:
         now = time.time() if now is None else now
         with self.database.connect() as c:
             c.execute(
-                "UPDATE monitor_jobs SET resume_attempts=0,next_resume_at=NULL WHERE status='running' AND epoch_started_at<?",
+                "UPDATE monitor_jobs SET resume_attempts=0,next_resume_at=NULL WHERE status='running' AND epoch_started_at<? AND (resume_attempts!=0 OR next_resume_at IS NOT NULL)",
                 (now - 60,),
             )
             jobs = c.execute(
@@ -774,10 +805,9 @@ class MonitorService:
                 control = self.controls.get(job["id"])
                 if control and not control["done"].is_set():
                     continue
-            budget = (
-                self.settings.monitor_queue_size + 5
-            ) * self.settings.monitor_segment_bytes
-            self.storage.maintain(budget)
+            budget = (self.settings.monitor_queue_size + 4) * self.settings.monitor_segment_bytes
+            if not self.storage.has_capacity(budget):
+                self.storage.reclaim_capacity(budget)
             disk = self.storage.disk()
             usage = self.storage.usage()
             quota = self.storage.policy()
@@ -852,8 +882,11 @@ def create_monitor_router(app):
         }
 
     @router.get("/{job_id}")
-    def job(job_id: UUID):
-        return service().summary(service().get(job_id))
+    def job(job_id: UUID, light: bool = False):
+        row = service().get(job_id)
+        if light:
+            return {key: row[key] for key in ("data_version", "status")}
+        return service().summary(row)
 
     @router.post("/{job_id}/{action}")
     def action(job_id: UUID, action: str):

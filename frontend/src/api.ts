@@ -9,6 +9,7 @@ export interface Page<T> {
 export interface Capture {
   analysis_kind?: "capture" | "monitor";
   monitor_status?: string | null;
+  data_version?: number;
   analysis_statistics_available?: boolean;
   coverage?: AnalysisCoverage | null;
   traffic_resolutions?: number[];

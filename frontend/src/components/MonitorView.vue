@@ -14,8 +14,26 @@ const props = defineProps<{ apiPrefix: string }>();
 const emit = defineEmits<{
   openCapture: [captureId: string];
   openMonitor: [jobId: string];
+  deploy: [];
 }>();
+interface Timing {
+  samples: number;
+  latest_ms: number;
+  average_ms: number;
+  p95_ms: number;
+}
 interface Job {
+  data_version?: number;
+  lost_segments?: number;
+  failed_segments?: number;
+  queue_pauses?: number;
+  performance?: {
+    stages: Record<string, Timing>;
+    background: Record<string, Timing>;
+    segments: number;
+    packets_per_second: number | null;
+    bytes_per_second: number | null;
+  };
   recovery_policy: { on_restart?: boolean; on_pressure?: boolean };
   resume_attempts: number;
   next_resume_at: string | null;
@@ -63,6 +81,8 @@ const options = ref<CaptureOptions | null>(null),
   points = ref<TrafficPoint[]>([]),
   error = ref(""),
   busy = ref(false),
+  loading = ref(true),
+  manualRefresh = ref(false),
   metric = ref<"packets" | "bytes">("packets"),
   interval = ref(1);
 const form = reactive({
@@ -99,45 +119,66 @@ const reasons: Record<string, string> = {
   segment_failed: "分段处理失败",
   service_restart: "服务重启",
   segment_missing: "分段缺失",
+  metadata_pressure: "逐包元数据配额不足",
+};
+const stageNames: Record<string, string> = {
+  receive: "文件接收", queued: "排队", decode: "解码", stage: "暂存",
+  capacity: "容量检查", prepare: "发布准备", lock_wait: "写锁等待",
+  insert: "入库", aggregate: "聚合与告警", commit: "提交",
+  compress: "后台压缩", truncate: "后台截断", maintenance: "存储维护",
 };
 let disposed = false,
-  polling = false,
   timer: ReturnType<typeof setInterval> | undefined;
+let generation = 0, polling = false, lastList = 0;
+let rendered: { id: string; version?: number; interval: number } | undefined;
 let attempt: Record<string, unknown> | null = null;
-async function refresh() {
-  if (polling || !props.apiPrefix) return;
+async function refresh(automatic = false) {
+  if (disposed || !props.apiPrefix || (automatic && (polling || busy.value))) return;
+  const currentGeneration = ++generation;
+  const current = () => !disposed && currentGeneration === generation;
   polling = true;
+  manualRefresh.value = !automatic;
   try {
-    const data = await request<Page<Job>>(props.apiPrefix + "/monitor/jobs");
-    if (disposed) return;
-    jobs.value = data.items;
-    if (!selected.value) selected.value = data.items[0]?.job_id || "";
+    if (!automatic || Date.now() - lastList > 15000) {
+      const data = await request<Page<Job>>(props.apiPrefix + "/monitor/jobs");
+      if (!current()) return;
+      jobs.value = data.items;
+      lastList = Date.now();
+      if (!selected.value) selected.value = data.items[0]?.job_id || "";
+    }
     const id = selected.value;
     if (id) {
-      const [current, stream, page] = await Promise.all([
-        request<Job>(props.apiPrefix + "/monitor/jobs/" + id),
+      const root = props.apiPrefix + "/monitor/jobs/" + id;
+      const summary = await request<Job>(root);
+      if (!current() || selected.value !== id) return;
+      job.value = summary;
+      jobs.value = jobs.value.map((item) => item.job_id === id ? summary : item);
+      error.value = "";
+      const grain = interval.value;
+      if (automatic && summary.data_version !== undefined && rendered?.id === id &&
+          rendered.version === summary.data_version && rendered.interval === grain) return;
+      const [stream, page] = await Promise.all([
         request<{ items: TrafficPoint[] }>(
-          props.apiPrefix +
-            "/monitor/jobs/" +
-            id +
-            "/traffic?interval_seconds=" +
-            interval.value,
+          root + "/traffic?interval_seconds=" + grain,
         ),
-        request<Page<Segment>>(
-          props.apiPrefix + "/monitor/jobs/" + id + "/segments",
-        ),
+        request<Page<Segment>>(root + "/segments"),
       ]);
-      if (!disposed && selected.value === id) {
-        job.value = current;
+      if (current() && selected.value === id && interval.value === grain) {
         points.value = stream.items;
         segments.value = page.items;
+        rendered = { id, version: summary.data_version, interval: grain };
       }
     }
+    if (current()) error.value = "";
   } catch (e) {
-    if (!disposed)
+    if (current())
       error.value = e instanceof Error ? e.message : "读取监控失败";
   } finally {
-    polling = false;
+    if (current()) {
+      polling = false;
+      loading.value = false;
+      manualRefresh.value = false;
+    }
   }
 }
 async function start() {
@@ -223,7 +264,7 @@ onMounted(async () => {
     error.value = e instanceof Error ? e.message : "无法读取网卡";
   }
   await refresh();
-  timer = setInterval(() => void refresh(), 2000);
+  if (!disposed) timer = setInterval(() => void refresh(true), 2000);
 });
 onUnmounted(() => {
   disposed = true;
@@ -235,12 +276,16 @@ onUnmounted(() => {
     <div class="panel-header">
       <div>
         <h2>持续监控</h2>
-        <p>单个采集进程连续轮转，闭合分段独立解析。每 2 秒刷新。</p>
+        <p v-if="apiPrefix">每 2 秒检查采集状态和新数据。</p>
       </div>
-      <button class="button small" @click="refresh">刷新监控</button>
+      <button v-if="apiPrefix" class="button small" @click="refresh()">刷新监控</button>
     </div>
-    <p v-if="!apiPrefix" class="empty-state">
-      请在上方选择采集节点，然后启动持续监控。
+    <div v-if="!apiPrefix" class="empty-state">
+      <p>暂无具备采集能力的 Agent。</p>
+      <button class="button primary" @click="emit('deploy')">部署或检查 Agent</button>
+    </div>
+    <p v-else-if="loading || manualRefresh" role="status">
+      {{ loading ? "正在加载监控…" : "正在查询…" }}
     </p>
     <p v-if="error" class="notice error" role="alert">{{ error }}</p>
     <form v-if="options" class="iteration-form" @submit.prevent="start">
@@ -436,7 +481,7 @@ onUnmounted(() => {
         ><select
           v-model.number="interval"
           aria-label="实时曲线粒度"
-          @change="refresh"
+          @change="refresh()"
         >
           <option :value="1">秒级</option>
           <option :value="60">分钟级</option>
@@ -462,8 +507,34 @@ onUnmounted(() => {
           job.tool_statistics?.available
             ? job.tool_statistics.received
             : "不可用"
-        }}。不将未纳入流统计的包计为采集丢包，不累加可能累计的分段 ISB 计数。
+        }}（最近一次结束的采集进程）
+        · 轮转文件丢失 {{ job.lost_segments ?? "—" }} 段
+        · 解析失败 {{ job.failed_segments ?? "—" }} 段
+        · 队列压力暂停 {{ job.queue_pauses ?? "—" }} 次
       </p>
+      <details v-if="job.performance" class="monitor-performance">
+        <summary>分段处理性能（{{ job.performance.segments }} 段）</summary>
+        <p v-if="job.performance.packets_per_second !== null" class="muted">
+          平均处理速度 {{ job.performance.packets_per_second.toLocaleString() }} 包/秒
+          · {{ bytes(job.performance.bytes_per_second ?? 0) }}/秒
+        </p>
+        <div class="table-wrap">
+          <table aria-label="阶段耗时">
+            <thead>
+              <tr><th>阶段</th><th>样本</th><th>最近 (ms)</th><th>平均 (ms)</th><th>P95 (ms)</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="(timing, stage) in { ...job.performance.stages, ...job.performance.background }" :key="stage">
+                <td>{{ stageNames[stage] ?? stage }}</td>
+                <td>{{ timing.samples }}</td>
+                <td>{{ timing.latest_ms }}</td>
+                <td>{{ timing.average_ms }}</td>
+                <td>{{ timing.p95_ms }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </details>
       <h3>最近分段</h3>
       <div class="table-wrap">
         <table>

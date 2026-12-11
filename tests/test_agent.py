@@ -172,3 +172,32 @@ def test_real_dumpcap_duration_stop_and_bytes(agent_settings):
                 assert capture["total_packet_count"] > 0 and capture["alert_count"] > 0
                 assert client.get(root + "/packets").json()["total"] == capture["total_packet_count"]
                 assert client.get(root + "/packets/1/bytes").status_code == 200
+def test_linux_capture_interfaces_uses_enabled_native_links(monkeypatch, tmp_path):
+    import json
+    from types import SimpleNamespace
+
+    from backend import capture
+    from backend.http_utils import APIError
+
+    class Platform:
+        platform = "linux"
+
+    monkeypatch.setattr(capture, "sys", Platform)
+    entries = [{name: {"addrs": [], "loopback": name == "lo"}} for name in
+               ("lo", "wg0", "docker0", "vlan.5", "any", "eth-down", "dbus-system")]
+    enabled = [{"ifname": name} for name in ("lo", "wg0", "docker0", "vlan.5")]
+
+    def run(args, **kwargs):
+        if args == ["ip", "-j", "link", "show", "up"]:
+            return SimpleNamespace(stdout=json.dumps(enabled))
+        assert args == ["dumpcap", "-D", "-M"]
+        return SimpleNamespace(returncode=0, stdout=json.dumps(entries))
+
+    monkeypatch.setattr(capture.subprocess, "run", run)
+    settings = Settings(data_dir=tmp_path, dumpcap_path="dumpcap")
+    assert [item["name"] for item in capture.capture_interfaces(settings)] == ["lo", "wg0", "docker0", "vlan.5"]
+    settings.capture_interfaces = ["wg0", "any"]
+    assert [item["name"] for item in capture.capture_interfaces(settings)] == ["wg0"]
+    enabled[:] = ["malformed"]
+    with pytest.raises(APIError, match="iproute2"):
+        capture.capture_interfaces(settings)

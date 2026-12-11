@@ -189,4 +189,12 @@ WSS RPC 使用 UUID 请求 ID 关联双向并发请求。JSON 请求字段为 ty
 
 发行下载路径更新为 `/releases/0.6.1/{filename}`，Agent 安装与更新命令随版本及校验摘要生成。
 
+## P2.1.2 长期运行与实时刷新（0.6.2 / schema v8）
+
+- `GET /monitor/jobs/{job_id}?light=true` 返回 `data_version` 和 `status`。原任务详情、分页任务和跨段摘要携带相同的 `data_version`，版本按任务递增，适合检测当前监控数据是否需要重新查询。节点代理路径接受相同参数。
+- 任务详情新增 `lost_segments`、`failed_segments` 和 `queue_pauses`，分别统计可确认的轮转文件丢失、解析失败和队列压力暂停。独立的 `tool_statistics` 保留最近一次结束的 dumpcap 进程实测值。已迁移的旧任务从升级后的新事件开始累加这些计数。
+- `performance` 返回本进程最近 128 个分段中属于当前任务的样本，以及节点后台压缩、截断和维护耗时。阶段字段包含 `samples`、`latest_ms`、`average_ms` 和 `p95_ms`。吞吐量使用解析开始至提交的阶段总耗时，队列深度见 `pending_segments`。
+- `GET /capture/interfaces` 保持响应结构。Linux 返回 dumpcap 来源和 `ip -j link show up` 的交集，再应用 `CAPTURE_INTERFACES`。查询失败返回 `503 / INTERFACE_QUERY_FAILED`。
+- 监控兼容既有 HTTP 与 WSS Agent。版本化安装文件位于 `/releases/0.6.2/{filename}`。
+
 

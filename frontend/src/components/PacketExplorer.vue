@@ -380,15 +380,20 @@ async function choose(packet: PacketSummary) {
 async function load(offset = 0, preserve = false) {
   const current = ++version;
   if (retry) clearTimeout(retry);
-  busy.value = true;
-  error.value = "";
-  indexing.value = false;
-  unavailable.value = false;
+  if (!preserve) {
+    busy.value = true;
+    error.value = "";
+    indexing.value = false;
+    unavailable.value = false;
+  }
   try {
     const result = await request<Page<PacketSummary>>(
       `${props.apiPrefix}${props.queryBase || "/captures/" + props.capture.capture_id}/packets${query({ ...props.scopeRange, ...applied, start: applied.start || props.scopeRange?.start, end: applied.end || props.scopeRange?.end, limit: 20, offset })}`,
     );
     if (current !== version || disposed) return;
+    error.value = "";
+    indexing.value = false;
+    unavailable.value = false;
     packets.value = result;
     await nextTick();
     if (current !== version || disposed) return;
@@ -416,9 +421,7 @@ async function load(offset = 0, preserve = false) {
       reason.code === "PACKET_INDEX_NOT_READY"
     ) {
       indexing.value = true;
-      retry = setTimeout(() => {
-        void load(offset);
-      }, 1500);
+      if (!preserve) retry = setTimeout(() => void load(offset), 1500);
     } else {
       unavailable.value =
         reason instanceof APIError && reason.code === "RAW_CAPTURE_EXPIRED";

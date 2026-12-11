@@ -30,22 +30,30 @@ const data = ref<Page<TrafficAlert>>({
 const root = () =>
   `${props.apiPrefix}${props.queryBase || "/captures/" + props.captureId}/alerts`;
 let disposed = false;
+let generation = 0;
 onUnmounted(() => {
   disposed = true;
 });
 const message = (reason: unknown) =>
   reason instanceof Error ? reason.message : "告警查询失败";
-async function load(offset = 0) {
-  busy.value = true;
-  error.value = "";
+async function load(offset = 0, automatic = false) {
+  const version = ++generation;
+  if (!automatic) {
+    busy.value = true;
+    error.value = "";
+  }
   try {
-    data.value = await request<Page<TrafficAlert>>(
+    const result = await request<Page<TrafficAlert>>(
       root() + query({ ...props.scopeRange, limit: 20, offset }),
     );
+    if (version === generation && !disposed) {
+      data.value = result;
+      error.value = "";
+    }
   } catch (reason) {
-    error.value = message(reason);
+    if (version === generation && !disposed) error.value = message(reason);
   } finally {
-    busy.value = false;
+    if (version === generation) busy.value = false;
   }
 }
 async function evaluate() {
@@ -70,7 +78,7 @@ onMounted(() => load());
 watch(
   () => props.refreshTick,
   () => {
-    if (props.queryBase && !busy.value) void load(data.value.offset);
+    if (props.queryBase && !busy.value) void load(data.value.offset, true);
   },
 );
 </script>
