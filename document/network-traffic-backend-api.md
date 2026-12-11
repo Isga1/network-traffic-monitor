@@ -197,4 +197,11 @@ WSS RPC 使用 UUID 请求 ID 关联双向并发请求。JSON 请求字段为 ty
 - `GET /capture/interfaces` 保持响应结构。Linux 返回 dumpcap 来源和 `ip -j link show up` 的交集，再应用 `CAPTURE_INTERFACES`。查询失败返回 `503 / INTERFACE_QUERY_FAILED`。
 - 监控兼容既有 HTTP 与 WSS Agent。版本化安装文件位于 `/releases/0.6.2/{filename}`。
 
+## P2.2.1 选区与分页（0.7.1）
+
+- `/captures`、`/history`、物理与监控 `/flows`、`/packets` 支持 `sort` 和 `order=asc|desc`。指定排序时响应回显两个字段。
+- 报文排序列为 `packet_id,timestamp,frame_length,source_ip,destination_ip,source_port,destination_port,protocol`。会话为 `start_time,end_time,duration,packet_count,byte_count,a_ip,b_ip,a_port,b_port,protocol`。历史为 `created_at,packet_count,file_size`。
+- 物理 `/flows?windowed=true&start=…&end=…` 与监控 `/flows` 返回窗口内计数及 `count_scope=window`。查询支持纳秒时间，过滤为 `[start,end)`。保留完整批次流记录的旧调用继续按流相交过滤。
+- 物理 `/alerts` 接受相同时间边界，返回与选区相交的告警和 `window_applied=true`。分析分页查询的 SQLite 计算时限为 30 秒。
+
 

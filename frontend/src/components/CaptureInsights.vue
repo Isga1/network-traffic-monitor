@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import InsightChart from "./InsightChart.vue";
 import Icon from "./AppIcon.vue";
+import { intersectRanges } from "../analysis-time";
 import {
   bytes,
   number,
@@ -19,15 +20,14 @@ const props = withDefaults(
     queryBase?: string;
     scopeRange?: { start: string; end: string };
     refreshTick?: number;
+    rangeRevision?: number;
   }>(),
   { apiPrefix: "" },
 );
-watch(
-  () => props.refreshTick,
-  () => {
-    if (props.queryBase && !busy.value) void load(true);
-  },
-);
+watch(() => [props.refreshTick, props.rangeRevision], ([, revision], [, before]) => {
+  if (revision !== before) void load(true);
+  else if (props.queryBase && !busy.value) void load(true);
+});
 const data = ref<CaptureInsights | null>(null),
   busy = ref(false),
   error = ref("");
@@ -56,8 +56,13 @@ async function load(preserve = false) {
     error.value = "";
   }
   try {
+    const time = intersectRanges(props.scopeRange, applied);
+    if (time.start && time.end && time.start >= time.end) {
+      data.value = null;
+      throw new Error("筛选时间与趋势选区无交集。");
+    }
     const result = await request<CaptureInsights>(
-      `${props.apiPrefix}${props.queryBase || "/captures/" + props.captureId}/insights${query({ ...props.scopeRange, ...applied, start: applied.start || props.scopeRange?.start, end: applied.end || props.scopeRange?.end, metric: metric.value, top_n: topN.value })}`,
+      `${props.apiPrefix}${props.queryBase || "/captures/" + props.captureId}/insights${query({ ...applied, ...time, metric: metric.value, top_n: topN.value })}`,
       {
         signal: AbortSignal.any([
           controller.signal,

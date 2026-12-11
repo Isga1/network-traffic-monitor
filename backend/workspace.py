@@ -4,11 +4,14 @@ import json
 import math
 import time
 from collections import Counter
+from contextlib import nullcontext
 from uuid import UUID
 
 from fastapi import APIRouter, Query, Request
 
 from .http_utils import APIError, normalize_ip, utc
+from .flow_queries import flow_page, window_flows
+from .query_order import FLOW_SORT, HISTORY_SORT, PACKET_SORT, order_sql, sort_echo
 from .insights import (
     aggregate_packets,
     exclusive_distribution,
@@ -20,34 +23,46 @@ from .monitor_coverage import traffic_window
 
 
 class MonitorScope:
-    def __init__(self, db, job_id, start=None, end=None):
+    def __init__(self, db, job_id, start=None, end=None, connection=None):
         self.db, self.job_id = db, str(job_id)
         self.low, self.high = packet_boundary(start), packet_boundary(end)
         if self.low is not None and self.high is not None and self.low >= self.high:
             raise APIError(422, "INVALID_TIME_RANGE", "开始时间必须早于结束时间")
-        with db.connect() as c:
+        with (nullcontext(connection) if connection else db.read()) as c:
             self.job = c.execute(
                 "SELECT * FROM monitor_jobs WHERE id=?", (self.job_id,)
             ).fetchone()
             if not self.job:
                 raise APIError(404, "MONITOR_NOT_FOUND", "未找到持续任务")
+            filters = ["s.monitor_id=?", "s.status='completed'"]
+            args = [self.job_id]
+            for boundary, expression, operator in (
+                (self.low, "COALESCE(s.coverage_end,s.end_time,s.closed_at)", ">="),
+                (self.high, "COALESCE(s.coverage_start,s.start_time,s.closed_at)", "<"),
+            ):
+                if boundary is not None:
+                    filters.append(f"{expression}{operator}?")
+                    args.append(boundary[0] if operator == ">=" else boundary[0] + boundary[1] / 1e9)
             self.segments = c.execute(
-                "SELECT s.*,c.raw_path,c.raw_layer,c.raw_snaplen,c.metadata_available,c.packet_index_status,c.local_ips,c.completed_at FROM monitor_segments s LEFT JOIN captures c ON c.id=s.capture_id WHERE s.monitor_id=? AND s.status='completed' AND (? IS NULL OR COALESCE(s.coverage_end,s.end_time,s.closed_at)>=?) AND (? IS NULL OR COALESCE(s.coverage_start,s.start_time,s.closed_at)<?) ORDER BY s.sequence",
-                (
-                    self.job_id,
-                    self.low[0] if self.low else None,
-                    self.low[0] if self.low else None,
-                    self.high[0] if self.high else None,
-                    self.high[0] + self.high[1] / 1e9 if self.high else None,
-                ),
+                """SELECT s.*,c.raw_path,c.raw_layer,c.raw_snaplen,c.metadata_available,c.packet_index_status,
+                    c.local_ips,c.completed_at,(SELECT GROUP_CONCAT(interval_seconds) FROM monitor_statistics m
+                    WHERE m.segment_id=s.id) AS grains
+                   FROM monitor_segments s LEFT JOIN captures c ON c.id=s.capture_id WHERE """
+                + " AND ".join(filters) + " ORDER BY s.sequence",
+                args,
             ).fetchall()
 
     def packet_where(self, filters=None):
         filters = filters or {}
-        where = [
-            "capture_id IN (SELECT id FROM captures WHERE monitor_id=? AND status='completed' AND metadata_available=1 AND packet_index_status='ready')"
-        ]
+        capture_filters = ["monitor_id=?", "status='completed'", "metadata_available=1", "packet_index_status='ready'"]
         args = [self.job_id]
+        if self.low is not None:
+            capture_filters.append("end_time>=?")
+            args.append(self.low[0])
+        if self.high is not None:
+            capture_filters.append("start_time<?")
+            args.append(self.high[0] + 1)
+        where = ["capture_id IN (SELECT id FROM captures WHERE " + " AND ".join(capture_filters) + ")"]
         for boundary, comparison in ((self.low, ">="), (self.high, "<")):
             if boundary is not None:
                 where.append(f"(time_seconds,time_nanoseconds) {comparison} (?,?)")
@@ -112,15 +127,11 @@ class MonitorScope:
     def coverage(self):
         layers = Counter()
         unavailable = []
-        selected_ids = {s["id"] for s in self.segments}
-        with self.db.connect() as c:
-            grains = {}
-            for r in c.execute(
-                "SELECT m.segment_id,m.interval_seconds FROM monitor_statistics m JOIN monitor_segments s ON s.id=m.segment_id WHERE s.monitor_id=?",
-                (self.job_id,),
-            ):
-                if r["segment_id"] in selected_ids:
-                    grains.setdefault(r["segment_id"], []).append(r["interval_seconds"])
+        grains = {
+            s["id"]: [int(grain) for grain in s["grains"].split(",")]
+            for s in self.segments
+            if s["grains"]
+        }
         partial = any(
             not s["metadata_available"] or s["packet_index_status"] != "ready"
             for s in self.segments
@@ -327,34 +338,36 @@ def create_workspace_router(app):
         return MonitorScope(db, job_id, start, end)
 
     @router.get("/history")
-    def history(limit: int = Query(20, ge=1, le=200), offset: int = Query(0, ge=0)):
+    def history(
+        limit: int = Query(20, ge=1, le=200), offset: int = Query(0, ge=0),
+        sort: str | None = Query(None, max_length=24), order: str = "desc",
+    ):
         from .main import capture_summary
 
-        with db.connect() as c:
+        ordering = order_sql(HISTORY_SORT, sort, order, "created_at DESC,id,kind", "id,kind")
+        with db.read() as c:
             ids = c.execute(
-                "SELECT id,created_at,'capture' AS kind FROM captures WHERE status='completed' AND monitor_id IS NULL UNION ALL SELECT id,created_at,'monitor' FROM monitor_jobs ORDER BY created_at DESC,id LIMIT ? OFFSET ?",
+                f"""SELECT * FROM (
+                   SELECT id,created_at,total_packet_count AS packet_count,file_size,'capture' AS kind
+                   FROM captures WHERE status='completed' AND monitor_id IS NULL
+                   UNION ALL SELECT id,created_at,processed_packets,NULL,'monitor' FROM monitor_jobs
+                ) ORDER BY {ordering} LIMIT ? OFFSET ?""",
                 (limit, offset),
             ).fetchall()
             total = c.execute(
                 "SELECT (SELECT COUNT(*) FROM captures WHERE status='completed' AND monitor_id IS NULL)+(SELECT COUNT(*) FROM monitor_jobs)"
             ).fetchone()[0]
-        items = []
-        for item in ids:
-            if item["kind"] == "monitor":
-                items.append(scope(item["id"], None, None).summary())
-            else:
-                with db.connect() as c:
-                    row = c.execute(
-                        "SELECT * FROM captures WHERE id=?", (item["id"],)
-                    ).fetchone()
+            items = []
+            for item in ids:
+                if item["kind"] == "monitor":
+                    items.append(MonitorScope(db, item["id"], connection=c).summary())
+                else:
+                    row = c.execute("SELECT * FROM captures WHERE id=?", (item["id"],)).fetchone()
                     removal = c.execute(
-                        "SELECT * FROM capture_removals WHERE capture_id=? AND state='pending'",
-                        (item["id"],),
+                        "SELECT * FROM capture_removals WHERE capture_id=? AND state='pending'", (item["id"],),
                     ).fetchone()
-                items.append(
-                    {**capture_summary(row, removal), "analysis_kind": "capture"}
-                )
-        return {"items": items, "total": total, "limit": limit, "offset": offset}
+                    items.append({**capture_summary(row, removal), "analysis_kind": "capture"})
+        return {"items": items, "total": total, "limit": limit, "offset": offset, **sort_echo(sort, order)}
 
     app.state.list_history = history
 
@@ -368,87 +381,55 @@ def create_workspace_router(app):
 
     @router.get("/analysis/monitors/{job_id}/packets")
     def packets(
-        job_id: UUID,
-        request: Request,
-        start: str | None = None,
-        end: str | None = None,
-        limit: int = Query(20, ge=1, le=200),
-        offset: int = Query(0, ge=0),
+        job_id: UUID, request: Request, start: str | None = None, end: str | None = None,
+        limit: int = Query(20, ge=1, le=200), offset: int = Query(0, ge=0),
+        sort: str | None = Query(None, max_length=24), order: str = "asc",
     ):
-        selected = scope(job_id, start, end)
-        where, args = selected.packet_where(request.query_params)
-        with db.connect() as c:
-            c.execute("BEGIN")
-            total = c.execute(
-                "SELECT COUNT(*) FROM packets WHERE " + where, args
-            ).fetchone()[0]
+        ordering = order_sql(PACKET_SORT, sort, order, "time_seconds,time_nanoseconds,capture_id,packet_id", "capture_id,packet_id")
+        with db.read() as c:
+            selected = MonitorScope(db, job_id, start, end, c)
+            where, args = selected.packet_where(request.query_params)
+            total = c.execute("SELECT COUNT(*) FROM packets WHERE " + where, args).fetchone()[0]
             rows = c.execute(
-                "SELECT * FROM packets WHERE "
-                + where
-                + " ORDER BY time_seconds,time_nanoseconds,capture_id,packet_id LIMIT ? OFFSET ?",
+                f"SELECT * FROM packets WHERE {where} ORDER BY {ordering} LIMIT ? OFFSET ?",
                 [*args, limit, offset],
             ).fetchall()
+            ids = {row["capture_id"] for row in rows}
             captures = {
-                r["id"]: r
-                for r in c.execute(
-                    "SELECT * FROM captures WHERE monitor_id=? AND status='completed'",
-                    (str(job_id),),
+                row["id"]: row for row in c.execute(
+                    "SELECT id,raw_path,raw_layer,raw_snaplen FROM captures WHERE id IN ("
+                    + ",".join("?" for _ in ids) + ")", tuple(ids),
                 )
             }
         return {
             "items": [packet_summary(row, captures[row["capture_id"]]) for row in rows],
-            "total": total,
-            "limit": limit,
-            "offset": offset,
-            "coverage": selected.coverage(),
+            "total": total, "limit": limit, "offset": offset,
+            "coverage": selected.coverage(), "data_version": selected.job["data_version"],
+            **sort_echo(sort, order),
         }
 
     @router.get("/analysis/monitors/{job_id}/flows")
     def flows(
-        job_id: UUID,
-        request: Request,
-        start: str | None = None,
-        end: str | None = None,
-        limit: int = Query(20, ge=1, le=200),
-        offset: int = Query(0, ge=0),
+        job_id: UUID, request: Request, start: str | None = None, end: str | None = None,
+        limit: int = Query(20, ge=1, le=200), offset: int = Query(0, ge=0),
+        sort: str | None = Query(None, max_length=24), order: str = "asc",
     ):
-        selected = scope(job_id, start, end)
+        ordering = order_sql(FLOW_SORT, sort, order, "start_time,flow_id", "flow_id")
         filters = dict(request.query_params)
         direction = filters.pop("direction", None)
-        where, args = selected.packet_where(filters)
-        query = (
-            "SELECT MIN(f.id) AS flow_id,f.protocol,f.a_ip,f.a_port,f.b_ip,f.b_port,MIN(p.time_seconds+p.time_nanoseconds/1000000000.0) AS start_time,MAX(p.time_seconds+p.time_nanoseconds/1000000000.0) AS end_time,SUM(CASE WHEN p.source_ip=f.a_ip AND p.source_port=f.a_port THEN 1 ELSE 0 END) AS a_to_b_packets,SUM(CASE WHEN p.source_ip=f.a_ip AND p.source_port=f.a_port THEN p.frame_length ELSE 0 END) AS a_to_b_bytes,SUM(CASE WHEN NOT (p.source_ip=f.a_ip AND p.source_port=f.a_port) THEN 1 ELSE 0 END) AS b_to_a_packets,SUM(CASE WHEN NOT (p.source_ip=f.a_ip AND p.source_port=f.a_port) THEN p.frame_length ELSE 0 END) AS b_to_a_bytes,COUNT(*) AS packet_count,SUM(p.frame_length) AS byte_count,CASE WHEN COUNT(DISTINCT CASE WHEN f.direction!='unknown' THEN f.direction END)=1 THEN MAX(CASE WHEN f.direction!='unknown' THEN f.direction END) ELSE 'unknown' END AS direction FROM (SELECT * FROM packets WHERE "
-            + where
-            + ") p JOIN flows f ON f.id=p.flow_id GROUP BY f.protocol,f.a_ip,f.a_port,f.b_ip,f.b_port"
-        )
-        outer = "SELECT * FROM (" + query + ")"
-        params = list(args)
-        if direction:
-            if direction not in ("inbound", "outbound", "unknown"):
-                raise APIError(422, "INVALID_PARAMETER", "方向无效")
-            outer += " WHERE direction=?"
-            params.append(direction)
-        with db.connect() as c:
-            total = c.execute(
-                "SELECT COUNT(*) FROM (" + outer + ")", params
-            ).fetchone()[0]
-            rows = c.execute(
-                outer + " ORDER BY start_time,flow_id LIMIT ? OFFSET ?",
-                [*params, limit, offset],
-            ).fetchall()
+        with db.read() as c:
+            selected = MonitorScope(db, job_id, start, end, c)
+            where, args = selected.packet_where(filters)
+            query = "SELECT * FROM (" + window_flows(where) + ")"
+            if direction:
+                if direction not in ("inbound", "outbound", "unknown"):
+                    raise APIError(422, "INVALID_PARAMETER", "方向无效")
+                query += " WHERE direction=?"
+                args.append(direction)
+            page = flow_page(c, query, args, ordering, limit, offset)
         return {
-            "items": [
-                {
-                    **dict(r),
-                    "start_time": utc(r["start_time"]),
-                    "end_time": utc(r["end_time"]),
-                }
-                for r in rows
-            ],
-            "total": total,
-            "limit": limit,
-            "offset": offset,
-            "coverage": selected.coverage(),
+            **page, **sort_echo(sort, order), "count_scope": "window",
+            "coverage": selected.coverage(), "data_version": selected.job["data_version"],
         }
 
     @router.get("/analysis/monitors/{job_id}/traffic")
@@ -562,7 +543,7 @@ def create_workspace_router(app):
             args.append(selected.low[0])
         if selected.high:
             where += " AND a.window_start<?"
-            args.append(selected.high[0])
+            args.append(selected.high[0] + bool(selected.high[1]))
         with db.connect() as c:
             total = c.execute(
                 "SELECT COUNT(*) FROM alerts a JOIN captures c ON c.id=a.capture_id WHERE "

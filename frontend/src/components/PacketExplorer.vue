@@ -13,6 +13,10 @@ import ProtocolTree from "./ProtocolTree.vue";
 import HexView from "./HexView.vue";
 import ResizeHandle from "./ResizeHandle.vue";
 import FieldTooltip from "./FieldTooltip.vue";
+import PageControls from "./PageControls.vue";
+import SortHeader from "./SortHeader.vue";
+import { checkedPage, nextSort, usePageSize, type Sort } from "../table-query";
+import { intersectRanges } from "../analysis-time";
 import {
   createFieldIndex,
   sameFieldPrecision,
@@ -43,6 +47,7 @@ const props = withDefaults(
     queryBase?: string;
     scopeRange?: { start: string; end: string };
     refreshTick?: number;
+    rangeRevision?: number;
   }>(),
   { apiPrefix: "" },
 );
@@ -95,6 +100,9 @@ const packets = ref<Page<PacketSummary>>({
   limit: 20,
   offset: 0,
 });
+const size = usePageSize("packets", 20);
+const sorting = ref<Sort | null>(null);
+const selectionMessage = ref("");
 const busy = ref(false),
   error = ref(""),
   unavailable = ref(false),
@@ -333,6 +341,7 @@ async function readPacket<T>(
   }
 }
 async function choose(packet: PacketSummary) {
+  selectionMessage.value = "";
   clearHover();
   controller?.abort();
   controller = new AbortController();
@@ -387,9 +396,13 @@ async function load(offset = 0, preserve = false) {
     unavailable.value = false;
   }
   try {
-    const result = await request<Page<PacketSummary>>(
-      `${props.apiPrefix}${props.queryBase || "/captures/" + props.capture.capture_id}/packets${query({ ...props.scopeRange, ...applied, start: applied.start || props.scopeRange?.start, end: applied.end || props.scopeRange?.end, limit: 20, offset })}`,
-    );
+    const time = intersectRanges(props.scopeRange, applied);
+    const sort = sorting.value;
+    const result = time.start && time.end && time.start >= time.end
+      ? { items: [], total: 0, limit: size.value, offset: 0 }
+      : await checkedPage((pageOffset) => request<Page<PacketSummary>>(
+        `${props.apiPrefix}${props.queryBase || "/captures/" + props.capture.capture_id}/packets${query({ ...applied, ...time, limit: size.value, offset: pageOffset, ...sort })}`,
+      ), offset, sort);
     if (current !== version || disposed) return;
     error.value = "";
     indexing.value = false;
@@ -405,16 +418,22 @@ async function load(offset = 0, preserve = false) {
           packet.capture_id === selected.value?.capture_id,
       )
     ) {
-      if (!preserve || !selected.value) {
+      const stamp = selected.value && Date.parse(selected.value.timestamp);
+      if (stamp !== null && ((time.start && stamp < Date.parse(time.start)) ||
+          (time.end && stamp >= Date.parse(time.end)))) {
+        resetSelection();
+        selectionMessage.value = "原选中报文已移出当前时间选区。";
+      } else if (!preserve || !selected.value && !selectionMessage.value) {
         resetSelection();
         if (result.items[0]) void choose(result.items[0]);
       }
     }
+    return true;
   } catch (reason) {
     if (current !== version || disposed) return;
     if (!preserve) {
       resetSelection();
-      packets.value = { items: [], total: 0, limit: 20, offset: 0 };
+      packets.value = { items: [], total: 0, limit: size.value, offset: 0 };
     }
     if (
       reason instanceof APIError &&
@@ -430,6 +449,12 @@ async function load(offset = 0, preserve = false) {
   } finally {
     if (current === version) busy.value = false;
   }
+}
+async function sortPackets(key?: string) {
+  const previous = sorting.value;
+  sorting.value = key ? nextSort(previous, key) : null;
+  const expected = sorting.value;
+  if (!await load(0, true) && sorting.value === expected) sorting.value = previous;
 }
 async function apply(reset = false) {
   if (reset)
@@ -481,7 +506,9 @@ watch(
     if (!previous || captureId !== previous[0] || prefix !== previous[1]) {
       version++;
       resetSelection();
-      packets.value = { items: [], total: 0, limit: 20, offset: 0 };
+      packets.value = { items: [], total: 0, limit: size.value, offset: 0 };
+      sorting.value = null;
+      selectionMessage.value = "";
       Object.assign(filters, {
         ip: "",
         port: "",
@@ -504,9 +531,10 @@ onUnmounted(() => {
   if (retry) clearTimeout(retry);
 });
 watch(
-  () => props.refreshTick,
-  () => {
-    if (props.queryBase && !busy.value) void load(packets.value.offset, true);
+  () => [props.refreshTick, props.rangeRevision],
+  ([, revision], [, previous]) => {
+    if (revision !== previous) void load(0, true);
+    else if (props.queryBase && !busy.value) void load(packets.value.offset, true);
   },
 );
 </script>
@@ -517,8 +545,9 @@ watch(
         <h2 id="packets-title">
           数据包浏览<span class="count-pill">{{ number(packets.total) }}</span>
         </h2>
-        <p>按文件中的帧序号排列 · 协议名称由 TShark 实际识别</p>
+        <p>协议名称由 TShark 实际识别</p>
       </div>
+      <button v-if="sorting" type="button" class="text-button" @click="sortPackets()">默认顺序</button>
       <button
         class="button small"
         :disabled="busy"
@@ -632,11 +661,11 @@ watch(
         <table class="packet-table">
           <thead>
             <tr>
-              <th>No.</th>
-              <th>采集时间</th>
-              <th>源 → 目的</th>
-              <th>协议</th>
-              <th class="numeric">帧长 / 捕获</th>
+              <SortHeader :sort="sorting" :columns="[{ key:'packet_id', label:'包序号' }]" @sort="sortPackets" />
+              <SortHeader :sort="sorting" :columns="[{ key:'timestamp', label:'采集时间' }]" @sort="sortPackets" />
+              <SortHeader :sort="sorting" :columns="[{ key:'source_ip', label:'源地址' }, { key:'source_port', label:'源端口' }, { key:'destination_ip', label:'目的地址' }, { key:'destination_port', label:'目的端口' }]" @sort="sortPackets" />
+              <SortHeader :sort="sorting" :columns="[{ key:'protocol', label:'协议' }]" @sort="sortPackets" />
+              <SortHeader :sort="sorting" :columns="[{ key:'frame_length', label:'帧长 / 捕获' }]" @sort="sortPackets" />
               <th>信息</th>
             </tr>
           </thead>
@@ -716,46 +745,12 @@ watch(
             }}</span
           ></span
         >
-        <div class="pagination">
-          <button
-            :disabled="!packets.offset || busy"
-            aria-label="首页数据包"
-            @click="load(0)"
-          >
-            «
-          </button>
-          <button
-            :disabled="!packets.offset || busy"
-            aria-label="上一页数据包"
-            @click="load(packets.offset - packets.limit)"
-          >
-            ‹</button
-          ><span
-            >{{ Math.floor(packets.offset / packets.limit) + 1 }} /
-            {{ Math.max(1, Math.ceil(packets.total / packets.limit)) }}</span
-          ><button
-            :disabled="packets.offset + packets.limit >= packets.total || busy"
-            aria-label="下一页数据包"
-            @click="load(packets.offset + packets.limit)"
-          >
-            ›
-          </button>
-          <button
-            :disabled="packets.offset + packets.limit >= packets.total || busy"
-            aria-label="末页数据包"
-            @click="
-              load(
-                Math.floor(Math.max(0, packets.total - 1) / packets.limit) *
-                  packets.limit,
-              )
-            "
-          >
-            »
-          </button>
-        </div>
+        <PageControls label="数据包" :page="packets" :size="size" :busy="busy"
+          @page="load($event)" @size="size = $event; load()" />
       </div>
     </template>
   </section>
+  <p v-if="selectionMessage" class="notice" role="status">{{ selectionMessage }}</p>
   <section
     v-if="selected"
     class="panel packet-inspector"

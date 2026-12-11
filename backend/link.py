@@ -281,7 +281,7 @@ def create_link_router(app):
                         str(node_id),
                     ),
                 )
-            return httpx.Response(200, json={"connected": True, "version": "0.6.2"})
+            return httpx.Response(200, json={"connected": True, "version": "0.7.1"})
 
         peer = RPCPeer(ws.send_text, ws.send_bytes, handler)
         hub.connections[str(node_id)] = (ws, peer)

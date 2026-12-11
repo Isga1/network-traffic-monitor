@@ -11,7 +11,8 @@ from .core.analyzer import AnalysisError
 from .core.dissection import PacketDissector
 from .db import Database
 from .http_utils import APIError, normalize_ip
-from .models import Direction, PacketDetail, PacketSummary, Page
+from .models import Direction, PacketDetail, PacketSummary, SortedPage
+from .query_order import PACKET_SORT, order_sql, sort_echo
 
 
 def packet_summary(row,capture=None):
@@ -36,7 +37,7 @@ def packet_boundary(value: str | None):
         raise APIError(422, "INVALID_TIME", "包查询时间须使用带时区的 RFC 3339 格式，最多支持 9 位小数")
     try:
         date = datetime.fromisoformat(match[1] + match[3].replace("Z", "+00:00")).astimezone(timezone.utc)
-    except ValueError as error:
+    except (ValueError, OverflowError) as error:
         raise APIError(422, "INVALID_TIME", "包查询时间无效") from error
     return calendar.timegm(date.utctimetuple()), int((match[2] or "0").ljust(9, "0"))
 
@@ -71,12 +72,14 @@ def create_packet_router(settings: Settings, database: Database, completed_captu
                   "PACKET_DETAIL_TOO_LARGE": 413, "CAPTURE_CHANGED": 409}.get(error.code, 502)
         return APIError(status, error.code, str(error))
 
-    @router.get("", response_model=Page[PacketSummary])
+    @router.get("", response_model=SortedPage[PacketSummary], response_model_exclude_unset=True)
     def list_packets(capture_id: str, start: str | None = Query(None, max_length=40), end: str | None = Query(None, max_length=40),
                      flow_id: int | None = Query(None, ge=1), ip: str | None = None,
                      port: int | None = Query(None, ge=0, le=65535),
                      protocol: str | None = Query(None, min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_.-]+$"),
-                     direction: Direction | None = None, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0)):
+                     direction: Direction | None = None, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
+                     sort: str | None = Query(None, max_length=24), order: str = "asc"):
+        ordering = order_sql(PACKET_SORT, sort, order, "packet_id", "packet_id")
         start_at, end_at = packet_boundary(start), packet_boundary(end)
         if start_at is not None and end_at is not None and start_at >= end_at:
             raise APIError(422, "INVALID_TIME_RANGE", "start 必须早于 end（end 不包含）")
@@ -107,11 +110,12 @@ def create_packet_router(settings: Settings, database: Database, completed_captu
                     conditions.append(f"(time_seconds,time_nanoseconds) {comparison} (?,?)")
                     parameters.extend(boundary)
             where = " AND ".join(conditions)
-            with database.connect() as connection:
+            with database.read() as connection:
                 total = connection.execute(f"SELECT COUNT(*) FROM packets WHERE {where}", parameters).fetchone()[0]
-                rows = connection.execute(f"SELECT * FROM packets WHERE {where} ORDER BY packet_id LIMIT ? OFFSET ?",
+                rows = connection.execute(f"SELECT * FROM packets WHERE {where} ORDER BY {ordering} LIMIT ? OFFSET ?",
                                           [*parameters, limit, offset]).fetchall()
-            return {"items": [packet_summary(row,capture) for row in rows], "total": total, "limit": limit, "offset": offset}
+            return {"items": [packet_summary(row,capture) for row in rows], "total": total, "limit": limit, "offset": offset,
+                    **sort_echo(sort, order)}
 
     @router.get("/{packet_id}", response_model=PacketDetail)
     def get_packet(capture_id: str, packet_id: int = Path(..., ge=1)):

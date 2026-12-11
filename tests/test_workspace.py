@@ -75,6 +75,13 @@ def test_unified_queries_physical_identity_filters_and_no_zero_fill(client, tmp_
     flows = client.get(root + "/flows").json()["items"]
     assert len(flows) == 1 and flows[0]["packet_count"] == 4
     assert flows[0]["a_to_b_packets"] == 3 and flows[0]["b_to_a_packets"] == 1
+    window = client.get(
+        root + "/flows", params={"start": "1970-01-01T00:01:41Z", "end": "1970-01-01T00:01:51Z"}
+    ).json()
+    assert window["count_scope"] == "window" and window["items"][0]["packet_count"] == 2
+    sorted_page = client.get(root + "/packets?sort=timestamp&order=desc&limit=1&offset=1").json()
+    assert sorted_page["total"] == 4 and sorted_page["items"][0]["capture_id"] == captures[1]
+    assert sorted_page["items"][0]["packet_id"] == 1 and sorted_page["sort"] == "timestamp"
     assert (
         client.get(root + "/packets", params={"flow_id": flows[0]["flow_id"]}).json()[
             "total"

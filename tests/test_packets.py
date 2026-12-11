@@ -199,3 +199,23 @@ def test_packet_query_timeout(settings, tmp_path):
         for suffix in ("/packets/1", "/packets/1/bytes"):
             response = client.get(root + suffix)
             assert response.status_code == 504 and response.json()["error"]["code"] == "PACKET_QUERY_TIMEOUT"
+
+
+def test_windowed_flow_counts_and_numeric_packet_sort(client, tmp_path):
+    payload = frame()
+    other = frame(source="10.0.0.10")
+    job = import_file(client, write_pcap(tmp_path / "window-sort.pcap", [
+        (1.25, other, None), (2.5, payload, None), (2.75, payload, None),
+    ]))
+    root = f"/api/v1/captures/{job['capture_id']}"
+    params = {"start": "1970-01-01T00:00:02.75Z", "end": "1970-01-01T00:00:03Z"}
+    old = client.get(root + "/flows", params=params).json()["items"]
+    new = client.get(root + "/flows", params={**params, "windowed": True}).json()
+    assert old[0]["packet_count"] == 2
+    assert new["count_scope"] == "window"
+    assert new["items"][0]["packet_count"] == 1 and new["items"][0]["byte_count"] == len(payload)
+    page = client.get(root + "/packets?sort=source_ip&order=asc&limit=1").json()
+    assert page["total"] == 3 and page["items"][0]["packet_id"] == 2
+    page = client.get(root + "/packets?sort=source_ip&order=asc&limit=1&offset=1").json()
+    assert page["items"][0]["packet_id"] == 3
+    assert client.get(root + "/packets?sort=unsupported&order=asc").status_code == 422

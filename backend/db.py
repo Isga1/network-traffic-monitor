@@ -1,5 +1,6 @@
 import sqlite3
 import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -260,6 +261,10 @@ CREATE INDEX IF NOT EXISTS monitor_segments_open_coverage ON monitor_segments(mo
     WHERE coverage_end IS NULL AND coverage_start IS NOT NULL;
 CREATE INDEX IF NOT EXISTS monitor_segments_legacy_coverage ON monitor_segments(monitor_id,start_time,end_time)
     WHERE coverage_start IS NULL;
+CREATE INDEX IF NOT EXISTS monitor_segments_scope_end
+    ON monitor_segments(monitor_id,COALESCE(coverage_end,end_time,closed_at)) WHERE status='completed';
+CREATE INDEX IF NOT EXISTS captures_monitor_packet_end
+    ON captures(monitor_id,end_time) WHERE status='completed' AND metadata_available=1;
 CREATE TRIGGER IF NOT EXISTS monitor_segment_revision AFTER UPDATE OF status,coverage_start,coverage_end,coverage_source,capture_id ON monitor_segments
 WHEN OLD.status IS NOT NEW.status OR OLD.coverage_start IS NOT NEW.coverage_start OR
      OLD.coverage_end IS NOT NEW.coverage_end OR OLD.coverage_source IS NOT NEW.coverage_source OR
@@ -324,8 +329,11 @@ class Database:
 
     @contextmanager
     def connect(self):
+        from .query_order import ip_key
+
         connection = sqlite3.connect(self.path, timeout=30)
         connection.row_factory = sqlite3.Row
+        connection.create_function("ip_key", 1, ip_key, deterministic=True)
         connection.execute("PRAGMA foreign_keys = ON")
         connection.execute("PRAGMA recursive_triggers = ON")
         try:
@@ -333,6 +341,24 @@ class Database:
                 yield connection
         finally:
             connection.close()
+
+    @contextmanager
+    def read(self):
+        """One bounded SQLite snapshot for a filtered count and its result page."""
+        from .http_utils import APIError
+
+        deadline = time.monotonic() + 30
+        with self.connect() as connection:
+            connection.set_progress_handler(lambda: int(time.monotonic() >= deadline), 5000)
+            try:
+                connection.execute("BEGIN")
+                yield connection
+            except sqlite3.OperationalError as error:
+                if getattr(error, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT or str(error) == "interrupted":
+                    raise APIError(504, "QUERY_TIMEOUT", "查询超过时限，请缩短时间范围或增加筛选条件") from error
+                raise
+            finally:
+                connection.set_progress_handler(None, 0)
 
     def initialize(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)

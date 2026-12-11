@@ -6,6 +6,7 @@ from fastapi import APIRouter, Query
 from pydantic import BaseModel, ConfigDict, Field
 
 from .http_utils import APIError, utc
+from .packet_api import packet_boundary
 
 
 class RuleBody(BaseModel):
@@ -90,12 +91,25 @@ def create_alert_router(database, completed_capture):
         return {"deleted": True, "rule_id": rule_id}
 
     @router.get("/captures/{capture_id}/alerts")
-    def alerts(capture_id: str, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0)):
+    def alerts(capture_id: str, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
+               start: str | None = Query(None, max_length=40), end: str | None = Query(None, max_length=40)):
         completed_capture(capture_id)
-        with database.connect() as connection:
-            total = connection.execute("SELECT COUNT(*) FROM alerts WHERE capture_id=?", (capture_id,)).fetchone()[0]
-            rows = connection.execute("SELECT * FROM alerts WHERE capture_id=? ORDER BY window_start DESC,created_at DESC,id LIMIT ? OFFSET ?",
-                                      (capture_id, limit, offset)).fetchall()
+        first, last = packet_boundary(start), packet_boundary(end)
+        if first is not None and last is not None and first >= last:
+            raise APIError(422, "INVALID_TIME_RANGE", "开始时间必须早于结束时间")
+        where, args = "capture_id=?", [capture_id]
+        if first:
+            where += " AND window_end>?"
+            args.append(first[0])
+        if last:
+            where += " AND window_start<?"
+            args.append(last[0] + bool(last[1]))
+        with database.read() as connection:
+            total = connection.execute("SELECT COUNT(*) FROM alerts WHERE " + where, args).fetchone()[0]
+            rows = connection.execute(
+                "SELECT * FROM alerts WHERE " + where + " ORDER BY window_start DESC,created_at DESC,id LIMIT ? OFFSET ?",
+                [*args, limit, offset],
+            ).fetchall()
         items = []
         for row in rows:
             item = dict(row)
@@ -103,7 +117,7 @@ def create_alert_router(database, completed_capture):
             for key in ("window_start", "window_end", "created_at"):
                 item[key] = utc(item[key])
             items.append(item)
-        return {"items": items, "total": total, "limit": limit, "offset": offset}
+        return {"items": items, "total": total, "limit": limit, "offset": offset, "window_applied": bool(first or last)}
 
     @router.post("/captures/{capture_id}/alerts/evaluate")
     def reevaluate(capture_id: str):

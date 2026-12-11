@@ -1,6 +1,11 @@
 export type Direction = "inbound" | "outbound" | "unknown";
 export interface Page<T> {
   coverage?: AnalysisCoverage;
+  sort?: string | null;
+  order?: "asc" | "desc" | null;
+  count_scope?: "window" | null;
+  window_applied?: boolean;
+  data_version?: number;
   items: T[];
   total: number;
   limit: number;

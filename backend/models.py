@@ -14,6 +14,12 @@ class Page(BaseModel, Generic[T]):
     offset: int
 
 
+class SortedPage(Page[T], Generic[T]):
+    sort: str | None = None
+    order: str | None = None
+    count_scope: str | None = None
+
+
 class ErrorDetail(BaseModel):
     code: str
     message: str

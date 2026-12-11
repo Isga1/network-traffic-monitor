@@ -1,0 +1,14 @@
+export interface TimeRange { start: string; end: string }
+export type AxisRange = { start: number; end: number };
+
+export function localInput(iso: string) {
+  if (!iso) return "";
+  const value = new Date(iso);
+  return new Date(value.getTime() - value.getTimezoneOffset() * 60_000).toISOString().slice(0, 19);
+}
+
+export function intersectRanges(scope: TimeRange | undefined, filter: TimeRange): TimeRange {
+  const start = [scope?.start || "", filter.start].sort().at(-1)!;
+  const [end = ""] = [scope?.end || "", filter.end].filter(Boolean).sort();
+  return { start, end };
+}

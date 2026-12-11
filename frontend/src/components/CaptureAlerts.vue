@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref, watch } from "vue";
 import Icon from "./AppIcon.vue";
+import PageControls from "./PageControls.vue";
+import { checkedPage, usePageSize } from "../table-query";
 import {
   request,
   query,
@@ -16,6 +18,7 @@ const props = defineProps<{
   queryBase?: string;
   scopeRange?: { start: string; end: string };
   refreshTick?: number;
+  rangeRevision?: number;
 }>();
 const emit = defineEmits<{ manageRules: []; evaluated: [total: number] }>();
 const data = ref<Page<TrafficAlert>>({
@@ -30,6 +33,7 @@ const data = ref<Page<TrafficAlert>>({
 const root = () =>
   `${props.apiPrefix}${props.queryBase || "/captures/" + props.captureId}/alerts`;
 let disposed = false;
+const size = usePageSize("alerts", 20);
 let generation = 0;
 onUnmounted(() => {
   disposed = true;
@@ -43,10 +47,14 @@ async function load(offset = 0, automatic = false) {
     error.value = "";
   }
   try {
-    const result = await request<Page<TrafficAlert>>(
-      root() + query({ ...props.scopeRange, limit: 20, offset }),
-    );
+    const result = await checkedPage((pageOffset) => request<Page<TrafficAlert>>(
+      root() + query({ ...props.scopeRange, limit: size.value, offset: pageOffset }),
+    ), offset);
     if (version === generation && !disposed) {
+      if (!props.queryBase && (props.scopeRange?.start || props.scopeRange?.end) && !result.window_applied) {
+        data.value = { items: [], total: 0, limit: size.value, offset: 0 };
+        throw new Error("节点版本未提供选区告警查询，请更新 Agent。");
+      }
       data.value = result;
       error.value = "";
     }
@@ -75,12 +83,10 @@ async function evaluate() {
   }
 }
 onMounted(() => load());
-watch(
-  () => props.refreshTick,
-  () => {
-    if (props.queryBase && !busy.value) void load(data.value.offset, true);
-  },
-);
+watch(() => [props.refreshTick, props.rangeRevision], ([, revision], [, previous]) => {
+  if (revision !== previous) void load(0, true);
+  else if (props.queryBase && !busy.value) void load(data.value.offset, true);
+});
 </script>
 <template>
   <div v-if="error" class="notice error" role="alert">
@@ -98,7 +104,7 @@ watch(
         <h2>
           批次告警<span class="count-pill">{{ number(data.total) }}</span>
         </h2>
-        <p>触发窗口为 1 秒，观测值与流量曲线使用相同口径</p>
+        <p>返回触发窗口与分析选区相交的告警，观测值保留触发窗口口径</p>
       </div>
       <div class="inline-actions">
         <button class="button small" @click="emit('manageRules')">
@@ -171,24 +177,8 @@ watch(
     </div>
     <div class="table-footer">
       <span>共 {{ number(data.total) }} 条告警</span>
-      <div class="pagination">
-        <button
-          :disabled="!data.offset || busy"
-          aria-label="上一页告警"
-          @click="load(data.offset - data.limit)"
-        >
-          ‹</button
-        ><span
-          >{{ Math.floor(data.offset / data.limit) + 1 }} /
-          {{ Math.max(1, Math.ceil(data.total / data.limit)) }}</span
-        ><button
-          :disabled="data.offset + data.limit >= data.total || busy"
-          aria-label="下一页告警"
-          @click="load(data.offset + data.limit)"
-        >
-          ›
-        </button>
-      </div>
+      <PageControls label="告警" :page="data" :size="size" :busy="busy"
+        @page="load($event)" @size="size = $event; load()" />
     </div>
     <div class="rule-note">
       <Icon

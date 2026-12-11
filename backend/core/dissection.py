@@ -5,19 +5,35 @@ import subprocess
 import tempfile
 import threading
 import xml.etree.ElementTree as ET
+from collections import OrderedDict
 from pathlib import Path
 
 from .analyzer import AnalysisError
 
 
 class PacketDissector:
+    CACHE_BYTES = 8 * 1024**2
+    CACHE_ENTRIES = 128
+
     def __init__(self, executable: str | None, timeout: float):
         self.executable, self.timeout = executable, timeout
         self.slots = threading.BoundedSemaphore(2)
+        self.cache = OrderedDict()
+        self.cache_bytes = 0
+        self.cache_lock = threading.Lock()
 
     def _query(self, path: Path, packet_id: int, output: str) -> bytes:
         if not self.executable:
             raise AnalysisError("TSHARK_UNAVAILABLE", "TShark 未就绪，暂时无法读取协议详情和原始字节")
+        try:
+            stat = path.stat()
+        except OSError as error:
+            raise AnalysisError("CAPTURE_CHANGED", "原始抓包文件已变更，请重新查询") from error
+        key = (path, stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, packet_id, output)
+        with self.cache_lock:
+            if key in self.cache:
+                self.cache.move_to_end(key)
+                return self.cache[key]
         if not self.slots.acquire(timeout=1):
             raise AnalysisError("PACKET_QUERY_BUSY", "包详情查询繁忙，请稍后重试")
         try:
@@ -41,7 +57,16 @@ class PacketDissector:
                 if stdout.tell() > 16 * 1024**2:
                     raise AnalysisError("PACKET_DETAIL_TOO_LARGE", "单包解析结果超过 16 MiB，请使用 Wireshark 查看此包")
                 stdout.seek(0)
-                return stdout.read()
+                data = stdout.read()
+                if len(data) <= self.CACHE_BYTES:
+                    with self.cache_lock:
+                        self.cache_bytes -= len(self.cache.pop(key, b""))
+                        self.cache[key] = data
+                        self.cache_bytes += len(data)
+                        while self.cache_bytes > self.CACHE_BYTES or len(self.cache) > self.CACHE_ENTRIES:
+                            _, old = self.cache.popitem(last=False)
+                            self.cache_bytes -= len(old)
+                return data
         finally:
             self.slots.release()
 

@@ -1,6 +1,28 @@
 from pathlib import Path
 
 from backend.core.dissection import PacketDissector
+
+
+def test_dissection_cache_is_bounded_and_uses_file_identity(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    path = tmp_path / "versioned.pcap"
+    path.write_bytes(b"first")
+    attempts = []
+
+    def run(_command, stdout, **_):
+        attempts.append(path.read_bytes())
+        stdout.write(attempts[-1])
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr("backend.core.dissection.subprocess.run", run)
+    queries = PacketDissector("tshark", 1)
+    queries.CACHE_ENTRIES = 1
+    assert queries._query(path, 1, "pdml") == b"first"
+    assert queries._query(path, 1, "pdml") == b"first" and len(attempts) == 1
+    path.write_bytes(b"replacement")
+    assert queries._query(path, 1, "pdml") == b"replacement" and len(attempts) == 2
+    assert len(queries.cache) == 1 and queries.cache_bytes == len(b"replacement")
 from conftest import import_file
 
 

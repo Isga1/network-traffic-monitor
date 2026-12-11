@@ -11,6 +11,10 @@ import {
 } from "vue";
 import Icon from "./components/AppIcon.vue";
 import TrafficChart from "./components/TrafficChart.vue";
+import PageControls from "./components/PageControls.vue";
+import SortHeader from "./components/SortHeader.vue";
+import { checkedPage, nextSort, usePageSize, type Sort } from "./table-query";
+import { localInput, type AxisRange, type TimeRange } from "./analysis-time";
 import PacketExplorer from "./components/PacketExplorer.vue";
 import NodeManager from "./components/NodeManager.vue";
 import RuleManager from "./components/RuleManager.vue";
@@ -149,6 +153,7 @@ async function switchSource(nodeId: string) {
   trafficVersion++;
   historyVersion++;
   sourceNodeId.value = nodeId;
+  historySort.value = null;
   selectedId.value = "";
   capture.value = null;
   traffic.value = null;
@@ -265,6 +270,7 @@ const monitorStates: Record<string, string> = {
 };
 const analysisKind = ref<"capture" | "monitor">("capture"),
   scopeTick = ref(0),
+  rangeRevision = ref(0),
   windowPreset = ref("300"),
   autoRefresh = ref(true);
 const analysisRoot = (id = selectedId.value) =>
@@ -274,15 +280,25 @@ const analysisRoot = (id = selectedId.value) =>
 const monitorQueryBase = computed(() =>
   analysisKind.value === "monitor" ? analysisRoot() : undefined,
 );
-const monitorRange = computed(() =>
-  analysisKind.value === "monitor" ? { ...appliedRange } : undefined,
-);
+const analysisRange = computed(() => ({ ...appliedRange }));
 const scopeRefreshState = ref<"idle" | "manual" | "automatic">("idle");
 const scopeError = ref("");
 const fixedHistory = computed(() =>
-  windowPreset.value === "custom" && !!appliedRange.end &&
-  Date.parse(appliedRange.end) <= Date.now(),
+  windowPreset.value === "custom",
 );
+const chartRange = ref<TimeRange | null>(null);
+const brushing = ref(false);
+const chartSelection = computed<AxisRange | null>(() => appliedRange.start && appliedRange.end
+  ? { start: Date.parse(appliedRange.start), end: Date.parse(appliedRange.end) }
+  : null);
+const chartExtent = computed<AxisRange | null>(() => {
+  const start = Date.parse(capture.value?.start_time || traffic.value?.coverage_start || "");
+  const end = analysisKind.value === "monitor" && capture.value?.monitor_status === "running"
+    ? Date.now() : Date.parse(capture.value?.end_time || traffic.value?.coverage_end || "");
+  return Number.isFinite(start + end) && end >= start
+    ? { start: Math.floor(start / 1000) * 1000, end: Math.floor(end / 1000) * 1000 + trafficInterval.value * 1000 }
+    : null;
+});
 function updateWindow() {
   if (analysisKind.value === "monitor" && windowPreset.value !== "custom") {
     const end = Math.floor(Date.now() / 1000) * 1000;
@@ -294,9 +310,9 @@ function updateWindow() {
 }
 let scopeRequest = 0;
 let scopeDataVersion: number | undefined;
-async function refreshScope(automatic = false) {
+async function refreshScope(automatic = false, resetPage = false) {
   if (analysisKind.value !== "monitor" || !selectedId.value || captureLoading.value) return;
-  if (automatic && (scopeRefreshState.value !== "idle" || fixedHistory.value ||
+  if (automatic && (scopeRefreshState.value !== "idle" || fixedHistory.value || brushing.value ||
     flowLoading.value || trafficLoading.value)) return;
   const generation = ++scopeRequest;
   scopeRefreshState.value = automatic ? "automatic" : "manual";
@@ -321,10 +337,12 @@ async function refreshScope(automatic = false) {
     );
     if (!current()) return;
     capture.value = result;
-    scopeTick.value++;
+    if (!resetPage) scopeTick.value++;
     await Promise.all([
-      loadFlows(flows.value.offset, automatic),
-      loadTraffic(traffic.value?.offset || 0, automatic),
+      loadFlows(resetPage ? 0 : flows.value.offset, automatic),
+      ...(resetPage && fixedHistory.value && traffic.value ? [] : [
+        loadTraffic(resetPage ? 0 : traffic.value?.offset || 0, automatic),
+      ]),
     ]);
     if (current()) {
       scopeDataVersion = result.data_version;
@@ -344,6 +362,10 @@ const loading = ref(true),
   flowLoading = ref(false),
   trafficLoading = ref(false);
 const flows = ref<Page<Flow>>({ items: [], total: 0, limit: 10, offset: 0 });
+const flowSize = usePageSize("flows", 10);
+const historySize = usePageSize("history", 10);
+const flowSort = ref<Sort | null>(null);
+const historySort = ref<Sort | null>(null);
 const traffic = ref<TrafficPage | null>(null);
 const filters = reactive({ ip: "", port: "", protocol: "", direction: "" });
 const appliedFilters = reactive({
@@ -413,15 +435,13 @@ const message = (value: unknown) =>
 async function loadHistory(offset = history.value.offset) {
   const version = ++historyVersion,
     nodeId = sourceNodeId.value;
-  const data = await request<Page<Capture>>(
-    scoped(
-      `/captures${query({ limit: 10, offset, include_monitors: "true" })}`,
-      nodeId,
-    ),
-  );
+  const sort = historySort.value;
+  const data = await checkedPage((pageOffset) => request<Page<Capture>>(
+    scoped(`/captures${query({ limit: historySize.value, offset: pageOffset, include_monitors: "true", ...sort })}`, nodeId),
+  ), offset, sort);
   if (version !== historyVersion || nodeId !== sourceNodeId.value) return;
   history.value = data;
-  if (offset === 0) recentCaptures.value = history.value.items.slice(0, 4);
+  if (offset === 0 && !sort) recentCaptures.value = history.value.items.slice(0, 4);
 }
 async function loadJobs(offset = jobs.value.offset) {
   jobs.value = await request<Page<ImportJob>>(
@@ -446,18 +466,26 @@ async function loadFlows(offset = 0, automatic = false) {
   if (!id) return;
   if (!automatic) flowLoading.value = true;
   try {
-    const data = await request<Page<Flow>>(
+    const sort = flowSort.value;
+    const time = timeParams();
+    const windowed = analysisKind.value === "capture" && !!(time.start || time.end);
+    const data = await checkedPage((pageOffset) => request<Page<Flow>>(
       scoped(
-        `${analysisRoot(id)}/flows${query({ ...appliedFilters, ...timeParams(), limit: 10, offset })}`,
+        `${analysisRoot(id)}/flows${query({ ...appliedFilters, ...time, windowed: windowed ? "true" : "", limit: flowSize.value, offset: pageOffset, ...sort })}`,
         nodeId,
       ),
-    );
+    ), offset, sort);
     if (
       id === selectedId.value &&
       nodeId === sourceNodeId.value &&
       version === flowVersion
-    )
+    ) {
+      if (windowed && data.count_scope !== "window") {
+        flows.value = { items: [], total: 0, limit: flowSize.value, offset: 0 };
+        throw new Error("节点版本未提供选区会话计数，请更新 Agent。");
+      }
       flows.value = data;
+    }
   } finally {
     if (version === flowVersion) flowLoading.value = false;
   }
@@ -472,7 +500,7 @@ async function loadTraffic(offset = 0, automatic = false) {
   try {
     const data = await request<TrafficPage>(
       scoped(
-        `${analysisRoot(id)}/traffic${query({ ...timeParams(), direction: trafficDirection.value, limit: 3600, offset, interval_seconds: trafficInterval.value })}`,
+        `${analysisRoot(id)}/traffic${query({ ...(chartRange.value || (analysisKind.value === "monitor" ? timeParams() : {})), direction: trafficDirection.value, limit: 3600, offset, interval_seconds: trafficInterval.value })}`,
         nodeId,
       ),
     );
@@ -506,6 +534,9 @@ async function selectCapture(
   view.value = "analysis";
   capture.value = null;
   traffic.value = null;
+  chartRange.value = null;
+  brushing.value = false;
+  flowSort.value = null;
   flows.value = { items: [], total: 0, limit: 10, offset: 0 };
   Object.assign(filters, { ip: "", port: "", protocol: "", direction: "" });
   Object.assign(appliedFilters, filters);
@@ -561,21 +592,91 @@ async function resetFilters() {
   await applyFilters();
 }
 async function applyRange(reset = false) {
-  if (analysisKind.value === "monitor") windowPreset.value = "custom";
-  if (reset) Object.assign(range, { start: "", end: "" });
+  if (reset && analysisKind.value === "monitor") {
+    await resumeLive();
+    return;
+  }
+  if (reset) {
+    Object.assign(range, { start: "", end: "" });
+    chartRange.value = null;
+  }
   if (range.start && range.end && range.start >= range.end) {
     error.value = "开始时间必须早于结束时间";
     return;
   }
-  Object.assign(appliedRange, {
+  await commitSelection({
     start: range.start ? new Date(range.start).toISOString() : "",
     end: range.end ? new Date(range.end).toISOString() : "",
   });
+  if (reset) await run(() => loadTraffic());
+}
+async function commitSelection(selection: TimeRange) {
+  if (analysisKind.value === "monitor") {
+    pinViewport();
+    windowPreset.value = "custom";
+  }
+  Object.assign(appliedRange, selection);
+  rangeRevision.value++;
   await run(() =>
     analysisKind.value === "monitor"
-      ? refreshScope()
-      : Promise.all([loadFlows(), loadTraffic()]),
+      ? refreshScope(false, true)
+      : loadFlows(),
   );
+}
+function selectTimeline(selection: AxisRange) {
+  const selected = { start: new Date(selection.start).toISOString(), end: new Date(selection.end).toISOString() };
+  Object.assign(range, { start: localInput(selected.start), end: localInput(selected.end) });
+  void commitSelection(selected);
+}
+function pinViewport() {
+  chartRange.value ||= { ...appliedRange };
+}
+function panTimeline(viewport: AxisRange) {
+  if (analysisKind.value === "monitor") windowPreset.value = "custom";
+  chartRange.value = { start: new Date(viewport.start).toISOString(), end: new Date(viewport.end).toISOString() };
+  void run(() => loadTraffic());
+}
+function interactTimeline(active: boolean) {
+  brushing.value = active;
+  if (active && scopeRefreshState.value === "automatic") {
+    scopeRequest++;
+    scopeRefreshState.value = "idle";
+  }
+}
+async function changePreset() {
+  if (fixedHistory.value) {
+    pinViewport();
+    Object.assign(range, { start: localInput(appliedRange.start), end: localInput(appliedRange.end) });
+    return;
+  }
+  chartRange.value = null;
+  rangeRevision.value++;
+  await refreshScope(false, true);
+}
+async function resumeLive() {
+  windowPreset.value = "300";
+  autoRefresh.value = true;
+  await changePreset();
+}
+async function sortFlows(key?: string) {
+  const previous = flowSort.value;
+  flowSort.value = key ? nextSort(previous, key) : null;
+  try {
+    await loadFlows();
+  } catch (reason) {
+    flowSort.value = previous;
+    error.value = message(reason);
+  }
+}
+async function sortHistory(key?: string) {
+  const previous = historySort.value;
+  historySort.value = key ? nextSort(previous, key) : null;
+  try {
+    await loadHistory(0);
+  } catch (reason) {
+    historySort.value = previous;
+    error.value = message(reason);
+  }
 }
 function chooseFile(chosen?: File) {
   uploadError.value = "";
@@ -850,7 +951,7 @@ onUnmounted(() => {
             ></span
           >
         </div>
-        <div class="version">网络观测工作空间 <span>v0.6.2</span></div>
+        <div class="version">网络观测工作空间 <span>v0.7.1</span></div>
       </div>
     </aside>
 
@@ -1047,7 +1148,7 @@ onUnmounted(() => {
                 >分析时间范围<select
                   v-model="windowPreset"
                   aria-label="分析时间范围"
-                  @change="refreshScope()"
+                  @change="changePreset"
                 >
                   <option value="300">最近 5 分钟</option>
                   <option value="3600">最近 1 小时</option>
@@ -1065,6 +1166,7 @@ onUnmounted(() => {
               ><button class="button small" @click="refreshScope()">
                 刷新分析
               </button>
+              <button v-if="fixedHistory" class="button primary small" @click="resumeLive">回到实时</button>
               <span v-if="scopeRefreshState === 'manual'" role="status">正在查询…</span>
               <span v-if="scopeError" class="notice error" role="alert">{{ scopeError }}</span>
               <template v-if="windowPreset === 'custom'">
@@ -1260,7 +1362,6 @@ onUnmounted(() => {
                 }}</span>
               </button>
             </div>
-            <template v-if="analysisTab === 'overview'">
               <section
                 class="panel traffic-panel"
                 aria-labelledby="traffic-title"
@@ -1313,7 +1414,7 @@ onUnmounted(() => {
                     </div>
                   </div>
                 </div>
-                <form class="time-range" @submit.prevent="applyRange()">
+                <form v-if="analysisKind !== 'monitor'" class="time-range" @submit.prevent="applyRange()">
                   <Icon name="clock" :size="15" /><label
                     >开始<input
                       v-model="range.start"
@@ -1346,6 +1447,12 @@ onUnmounted(() => {
                     :metric="metric"
                     :interval-seconds="trafficInterval"
                     :respect-gaps="analysisKind === 'monitor'"
+                    :selection="chartSelection"
+                    :extent="chartExtent"
+                    brush
+                    @selection="selectTimeline"
+                    @viewport="panTimeline"
+                    @interacting="interactTimeline"
                   />
                 </div>
                 <div class="chart-footer">
@@ -1404,6 +1511,7 @@ onUnmounted(() => {
                 </div>
               </section>
 
+            <template v-if="analysisTab === 'overview'">
               <section class="panel flows-panel" aria-labelledby="flows-title">
                 <div class="panel-header">
                   <div>
@@ -1412,7 +1520,7 @@ onUnmounted(() => {
                         number(flows.total)
                       }}</span>
                     </h2>
-                    <p>A / B 端点稳定排序，方向按 TCP SYN 发起方判定</p>
+                    <p>方向按 TCP SYN 发起方判定<span v-if="appliedRange.start || appliedRange.end"> · 包数与字节数按选区聚合</span></p>
                   </div>
                   <span class="label-subtle">IPv4 / IPv6 · TCP / UDP</span>
                 </div>
@@ -1460,6 +1568,7 @@ onUnmounted(() => {
                   >
                     重置 {{ activeFilters }}
                   </button>
+                  <button v-if="flowSort" type="button" class="text-button" @click="sortFlows()">默认顺序</button>
                 </form>
                 <div
                   class="table-scroll"
@@ -1469,13 +1578,13 @@ onUnmounted(() => {
                   <table class="flow-table">
                     <thead>
                       <tr>
-                        <th>协议</th>
-                        <th>端点 A / 端点 B</th>
+                        <SortHeader :sort="flowSort" :columns="[{ key:'protocol', label:'协议' }]" @sort="sortFlows" />
+                        <SortHeader :sort="flowSort" :columns="[{ key:'a_ip', label:'A 地址' }, { key:'a_port', label:'A 端口' }, { key:'b_ip', label:'B 地址' }, { key:'b_port', label:'B 端口' }]" @sort="sortFlows" />
                         <th>会话发起方向</th>
                         <th class="numeric">A → B</th>
                         <th class="numeric">B → A</th>
-                        <th class="numeric">总流量</th>
-                        <th>首包 / 末包</th>
+                        <SortHeader :sort="flowSort" :columns="[{ key:'packet_count', label:'总包数' }, { key:'byte_count', label:'总字节' }]" @sort="sortFlows" />
+                        <SortHeader :sort="flowSort" :columns="[{ key:'start_time', label:'首包' }, { key:'end_time', label:'末包' }, { key:'duration', label:'时长' }]" @sort="sortFlows" />
                       </tr>
                     </thead>
                     <tbody>
@@ -1518,11 +1627,13 @@ onUnmounted(() => {
                           ><small>{{ bytes(flow.b_to_a_bytes) }}</small>
                         </td>
                         <td class="numeric total-bytes">
-                          {{ bytes(flow.byte_count) }}
+                          <div>{{ bytes(flow.byte_count) }}</div>
+                          <small>{{ number(flow.packet_count) }} 包</small>
                         </td>
                         <td class="flow-time">
                           <div>{{ date(flow.start_time, true) }}</div>
                           <small>{{ date(flow.end_time, true) }}</small>
+                          <small>{{ Math.max(0, Date.parse(flow.end_time) - Date.parse(flow.start_time)) / 1000 }} 秒</small>
                         </td>
                       </tr>
                     </tbody>
@@ -1543,28 +1654,8 @@ onUnmounted(() => {
                       }}</span
                     ></span
                   >
-                  <div class="pagination">
-                    <button
-                      :disabled="flows.offset === 0 || flowLoading"
-                      aria-label="上一页会话"
-                      @click="run(() => loadFlows(flows.offset - flows.limit))"
-                    >
-                      ‹</button
-                    ><span
-                      >{{ Math.floor(flows.offset / flows.limit) + 1 }} /
-                      {{
-                        Math.max(1, Math.ceil(flows.total / flows.limit))
-                      }}</span
-                    ><button
-                      :disabled="
-                        flows.offset + flows.limit >= flows.total || flowLoading
-                      "
-                      aria-label="下一页会话"
-                      @click="run(() => loadFlows(flows.offset + flows.limit))"
-                    >
-                      ›
-                    </button>
-                  </div>
+                  <PageControls label="会话" :page="flows" :busy="flowLoading" :size="flowSize"
+                    @page="run(() => loadFlows($event))" @size="flowSize = $event; run(() => loadFlows())" />
                 </div>
               </section>
               <div class="analysis-note">
@@ -1582,7 +1673,8 @@ onUnmounted(() => {
               :flow-id="packetFlowId"
               :api-prefix="apiPrefix"
               :query-base="monitorQueryBase"
-              :scope-range="monitorRange"
+              :scope-range="analysisRange"
+              :range-revision="rangeRevision"
               :refresh-tick="scopeTick"
             />
             <CaptureInsights
@@ -1592,7 +1684,8 @@ onUnmounted(() => {
               :api-prefix="apiPrefix"
               :source-name="sourceName"
               :query-base="monitorQueryBase"
-              :scope-range="monitorRange"
+              :scope-range="analysisRange"
+              :range-revision="rangeRevision"
               :refresh-tick="scopeTick"
             />
             <CaptureAlerts
@@ -1601,7 +1694,8 @@ onUnmounted(() => {
               :capture-id="capture.capture_id"
               :api-prefix="apiPrefix"
               :query-base="monitorQueryBase"
-              :scope-range="monitorRange"
+              :scope-range="analysisRange"
+              :range-revision="rangeRevision"
               :refresh-tick="scopeTick"
               @manage-rules="view = 'rules'"
               @evaluated="capture.alert_count = $event"
@@ -1617,6 +1711,7 @@ onUnmounted(() => {
               </h2>
               <p>各批次独立计数，分析结果持久保存</p>
             </div>
+            <button v-if="historySort" class="text-button" @click="sortHistory()">默认顺序</button>
             <button class="button small" @click="run(() => loadHistory())">
               <Icon name="refresh" :size="15" />刷新
             </button>
@@ -1630,9 +1725,9 @@ onUnmounted(() => {
                 <tr>
                   <th>抓包文件</th>
                   <th>来源 / 本机 IP</th>
-                  <th class="numeric">数据包</th>
+                  <SortHeader :sort="historySort" :columns="[{ key:'packet_count', label:'数据包' }]" @sort="sortHistory" />
                   <th class="numeric">双向会话</th>
-                  <th>导入时间</th>
+                  <SortHeader :sort="historySort" :columns="[{ key:'created_at', label:'创建时间' }, { key:'file_size', label:'文件大小' }]" @sort="sortHistory" />
                   <th></th>
                 </tr>
               </thead>
@@ -1663,7 +1758,7 @@ onUnmounted(() => {
                   </td>
                   <td class="numeric">{{ number(item.total_packet_count) }}</td>
                   <td class="numeric">{{ number(item.flow_count) }}</td>
-                  <td>{{ date(item.created_at) }}</td>
+                  <td>{{ date(item.created_at) }}<small v-if="item.analysis_kind !== 'monitor'">{{ bytes(item.file_size) }}</small></td>
                   <td>
                     <button
                       class="text-button"
@@ -1701,26 +1796,8 @@ onUnmounted(() => {
           </div>
           <div class="table-footer">
             <span>共 {{ history.total }} 个批次</span>
-            <div class="pagination">
-              <button
-                :disabled="history.offset === 0"
-                aria-label="上一页批次"
-                @click="run(() => loadHistory(history.offset - history.limit))"
-              >
-                ‹</button
-              ><span
-                >{{ Math.floor(history.offset / history.limit) + 1 }} /
-                {{
-                  Math.max(1, Math.ceil(history.total / history.limit))
-                }}</span
-              ><button
-                :disabled="history.offset + history.limit >= history.total"
-                aria-label="下一页批次"
-                @click="run(() => loadHistory(history.offset + history.limit))"
-              >
-                ›
-              </button>
-            </div>
+            <PageControls label="批次" :page="history" :size="historySize"
+              @page="run(() => loadHistory($event))" @size="historySize = $event; run(() => loadHistory(0))" />
           </div>
         </section>
 
