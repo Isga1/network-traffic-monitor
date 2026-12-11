@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from "vue";
+import { onMounted, onUnmounted, ref, watch } from "vue";
 import Icon from "./AppIcon.vue";
 import {
   request,
@@ -10,7 +10,13 @@ import {
   type Page,
   type TrafficAlert,
 } from "../api";
-const props = defineProps<{ captureId: string; apiPrefix: string }>();
+const props = defineProps<{
+  captureId: string;
+  apiPrefix: string;
+  queryBase?: string;
+  scopeRange?: { start: string; end: string };
+  refreshTick?: number;
+}>();
 const emit = defineEmits<{ manageRules: []; evaluated: [total: number] }>();
 const data = ref<Page<TrafficAlert>>({
     items: [],
@@ -21,7 +27,8 @@ const data = ref<Page<TrafficAlert>>({
   error = ref(""),
   busy = ref(false),
   notice = ref("");
-const root = () => `${props.apiPrefix}/captures/${props.captureId}/alerts`;
+const root = () =>
+  `${props.apiPrefix}${props.queryBase || "/captures/" + props.captureId}/alerts`;
 let disposed = false;
 onUnmounted(() => {
   disposed = true;
@@ -33,7 +40,7 @@ async function load(offset = 0) {
   error.value = "";
   try {
     data.value = await request<Page<TrafficAlert>>(
-      root() + query({ limit: 20, offset }),
+      root() + query({ ...props.scopeRange, limit: 20, offset }),
     );
   } catch (reason) {
     error.value = message(reason);
@@ -60,6 +67,12 @@ async function evaluate() {
   }
 }
 onMounted(() => load());
+watch(
+  () => props.refreshTick,
+  () => {
+    if (props.queryBase && !busy.value) void load(data.value.offset);
+  },
+);
 </script>
 <template>
   <div v-if="error" class="notice error" role="alert">
@@ -86,6 +99,7 @@ onMounted(() => load());
           class="button primary small"
           :disabled="busy"
           @click="evaluate"
+          v-if="!queryBase"
         >
           <Icon name="refresh" :size="15" />按当前规则评估
         </button>

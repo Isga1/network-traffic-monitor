@@ -2,6 +2,40 @@
   min-width: 0;
   padding-bottom: 24px;
 }
+.scope-window {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px 22px;
+  padding: 16px 22px;
+  margin: 16px 0;
+  font-size: 12px;
+  color: #63746b;
+}
+.scope-window label,
+.iteration-form-actions > label,
+.iteration-toolbar label {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.scope-window select,
+.scope-window input[type="datetime-local"] {
+  max-width: 100%;
+  min-width: 0;
+  padding: 9px 10px;
+  border: 1px solid #dce5df;
+  border-radius: 7px;
+  background: white;
+  color: #335747;
+}
+.scope-window input[type="checkbox"],
+.iteration-panel input[type="checkbox"] {
+  accent-color: #187e63;
+  padding: 0;
+}
 .iteration-job-info {
   margin: 18px 24px;
   font-size: 12px;

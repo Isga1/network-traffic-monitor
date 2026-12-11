@@ -9,7 +9,7 @@ import tarfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 
 
 def build(destination):
@@ -22,6 +22,7 @@ def build(destination):
     for name in (
         "requirements.txt",
         "scripts/install-agent.sh",
+        "scripts/bootstrap-agent.sh",
         "scripts/uninstall-agent.sh",
         "scripts/monitor-agent.service",
     ):
@@ -54,6 +55,9 @@ def build(destination):
     digest = hashlib.sha256(target.read_bytes()).hexdigest()
     (destination / (target.name + ".sha256")).write_text(
         f"{digest}  {target.name}\n", encoding="ascii"
+    )
+    (destination / "bootstrap-agent.sh").write_bytes(
+        files["scripts/bootstrap-agent.sh"]
     )
     print(json.dumps({"package": str(target), "sha256": digest, "version": VERSION}))
 

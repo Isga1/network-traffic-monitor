@@ -40,6 +40,9 @@ const props = withDefaults(
     capture: Capture;
     flowId: number | null;
     apiPrefix?: string;
+    queryBase?: string;
+    scopeRange?: { start: string; end: string };
+    refreshTick?: number;
   }>(),
   { apiPrefix: "" },
 );
@@ -348,7 +351,7 @@ async function choose(packet: PacketSummary) {
   bytesError.value = "";
   detailBusy.value = true;
   bytesBusy.value = true;
-  const path = `${props.apiPrefix}/captures/${props.capture.capture_id}/packets/${packet.packet_id}`;
+  const path = `${props.apiPrefix}/captures/${packet.capture_id}/packets/${packet.packet_id}`;
   await Promise.allSettled([
     readPacket(() => request<PacketDetail>(path, { signal }), signal)
       .then((result) => {
@@ -374,7 +377,7 @@ async function choose(packet: PacketSummary) {
       }),
   ]);
 }
-async function load(offset = 0) {
+async function load(offset = 0, preserve = false) {
   const current = ++version;
   if (retry) clearTimeout(retry);
   busy.value = true;
@@ -383,25 +386,31 @@ async function load(offset = 0) {
   unavailable.value = false;
   try {
     const result = await request<Page<PacketSummary>>(
-      `${props.apiPrefix}/captures/${props.capture.capture_id}/packets${query({ ...applied, limit: 20, offset })}`,
+      `${props.apiPrefix}${props.queryBase || "/captures/" + props.capture.capture_id}/packets${query({ ...props.scopeRange, ...applied, start: applied.start || props.scopeRange?.start, end: applied.end || props.scopeRange?.end, limit: 20, offset })}`,
     );
     if (current !== version || disposed) return;
     packets.value = result;
     await nextTick();
     if (current !== version || disposed) return;
-    if (packetList.value) packetList.value.scrollTop = 0;
+    if (packetList.value && !preserve) packetList.value.scrollTop = 0;
     if (
       !result.items.some(
-        (packet) => packet.packet_id === selected.value?.packet_id,
+        (packet) =>
+          packet.packet_id === selected.value?.packet_id &&
+          packet.capture_id === selected.value?.capture_id,
       )
     ) {
-      resetSelection();
-      if (result.items[0]) void choose(result.items[0]);
+      if (!preserve || !selected.value) {
+        resetSelection();
+        if (result.items[0]) void choose(result.items[0]);
+      }
     }
   } catch (reason) {
     if (current !== version || disposed) return;
-    resetSelection();
-    packets.value = { items: [], total: 0, limit: 20, offset: 0 };
+    if (!preserve) {
+      resetSelection();
+      packets.value = { items: [], total: 0, limit: 20, offset: 0 };
+    }
     if (
       reason instanceof APIError &&
       reason.code === "PACKET_INDEX_NOT_READY"
@@ -459,6 +468,13 @@ async function apply(reset = false) {
 watch(
   () => [props.capture.capture_id, props.apiPrefix, props.flowId] as const,
   ([captureId, prefix, value], previous) => {
+    if (
+      previous &&
+      captureId === previous[0] &&
+      prefix === previous[1] &&
+      value === previous[2]
+    )
+      return;
     if (!previous || captureId !== previous[0] || prefix !== previous[1]) {
       version++;
       resetSelection();
@@ -484,6 +500,12 @@ onUnmounted(() => {
   resetSelection();
   if (retry) clearTimeout(retry);
 });
+watch(
+  () => props.refreshTick,
+  () => {
+    if (props.queryBase && !busy.value) void load(packets.value.offset, true);
+  },
+);
 </script>
 <template>
   <section class="panel packets-panel" aria-labelledby="packets-title">
@@ -618,8 +640,12 @@ onUnmounted(() => {
           <tbody>
             <tr
               v-for="packet in packets.items"
-              :key="packet.packet_id"
-              :class="{ selected: selected?.packet_id === packet.packet_id }"
+              :key="packet.capture_id + ':' + packet.packet_id"
+              :class="{
+                selected:
+                  selected?.packet_id === packet.packet_id &&
+                  selected?.capture_id === packet.capture_id,
+              }"
               @click="choose(packet)"
             >
               <td>
@@ -630,6 +656,9 @@ onUnmounted(() => {
                 >
                   {{ packet.packet_id }}
                 </button>
+                <small v-if="queryBase" :title="packet.capture_id">{{
+                  packet.capture_id.slice(0, 8)
+                }}</small>
               </td>
               <td class="packet-time">
                 {{ packetTime(packet)

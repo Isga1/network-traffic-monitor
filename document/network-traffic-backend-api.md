@@ -147,4 +147,36 @@ storage.usage.metadata_accounting 明确区分 table_pages 与 database_active_p
 
 `GET /nodes?refresh=false` 读取后台检查缓存；默认刷新行为兼容 P1。Panel 后台默认每 15 秒检查，节点页定时展示 checked_at。工具 dropped/received/ISB 计数的 null 表示不可用，0 为实测零；不将 skipped_packet_count 当作采集丢包，也不累加可能累计的分段 ISB。
 
+## P2.1.1：统一分析、管理员会话与主动通道（0.6.0 / schema v6）
+
+以下为新增或变化的接口；原 HTTP Agent 接口继续兼容。Panel 的管理 API 使用管理员 Cookie 会话，Agent HTTP 使用独立 Bearer。未配置管理员时，只允许回环客户端开发访问；非回环管理 API 返回 `503 / PANEL_AUTH_NOT_CONFIGURED`。配置后未登录返回 `401 / LOGIN_REQUIRED`。
+
+| 方法 | 路径（前缀 `/api/v1`） | 行为 |
+|---|---|---|
+| GET | `/auth/status` | 公开返回 required、configured |
+| POST | `/auth/login` | password；设置 8 小时 HttpOnly、SameSite=Strict 会话，HTTPS 下 Secure；来源每分钟 5 次尝试 |
+| POST | `/auth/logout` | 撤销当前会话并清除 Cookie |
+| GET | `/captures?include_monitors=true` 或 `/history` | 离线/限时批次与逻辑监控任务的统一历史；物理分段默认隐藏；include_segments=true 可显式读取旧分段批次 |
+| GET | `/analysis/monitors/{job_id}` | 跨已完成分段的统一摘要；start/end 为半开区间、RFC3339，最多 9 位小数 |
+| GET | `/analysis/monitors/{job_id}/packets` | 按时间、capture_id、packet_id 稳定排序；limit 1–200；过滤 IP、端口、协议、包方向、flow_id |
+| GET | `/analysis/monitors/{job_id}/flows` | 在窗口内按双向五元组跨段合计；方向为已知分段发起方向的一致结果，冲突为 unknown |
+| GET | `/analysis/monitors/{job_id}/traffic` | interval_seconds=1/60/3600，direction 可选；只返回保留的观测桶，不生成缺口零值；分页 limit 最大 10000 |
+| GET | `/analysis/monitors/{job_id}/insights` | 复用互斥协议分布、协议层级与远端 Top N；metric=packets/bytes，top_n=1–50；逐包元数据全不可用时 410 |
+| GET | `/analysis/monitors/{job_id}/alerts` | 查询原分段已有告警，保留物理 capture_id，不重新合并或发明检测事件 |
+| GET | `/analysis/monitors/{job_id}/coverage` | 保留层级、元数据部分缺失、可用聚合粒度、原包/元数据/聚合不可用范围及采集缺口 |
+| PUT | `/monitor/jobs/{job_id}/recovery` | on_restart、on_pressure，默认 false，持久化；创建任务也可传 recover_on_restart / recover_on_pressure |
+| POST | `/enrollments` | 新增 transport=http/wss；默认 http 兼容旧客户端；wss 返回可复制 install_command、version 与一次性凭据 |
+| POST | `/enrollments/exchange` | WSS 无需 base_url；仅安装器收到 node_id、agent_token；同一凭据再次兑换为 401 |
+| GET | `/agent-release` | 登录后获取版本、摘要、更新和卸载命令；未配置 PANEL_PUBLIC_URL 或未构建发行文件时明确报错 |
+| GET | `/releases/0.6.0/{filename}` | 公开下载严格白名单：bootstrap-agent.sh、版本 tar.gz、sha256、已配置的公开 panel-ca.pem；不允许任意文件路径 |
+| WS | `/link/agents/{node_id}` | Agent 主动连接，Authorization Bearer；拒绝浏览器 Origin；机器调用 Panel 只允许 GET /link/status |
+
+远程统一查询对应 `/nodes/{node_id}/analysis/monitors/{job_id}[/resource]`，恢复策略对应 `/nodes/{node_id}/monitor/jobs/{job_id}/recovery`。逐包详情、协议树和二进制字节继续使用 `/nodes/{node_id}/captures/{capture_id}/packets/{packet_id}[/bytes]`，禁止将逻辑 job_id 当作物理 capture_id。
+
+统一摘要的 analysis_kind=monitor、monitor_status、coverage 与 analysis_statistics_available 明确区分任务状态和可查询层级。元数据部分过期时，列表/会话仅统计仍可查询记录；总包/字节数可回退到各段仍保留的最细聚合。若聚合也缺失或边界无法由粗粒度精确表达，coverage.totals_available=false，界面显示不可用；不把保留期外的未知值称为零。聚合口径由 totals_from_aggregates 与 aggregate_boundary_uncertain 声明。历史摘要是全任务范围，分析页最近窗口是当前范围，两者可以不同。
+
+WSS RPC 使用 UUID 请求 ID 关联双向并发请求。JSON 请求字段为 type=request、id、method、path、params（键值对数组）、body。响应为二进制帧：4 字节大端 JSON 头长度、JSON 头（id/status/白名单 headers）、原始响应 body。最大 body 32 MiB，每端最多 16 个待响应请求、8 个正在执行请求；心跳 10 秒、WebSocket ping 15 秒，读取超时 45 秒，重连按 1–30 秒退避并加抖动。命令默认 3 秒、查询默认 45 秒，可按现有节点超时设置调整。断线会结束待响应请求，后台任务仍由 Agent 本地管理；创建请求超时后沿用业务 request_id 重试。
+
+接口白名单在 backend/link.py 双端检查；不转发登录、节点登记或任意路径。令牌轮换使用既有持久化日志，WSS 在新凭据提交后重连；响应丢失时可凭待完成凭据核实并恢复。删除节点会关闭通道。Panel 必须单进程运行；持久连接与 Hub 不跨进程共享。
+
 

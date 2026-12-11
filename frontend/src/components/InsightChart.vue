@@ -34,6 +34,7 @@ const props = defineProps<{
   type: "pie" | "bar";
   verticalScroll: boolean;
   filename: string;
+  preserveState?: boolean;
 }>();
 defineEmits<{ exportData: [] }>();
 const plot = ref<HTMLElement | null>(null),
@@ -88,6 +89,12 @@ async function render() {
     return;
   }
   chart ||= echarts.init(plot.value, undefined, { renderer: "canvas" });
+  const oldZoom = props.preserveState
+    ? (
+        chart.getOption()?.dataZoom as
+          { start?: number; end?: number }[] | undefined
+      )?.[0]
+    : undefined;
   const names = props.rows.map((row) => label(row.name));
   const selected = Object.fromEntries(
     props.rows.map((row) => [
@@ -166,6 +173,8 @@ async function render() {
         dataZoom: [
           {
             type: "inside",
+            start: oldZoom?.start ?? 0,
+            end: oldZoom?.end ?? 100,
             yAxisIndex: 0,
             zoomOnMouseWheel: "ctrl",
             moveOnMouseMove: true,
@@ -242,6 +251,7 @@ watch(
 watch(
   () => props.rows,
   () => {
+    if (props.preserveState) return;
     disabled.value = [];
     zoom.value = 1;
     pan.value = { x: 0, y: 0 };

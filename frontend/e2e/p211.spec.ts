@@ -1,0 +1,204 @@
+import { test, expect } from "@playwright/test";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
+test("P2.1.1 自动刷新保留分页、物理报文定位、筛选、字段和布局", async ({
+  page,
+}) => {
+  const ids: string[] = [];
+  for (let i = 0; i < 2; i++) {
+    const response = await page.request.post("/api/v1/imports", {
+      multipart: {
+        file: {
+          name: `p211-${i}.pcapng`,
+          mimeType: "application/octet-stream",
+          buffer: readFileSync(
+            fileURLToPath(
+              new URL(
+                "../../document/testdata/tcp-baseline.pcapng",
+                import.meta.url,
+              ),
+            ),
+          ),
+        },
+        local_ips: "172.18.19.4",
+        source_label: "P211 browser",
+      },
+    });
+    const job = await response.json();
+    await expect
+      .poll(
+        async () =>
+          (
+            await (
+              await page.request.get("/api/v1/imports/" + job.import_id)
+            ).json()
+          ).status,
+      )
+      .toBe("completed");
+    ids.push(
+      (
+        await (
+          await page.request.get("/api/v1/imports/" + job.import_id)
+        ).json()
+      ).capture_id,
+    );
+  }
+  const capture = await (
+    await page.request.get("/api/v1/captures/" + ids[0])
+  ).json();
+  const insights = await (
+    await page.request.get("/api/v1/captures/" + ids[0] + "/insights")
+  ).json();
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  const packetPages = await Promise.all(
+    ids.map(
+      async (id) =>
+        (
+          await (
+            await page.request.get(
+              "/api/v1/captures/" + id + "/packets?limit=20",
+            )
+          ).json()
+        ).items,
+    ),
+  );
+  const monitor = crypto.randomUUID();
+  const coverage = {
+    layers: { L0: 2 },
+    partial_metadata: false,
+    unavailable_ranges: [],
+    unavailable_count: 0,
+    gaps: [],
+    pending: true,
+    latest_analyzed_at: new Date().toISOString(),
+    totals_available: true,
+  };
+  const summary = {
+    ...capture,
+    capture_id: monitor,
+    analysis_kind: "monitor",
+    monitor_status: "running",
+    filename: "P211 unified",
+    coverage,
+  };
+  let refreshes = 0;
+  const packetQueries: URL[] = [];
+  const detailPaths: string[] = [];
+  page.on("request", (r) => {
+    if (/\/packets\/\d+(\/bytes)?$/.test(new URL(r.url()).pathname))
+      detailPaths.push(new URL(r.url()).pathname);
+  });
+  await page.route(/\/api\/v1\/captures\?/, (r) =>
+    r.fulfill({ json: { items: [summary], total: 1, limit: 10, offset: 0 } }),
+  );
+  await page.route("**/api/v1/analysis/monitors/**", async (r) => {
+    const url = new URL(r.request().url()),
+      suffix = url.pathname.split(monitor)[1];
+    if (suffix === "/packets") {
+      packetQueries.push(url);
+      const offset = Number(url.searchParams.get("offset") || 0);
+      return r.fulfill({
+        json: {
+          items: packetPages[offset ? 1 : 0],
+          total: 40,
+          limit: 20,
+          offset,
+          coverage,
+        },
+      });
+    }
+    if (suffix === "/flows" || suffix === "/traffic")
+      return r.fulfill({
+        json: { items: [], total: 0, limit: 10, offset: 0, coverage },
+      });
+    if (suffix === "/insights")
+      return r.fulfill({
+        json: { ...insights, capture_id: monitor, coverage },
+      });
+    refreshes++;
+    return r.fulfill({ json: summary });
+  });
+  await page.goto("/");
+  await expect(page.getByLabel("分析时间范围")).toHaveValue("300");
+  await page.getByRole("tab", { name: /数据包浏览/ }).click();
+  await expect(page.locator(".hex-row").first()).toBeVisible();
+  await page.getByLabel("包筛选协议", { exact: true }).fill("tcp");
+  await page.getByRole("button", { name: "筛选数据包", exact: true }).click();
+  await page.getByRole("button", { name: "下一页数据包", exact: true }).click();
+  await expect(page.locator(".packets-panel .pagination span")).toHaveText(
+    "2 / 2",
+  );
+  await page.getByRole("button", { name: "查看数据包 2", exact: true }).click();
+  await expect(page.locator(".protocol-tree").first()).toBeVisible();
+  await page.locator('.tree-leaf[title="ip.src"]').click();
+  await expect(page.locator(".selected-field")).toContainText("偏移 26");
+  const handle = page.getByRole("separator", {
+    name: "调整协议与字节宽度",
+    exact: true,
+  });
+  await handle.focus();
+  await handle.press("ArrowRight");
+  const width = await handle.getAttribute("aria-valuenow");
+  const before = refreshes,
+    requests = detailPaths.length;
+  await expect.poll(() => refreshes).toBeGreaterThan(before + 1);
+  await expect(page.locator(".packets-panel .pagination span")).toHaveText(
+    "2 / 2",
+  );
+  await expect(page.locator(".selected-field")).toContainText("偏移 26");
+  await expect(handle).toHaveAttribute("aria-valuenow", width!);
+  expect(detailPaths.length).toBe(requests);
+  expect(
+    detailPaths.some(
+      (path) => path.includes(ids[1]!) && path.endsWith("/packets/2/bytes"),
+    ),
+  ).toBe(true);
+  expect(detailPaths.some((path) => path.includes(monitor))).toBe(false);
+  expect(packetQueries.at(-1)?.searchParams.get("offset")).toBe("20");
+  expect(packetQueries.at(-1)?.searchParams.get("protocol")).toBe("tcp");
+  await expect(page.getByLabel("包筛选协议", { exact: true })).toHaveValue(
+    "tcp",
+  );
+  await page.getByLabel("自动刷新分析", { exact: true }).uncheck();
+  const url = packetQueries.at(-1)!;
+  await page.getByLabel("分析时间范围").selectOption("604800");
+  await expect
+    .poll(() => packetQueries.at(-1)?.searchParams.get("start"))
+    .not.toBe(url.searchParams.get("start"));
+  await page.getByLabel("自动刷新分析", { exact: true }).check();
+  await page.getByLabel("分析时间范围").selectOption("custom");
+  await page
+    .getByLabel("工作区开始时间", { exact: true })
+    .fill("2026-12-11T00:00");
+  await page
+    .getByLabel("工作区结束时间（不含）", { exact: true })
+    .fill("2026-12-11T01:00");
+  await page
+    .getByRole("button", { name: "应用工作区时间", exact: true })
+    .click();
+  await expect
+    .poll(() => packetQueries.at(-1)?.searchParams.get("start"))
+    .toBe("2026-12-10T16:00:00.000Z");
+  await page
+    .getByRole("tab", { name: "协议分布与 Top N", exact: true })
+    .click();
+  await expect(
+    page.getByRole("img", { name: "互斥协议分布 饼图", exact: true }),
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: "放大互斥协议分布", exact: true })
+    .click();
+  const legend = page
+    .getByLabel("互斥协议分布图例", { exact: true })
+    .getByRole("button", { name: /^TCP/ });
+  await legend.click();
+  const chartBefore = refreshes;
+  await expect.poll(() => refreshes).toBeGreaterThan(chartBefore + 1);
+  await expect(legend).toHaveAttribute("aria-pressed", "false");
+  await expect(
+    page.locator(".insight-chart").first().locator(".chart-actions"),
+  ).toContainText("125%");
+  expect(errors).toEqual([]);
+});

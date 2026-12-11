@@ -31,6 +31,8 @@ class StartMonitor(BaseModel):
     profile: str = Field(default="all", min_length=1, max_length=64)
     local_ips: list[str] | None = Field(default=None, max_length=64)
     source_label: str = Field(default="", max_length=120)
+    recover_on_restart: bool = False
+    recover_on_pressure: bool = False
 
 
 def publish_segment(connection, capture_id):
@@ -166,6 +168,9 @@ class MonitorService:
                 json.loads(row["tool_statistics"]) if row["tool_statistics"] else None
             ),
             "events": events,
+            "recovery_policy": json.loads(row["recovery_policy"]),
+            "resume_attempts": row["resume_attempts"],
+            "next_resume_at": utc(row["next_resume_at"]),
             "error": (
                 {"code": row["error_code"], "message": row["error_message"]}
                 if row["error_code"]
@@ -174,15 +179,19 @@ class MonitorService:
         }
 
     def event(self, job_id, kind, message, ended=None):
+        started = min(time.time(), ended) if ended is not None else time.time()
         with self.database.connect() as connection:
             connection.execute(
                 "INSERT INTO monitor_events (monitor_id,kind,started_at,ended_at,message) VALUES (?,?,?,?,?)",
-                (job_id, kind, time.time(), ended, message),
+                (job_id, kind, started, ended, message),
             )
 
     def create(self, body):
         params = body.model_dump(mode="json")
         params.pop("request_id")
+        for key in ("recover_on_restart", "recover_on_pressure"):
+            if not params[key]:
+                params.pop(key)
         if params["local_ips"] is not None:
             params["local_ips"] = sorted({normalize_ip(v) for v in params["local_ips"]})
         canonical = json.dumps(params, sort_keys=True)
@@ -226,6 +235,18 @@ class MonitorService:
                         json.dumps(local_ips),
                         body.source_label,
                         time.time(),
+                    ),
+                )
+                connection.execute(
+                    "UPDATE monitor_jobs SET recovery_policy=? WHERE id=?",
+                    (
+                        json.dumps(
+                            {
+                                "on_restart": body.recover_on_restart,
+                                "on_pressure": body.recover_on_pressure,
+                            }
+                        ),
+                        job_id,
                     ),
                 )
             self._launch(job_id)
@@ -384,14 +405,19 @@ class MonitorService:
         self.imports.submit(capture_id, relative, json.loads(row["local_ips"])).result()
         with self.database.connect() as connection:
             capture = connection.execute(
-                "SELECT status,error_message FROM captures WHERE id=?", (capture_id,)
+                "SELECT status,error_message,error_code FROM captures WHERE id=?",
+                (capture_id,),
             ).fetchone()
             if capture["status"] != "completed":
                 connection.execute(
                     "UPDATE monitor_segments SET status='failed',error=? WHERE id=?",
                     (capture["error_message"], segment_id),
                 )
-                control["reason"] = "analysis_failed"
+                control["reason"] = (
+                    "metadata_pressure"
+                    if capture["error_code"] == "METADATA_QUOTA_EXCEEDED"
+                    else "analysis_failed"
+                )
                 control["stop"].set()
         if capture["status"] != "completed":
             self.event(job_id, "gap", "分段解析失败，未计入统计", time.time())
@@ -490,8 +516,8 @@ class MonitorService:
                 )
                 with self.database.connect() as connection:
                     connection.execute(
-                        "UPDATE monitor_jobs SET status='running',started_at=COALESCE(started_at,?),process_starts=process_starts+1 WHERE id=?",
-                        (time.time(), job_id),
+                        "UPDATE monitor_jobs SET status='running',started_at=COALESCE(started_at,?),epoch_started_at=?,process_starts=process_starts+1 WHERE id=?",
+                        (time.time(), time.time(), job_id),
                     )
 
                 def read_closed():
@@ -660,12 +686,91 @@ class MonitorService:
                 control["stop"].set()
         self.executor.shutdown(wait=True)
 
+    def recovery_tick(self, now=None):
+        now = time.time() if now is None else now
+        with self.database.connect() as c:
+            c.execute(
+                "UPDATE monitor_jobs SET resume_attempts=0,next_resume_at=NULL WHERE status='running' AND epoch_started_at<?",
+                (now - 60,),
+            )
+            jobs = c.execute(
+                "SELECT * FROM monitor_jobs WHERE status IN ('paused','interrupted')"
+            ).fetchall()
+        for job in jobs:
+            policy = json.loads(job["recovery_policy"])
+            reason = job["pause_reason"]
+            restart = (
+                job["status"] == "interrupted"
+                and reason == "service_restart"
+                and policy.get("on_restart")
+            )
+            pressure = reason in (
+                "storage_pressure",
+                "disk_watermark",
+                "queue_pressure",
+                "metadata_pressure",
+            ) and policy.get("on_pressure")
+            if not (restart or pressure) or (job["next_resume_at"] or 0) > now:
+                continue
+            with self.lock:
+                control = self.controls.get(job["id"])
+                if control and not control["done"].is_set():
+                    continue
+            budget = (
+                self.settings.monitor_queue_size + 5
+            ) * self.settings.monitor_segment_bytes
+            self.storage.maintain(budget)
+            disk = self.storage.disk()
+            usage = self.storage.usage()
+            quota = self.storage.policy()
+            safe = (
+                disk["free_ratio"] >= 0.18
+                and disk["free_bytes"] >= int(1.25 * 1024**3)
+                and usage["accounted_bytes"] + budget <= quota.raw_quota_bytes
+                and self.storage.metadata_bytes() < quota.metadata_quota_bytes * 0.8
+            )
+            checks = job["healthy_checks"] + 1 if safe else 0
+            with self.database.connect() as c:
+                c.execute(
+                    "UPDATE monitor_jobs SET healthy_checks=? WHERE id=?",
+                    (checks, job["id"]),
+                )
+            if checks < 2:
+                continue
+            try:
+                self.action(job["id"], "resume")
+                self.event(job["id"], "auto_resume", "按已配置策略自动恢复采集", now)
+            except APIError as error:
+                if error.code == "CAPTURE_BUSY":
+                    continue
+            attempts = job["resume_attempts"] + 1
+            with self.database.connect() as c:
+                c.execute(
+                    "UPDATE monitor_jobs SET resume_attempts=?,next_resume_at=?,healthy_checks=0 WHERE id=?",
+                    (attempts, now + min(300, 5 * 2 ** min(attempts, 6)), job["id"]),
+                )
+
 
 def create_monitor_router(app):
     router = APIRouter(prefix="/api/v1/monitor/jobs", tags=["持续监控"])
 
     def service():
         return app.state.monitor
+
+    class RecoveryPolicy(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        on_restart: bool = False
+        on_pressure: bool = False
+
+    @router.put("/{job_id}/recovery")
+    def recovery(job_id: UUID, body: RecoveryPolicy):
+        service().get(job_id)
+        with app.state.database.connect() as c:
+            c.execute(
+                "UPDATE monitor_jobs SET recovery_policy=?,healthy_checks=0 WHERE id=?",
+                (body.model_dump_json(), str(job_id)),
+            )
+        return service().summary(service().get(job_id))
 
     @router.post("", status_code=202)
     def start(body: StartMonitor):

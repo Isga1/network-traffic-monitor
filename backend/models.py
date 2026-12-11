@@ -30,15 +30,19 @@ class ImportStatus(BaseModel):
 
 
 class CaptureSummary(BaseModel):
-    traffic_resolutions:list[int]=Field(default_factory=lambda:[1,60,3600])
+    analysis_kind: str = "capture"
+    monitor_status: str | None = None
+    coverage: dict | None = None
+    analysis_statistics_available: bool = True
+    traffic_resolutions: list[int] = Field(default_factory=lambda: [1, 60, 3600])
     raw_layer: str | None = None
     raw_snaplen: int | None = None
     metadata_available: bool = True
     monitor_id: str | None = None
     segment_index: int | None = None
-    flow_identity: str = 'batch_bidirectional_five_tuple'
+    flow_identity: str = "batch_bidirectional_five_tuple"
     tool_statistics: dict | None = None
-    protected_until:str|None=None
+    protected_until: str | None = None
     capture_id: str
     import_id: str
     filename: str
@@ -50,7 +54,9 @@ class CaptureSummary(BaseModel):
     raw_available: bool
     removal_pending: bool = False
     removal_mode: Literal["raw", "batch"] | None = None
-    packet_index_status: Literal["pending", "indexing", "ready", "unavailable", "failed"]
+    packet_index_status: Literal[
+        "pending", "indexing", "ready", "unavailable", "failed"
+    ]
     packet_index_error: str | None
     status: ImportState
     created_at: str

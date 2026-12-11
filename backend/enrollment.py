@@ -5,6 +5,7 @@ import hashlib
 import json
 import secrets
 import time
+from typing import Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter
@@ -16,12 +17,13 @@ from .http_utils import APIError, utc
 class EnrollmentBody(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     name: str = Field(min_length=1, max_length=80)
+    transport: Literal["http", "wss"] = "http"
 
 
 class ExchangeBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     enrollment_token: str = Field(min_length=24, max_length=128)
-    base_url: HttpUrl
+    base_url: HttpUrl | None = None
 
 
 class RotateBody(BaseModel):
@@ -62,6 +64,14 @@ def create_enrollment_router(app):
 
     @router.post("/enrollments", status_code=201)
     def enrollment(body: EnrollmentBody):
+        info = None
+        if body.transport == "wss":
+            from .releases import release_info, install_command
+
+            info = release_info(settings)
+            install_command(
+                settings, info
+            )  # Validate deployment before issuing a token.
         token = secrets.token_urlsafe(32)
         now = time.time()
         enrollment_id = str(uuid4())
@@ -80,13 +90,14 @@ def create_enrollment_router(app):
                     409, "ENROLLMENT_LIMIT", "未消费注册凭据过多，请等待过期"
                 )
             connection.execute(
-                "INSERT INTO enrollment_tokens (id,token_hash,name,created_at,expires_at) VALUES (?,?,?,?,?)",
+                "INSERT INTO enrollment_tokens (id,token_hash,name,created_at,expires_at,transport) VALUES (?,?,?,?,?,?)",
                 (
                     enrollment_id,
                     hashlib.sha256(token.encode()).hexdigest(),
                     body.name,
                     now,
                     now + 600,
+                    body.transport,
                 ),
             )
         return {
@@ -94,11 +105,18 @@ def create_enrollment_router(app):
             "enrollment_token": token,
             "expires_at": utc(now + 600),
             "one_time": True,
+            **(
+                {
+                    "install_command": install_command(settings, info, token),
+                    "version": info["version"],
+                }
+                if info
+                else {}
+            ),
         }
 
     @router.post("/enrollments/exchange", status_code=201)
     def exchange(body: ExchangeBody):
-        address = node_url(body.base_url, settings)
         now = time.time()
         agent_token = secrets.token_urlsafe(48)
         node_id = str(uuid4())
@@ -114,6 +132,12 @@ def create_enrollment_router(app):
                     "ENROLLMENT_INVALID",
                     "注册凭据无效、已使用或已过期，请生成新的凭据",
                 )
+            if row["transport"] == "wss":
+                address = "wss://channel/" + node_id
+            elif body.base_url:
+                address = node_url(body.base_url, settings)
+            else:
+                raise APIError(422, "NODE_URL_REQUIRED", "HTTP 节点需要管理地址")
             if connection.execute("SELECT COUNT(*) FROM nodes").fetchone()[0] >= 50:
                 raise APIError(409, "NODE_LIMIT_EXCEEDED", "最多登记 50 个节点")
             if connection.execute(
@@ -121,15 +145,28 @@ def create_enrollment_router(app):
             ).fetchone():
                 raise APIError(409, "NODE_EXISTS", "该节点地址已登记")
             connection.execute(
-                "INSERT INTO nodes (id,name,base_url,token,created_at) VALUES (?,?,?,?,?)",
-                (node_id, row["name"], address, agent_token, now),
+                "INSERT INTO nodes (id,name,base_url,token,created_at,transport,installation_status) VALUES (?,?,?,?,?,?,?)",
+                (
+                    node_id,
+                    row["name"],
+                    address,
+                    agent_token,
+                    now,
+                    row["transport"],
+                    "enrolled",
+                ),
             )
             connection.execute(
                 "UPDATE enrollment_tokens SET used_at=?,node_id=? WHERE id=?",
                 (now, node_id, row["id"]),
             )
         # This is the bootstrap client, not a browser node-management response.
-        return {"node_id": node_id, "agent_token": agent_token, "version": "0.5.0"}
+        return {
+            "node_id": node_id,
+            "agent_token": agent_token,
+            "version": "0.6.0",
+            "transport": row["transport"],
+        }
 
     rotation_locks = {}
 
@@ -182,6 +219,12 @@ def create_enrollment_router(app):
                     "UPDATE credential_rotations SET state='completed' WHERE id=?",
                     (rotation_id,),
                 )
+            if node["transport"] == "wss":
+                await app.state.links.disconnect(node_id)
+                for _ in range(50):
+                    await asyncio.sleep(0.1)
+                    if node_id in app.state.links.connections:
+                        break
             await app.state.gateway.probe(app.state.gateway.get(node_id))
         return {
             "rotated": True,

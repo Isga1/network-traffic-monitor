@@ -5,6 +5,7 @@ const props = defineProps<{
   points: TrafficPoint[];
   metric: "bytes" | "packets";
   intervalSeconds?: number;
+  respectGaps?: boolean;
 }>();
 const unit = computed(() =>
   props.intervalSeconds === 60
@@ -38,14 +39,24 @@ const values = computed(() =>
   ),
 );
 const maximum = computed(() => Math.max(1, ...values.value) * 1.15);
-const x = (index: number) =>
-  left + (index / Math.max(1, props.points.length - 1)) * (right.value - left);
+const x = (index: number) => {
+  const ratio = props.respectGaps
+    ? (Date.parse(props.points[index]?.bucket_start || "") -
+        Date.parse(props.points[0]?.bucket_start || "")) /
+      Math.max(
+        1000,
+        Date.parse(props.points.at(-1)?.bucket_start || "") -
+          Date.parse(props.points[0]?.bucket_start || ""),
+      )
+    : index / Math.max(1, props.points.length - 1);
+  return left + ratio * (right.value - left);
+};
 const y = (value: number) => bottom - (value / maximum.value) * (bottom - top);
 const line = computed(() =>
   values.value
     .map(
       (value, index) =>
-        `${index ? "L" : "M"}${x(index).toFixed(2)},${y(value).toFixed(2)}`,
+        `${index && (!props.respectGaps || Date.parse(props.points[index]!.bucket_start) - Date.parse(props.points[index - 1]!.bucket_start) <= (props.intervalSeconds || 1) * 1000) ? "L" : "M"}${x(index).toFixed(2)},${y(value).toFixed(2)}`,
     )
     .join(" "),
 );
@@ -62,10 +73,33 @@ const labels = computed(() => {
 const active = computed(() =>
   hovered.value !== null ? props.points[hovered.value] : null,
 );
+const isolated = computed(() =>
+  props.points
+    .map((_, i) => i)
+    .filter((i) => {
+      if (!props.respectGaps) return props.points.length === 1;
+      const stamp = Date.parse(props.points[i]!.bucket_start),
+        gap = (props.intervalSeconds || 1) * 1000;
+      return (
+        (!i || stamp - Date.parse(props.points[i - 1]!.bucket_start) > gap) &&
+        (i === props.points.length - 1 ||
+          Date.parse(props.points[i + 1]!.bucket_start) - stamp > gap)
+      );
+    }),
+);
 function move(event: PointerEvent) {
   const rect = (event.currentTarget as SVGElement).getBoundingClientRect();
   const position =
     ((event.clientX - rect.left) / rect.width) * chartWidth.value;
+  if (props.respectGaps) {
+    let closest = 0;
+    props.points.forEach((_, i) => {
+      if (Math.abs(x(i) - position) < Math.abs(x(closest) - position))
+        closest = i;
+    });
+    hovered.value = closest;
+    return;
+  }
   hovered.value = Math.max(
     0,
     Math.min(
@@ -131,7 +165,7 @@ function keyboard(event: KeyboardEvent) {
           }}
         </text>
       </g>
-      <path :d="area" fill="url(#traffic-fill)" />
+      <path v-if="!respectGaps" :d="area" fill="url(#traffic-fill)" />
       <path
         :d="line"
         fill="none"
@@ -140,9 +174,11 @@ function keyboard(event: KeyboardEvent) {
         stroke-linejoin="round"
       />
       <circle
-        v-if="points.length === 1"
-        :cx="left"
-        :cy="y(values[0] || 0)"
+        v-for="index in isolated"
+        :key="index"
+        class="observed-point"
+        :cx="x(index)"
+        :cy="y(values[index] || 0)"
         r="3"
         fill="#188665"
       />

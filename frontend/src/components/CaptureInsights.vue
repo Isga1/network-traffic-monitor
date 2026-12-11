@@ -12,8 +12,21 @@ import {
   type InsightCount,
 } from "../api";
 const props = withDefaults(
-  defineProps<{ captureId: string; apiPrefix?: string; sourceName: string }>(),
+  defineProps<{
+    captureId: string;
+    apiPrefix?: string;
+    sourceName: string;
+    queryBase?: string;
+    scopeRange?: { start: string; end: string };
+    refreshTick?: number;
+  }>(),
   { apiPrefix: "" },
+);
+watch(
+  () => props.refreshTick,
+  () => {
+    if (props.queryBase && !busy.value) void load(true);
+  },
 );
 const data = ref<CaptureInsights | null>(null),
   busy = ref(false),
@@ -34,16 +47,16 @@ const filters = reactive({
 let generation = 0,
   disposed = false,
   controller: AbortController | undefined;
-async function load() {
+async function load(preserve = false) {
   const version = ++generation;
   controller?.abort();
   controller = new AbortController();
   busy.value = true;
   error.value = "";
-  data.value = null;
+  if (!preserve) data.value = null;
   try {
     const result = await request<CaptureInsights>(
-      `${props.apiPrefix}/captures/${props.captureId}/insights${query({ ...applied, metric: metric.value, top_n: topN.value })}`,
+      `${props.apiPrefix}${props.queryBase || "/captures/" + props.captureId}/insights${query({ ...props.scopeRange, ...applied, start: applied.start || props.scopeRange?.start, end: applied.end || props.scopeRange?.end, metric: metric.value, top_n: topN.value })}`,
       {
         signal: AbortSignal.any([
           controller.signal,
@@ -190,7 +203,7 @@ onUnmounted(() => {
           <h2>协议分布与远端排行</h2>
           <p>每个包只计入一个协议类别；字节统一使用原始帧长度。</p>
         </div>
-        <button class="button small" :disabled="busy" @click="load">
+        <button class="button small" :disabled="busy" @click="load()">
           <Icon name="refresh" :size="14" />刷新统计
         </button>
       </div>
@@ -268,13 +281,16 @@ onUnmounted(() => {
         Ctrl＋滚轮缩放和滑块平移。图例支持点击或键盘切换，PNG 导出完整图表。
       </p>
     </section>
-    <div v-if="busy" class="panel empty" role="status">
+    <div v-if="busy && !data" class="panel empty" role="status">
       <span class="spinner" />正在汇总当前批次…
     </div>
-    <div v-else-if="error" class="notice error" role="alert">
-      {{ error }}<button class="text-button" @click="load">重试统计</button>
+    <div v-else-if="error && !data" class="notice error" role="alert">
+      {{ error }}<button class="text-button" @click="load()">重试统计</button>
     </div>
     <template v-else-if="data">
+      <p v-if="error" class="notice error" role="alert">
+        {{ error }}；当前仍显示上次查询结果。
+      </p>
       <div class="insight-summary" role="status">
         当前统计 {{ number(data.total_packet_count) }} 包 /
         {{ bytes(data.total_byte_count)
@@ -302,6 +318,7 @@ onUnmounted(() => {
         <InsightChart
           v-for="section in sections"
           :key="section.key"
+          :preserve-state="Boolean(queryBase)"
           :title="section.title"
           :context="`${sourceName} · 批次 ${captureId.slice(0, 8)}`"
           :rows="section.rows"

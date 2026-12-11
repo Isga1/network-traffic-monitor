@@ -218,16 +218,19 @@ test("P2.1 实时累计、暂停恢复及节点切换隔离", async ({ page }) =
   ).toBe(true);
 });
 
-test("P2.1 安装注册凭据可生成和隐藏", async ({ page }) => {
+test("P2.1.1 一键安装命令可生成和隐藏", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "节点管理", exact: true }).click();
   await page.getByLabel("安装节点名称", { exact: true }).fill("浏览器安装验收");
   await page
-    .getByRole("button", { name: "生成一次性注册凭据", exact: true })
+    .getByRole("button", { name: "生成一键安装命令", exact: true })
     .click();
-  await expect(page.locator(".bootstrap-token")).toHaveText(
-    /^[A-Za-z0-9_-]{40,}$/,
+  await expect(page.getByLabel("一键安装命令")).toHaveValue(
+    /sudo bash -c.*bootstrap-agent.sh/,
   );
-  await page.getByRole("button", { name: "隐藏凭据", exact: true }).click();
-  await expect(page.locator(".bootstrap-token")).toHaveCount(0);
+  const command = await page.getByLabel("一键安装命令").inputValue();
+  expect(command.includes("--enrollment")).toBe(true);
+  expect(command.includes("--advertise")).toBe(false);
+  await page.getByRole("button", { name: "隐藏命令", exact: true }).click();
+  await expect(page.getByLabel("一键安装命令")).toHaveCount(0);
 });

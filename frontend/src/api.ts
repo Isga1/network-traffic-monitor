@@ -1,11 +1,16 @@
 export type Direction = "inbound" | "outbound" | "unknown";
 export interface Page<T> {
+  coverage?: AnalysisCoverage;
   items: T[];
   total: number;
   limit: number;
   offset: number;
 }
 export interface Capture {
+  analysis_kind?: "capture" | "monitor";
+  monitor_status?: string | null;
+  analysis_statistics_available?: boolean;
+  coverage?: AnalysisCoverage | null;
   traffic_resolutions?: number[];
   raw_layer?: string | null;
   raw_snaplen?: number | null;
@@ -42,6 +47,28 @@ export interface Capture {
   analyzed_byte_count: number;
   flow_count: number;
   alert_count: number;
+}
+export interface AnalysisCoverage {
+  totals_available?: boolean;
+  totals_from_aggregates?: boolean;
+  aggregate_resolutions?: number[];
+  layers: Record<string, number>;
+  partial_metadata: boolean;
+  unavailable_ranges: {
+    start: string | null;
+    end: string | null;
+    kind: string;
+    reason: string;
+  }[];
+  unavailable_count: number;
+  gaps: {
+    id: number;
+    started_at: string | null;
+    ended_at: string | null;
+    message: string;
+  }[];
+  pending: boolean;
+  latest_analyzed_at: string | null;
 }
 export interface ImportJob {
   import_id: string;
@@ -158,6 +185,8 @@ export class APIError extends Error {
 async function checked(response: Response): Promise<Response> {
   if (!response.ok) {
     const body = await response.json();
+    if (response.status === 401 && body.error?.code === "LOGIN_REQUIRED")
+      window.dispatchEvent(new Event("monitor-login-required"));
     const detail = body.error?.details
       ?.map(
         (item: { field: string; message: string }) =>
@@ -195,6 +224,9 @@ export interface Health {
   };
 }
 export interface NodeInfo {
+  transport?: "http" | "wss";
+  agent_version?: string | null;
+  installation_status?: string | null;
   node_id: string;
   name: string;
   base_url: string;

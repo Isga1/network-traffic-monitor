@@ -1,10 +1,10 @@
 # 基于 Python 和 Wireshark 的网络流量分析与异常检测系统
 
-已完成 P0 至 **P2.1**：离线分析、独立 Agent 与持续采集、实时曲线、多节点与阈值告警、分层存储、Linux 安装器、批次清理、字段与字节联动、可调整工作区、协议分布与 Top N 图表。Vue 3 + TypeScript 提供中文面板，Python + FastAPI 调用 dumpcap / TShark，各实例独立保存 SQLite 与原包。当前前后端版本 **0.5.0**，SQLite schema **v5**。
+已完成 P0 至 **P2.1.1**：离线分析、持续采集与跨分段分析工作区、WSS 主动连接、一键安装与更新、管理登录、自动恢复、多节点阈值告警、分层存储、字段与字节联动及协议分布图表。Vue 3 + TypeScript 提供中文面板，Python + FastAPI 调用 dumpcap / TShark，各实例独立保存 SQLite 与原包。当前前后端版本 **0.6.0**，SQLite schema **v6**。
 
 需求依据：[开发工作表](document/network-traffic-workplan.md)、[接口设计](document/network-traffic-backend-api.md)。交付记录：[P0](document/p0-delivery.md)、[P0.5](document/p05-delivery.md)、[P1](document/p1-delivery.md)。三期规则范围已确认采用 Web/API 管理每秒包数、字节数及包方向阈值；应用层请求聚合、邮件和 webhook 后续扩展。
 
-本次按[下一轮工作表](document/next-iteration-workplan.md)交付 **P2.1**，详见 [P2.1 交付与验收](document/p21-delivery.md)及 [Agent 安装与运维](document/p21-installation.md)。扫描/TCP 状态检测、跨事件告警聚合和面板认证留在 P2.2。
+本次按[下一轮工作表](document/next-iteration-workplan.md)交付 **P2.1.1**，详见 [P2.1.1 交付与验收](document/p211-delivery.md)及 [WSS 安装与运维](document/p211-installation.md)。扫描/TCP 状态检测、跨事件告警聚合仍留在 P2.2。
 
 此前 [P2.0](document/p20-delivery.md) 与 [P2.0.1](document/p201-delivery.md) 的图表、清理、自动匹配和 Hover 行为继续保留。
 
@@ -38,7 +38,9 @@ Linux 使用 `python3 -m venv .venv` 和 `.venv/bin/python`；通过系统包管
 
 ## 部署与连接 Agent
 
-优先以 Docker 运行面板，在被采集主机裸机运行 Agent。Agent 需要 Wireshark 的 dumpcap、TShark 和本机抓包权限；Windows 使用 Npcap，Linux 为服务账户配置本机 dumpcap 所需权限。面板只调用 Agent HTTP API，不需要节点 SSH 或抓包权限。
+新 Linux 节点优先使用面板“节点管理”中的一键安装命令：先按 [部署说明](document/p211-installation.md)配置面板管理员密码、HTTPS 和可访问的 `PANEL_PUBLIC_URL`，运行 `python scripts/build-agent-release.py` 构建发行文件，然后在页面生成并执行安装命令。Agent 自动登记并主动建立 WSS 连接，无需 Agent 入站端口、独立证书、回连地址或 SSH 转发。原包与数据库保存在 Agent 本机。持续监控可直接打开统一分析工作区，并配置重启、压力解除后的自动恢复。
+
+面板通过 NodeGateway 查询 WSS 或 HTTP 节点，不需要节点 SSH 或抓包权限。已有 HTTP 节点可继续使用以下方式。Agent 需要 dumpcap、TShark 和本机抓包权限；Windows 使用 Npcap。
 
 在每台 Agent 主机设置独立令牌，使用单独的数据目录：
 
@@ -218,11 +220,14 @@ curl.exe http://127.0.0.1:8765/api/v1/captures
 
 ## Docker
 
-```powershell
-docker compose up --build -d
+首次启动前先构建镜像并设置管理员密码（至少 12 字符），再执行 `docker compose up -d`：
+
+```bash
+docker compose build
+docker compose run --rm --no-deps --entrypoint python panel -c "import os,getpass,pathlib; os.umask(0o077); p=getpass.getpass('Admin password (12+ characters): '); assert 12<=len(p)<=1024; pathlib.Path('/app/data/admin-password').write_text(p)"
 ```
 
-镜像包含前端、后端和 TShark，以普通用户运行；访问 `http://127.0.0.1:8765`。命名卷 `monitor-data` 保存数据库和原包，容器重建后继续保留。当前交付按本机访问配置，登录方案留待后续确定。
+镜像包含前端、后端、TShark 和 Agent 发行文件，以普通用户运行；访问 `http://127.0.0.1:8765` 后登录。命名卷 `monitor-data` 保存数据库、密码文件和原包。对外部署需另行配置 HTTPS，并设置环境变量 `PANEL_PUBLIC_URL`；健康检查使用公开的认证状态接口。Docker 构建和运行需在具备 Docker Engine 的环境验证。
 
 ## 测试
 

@@ -11,8 +11,14 @@ import {
 } from "../api";
 import LiveTrafficChart from "./LiveTrafficChart.vue";
 const props = defineProps<{ apiPrefix: string }>();
-const emit = defineEmits<{ openCapture: [captureId: string] }>();
+const emit = defineEmits<{
+  openCapture: [captureId: string];
+  openMonitor: [jobId: string];
+}>();
 interface Job {
+  recovery_policy: { on_restart?: boolean; on_pressure?: boolean };
+  resume_attempts: number;
+  next_resume_at: string | null;
   interface?: string;
   profile?: string;
   source_label?: string;
@@ -64,6 +70,8 @@ const form = reactive({
   profile: "all",
   local_ips: "",
   source_label: "",
+  recover_on_restart: false,
+  recover_on_pressure: false,
 });
 const active = computed(() =>
   jobs.value.some((j) =>
@@ -182,6 +190,26 @@ async function choose() {
   points.value = [];
   await refresh();
 }
+async function setRecovery(key: "on_restart" | "on_pressure", value: boolean) {
+  if (!job.value) return;
+  busy.value = true;
+  error.value = "";
+  try {
+    await request(
+      props.apiPrefix + "/monitor/jobs/" + job.value.job_id + "/recovery",
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...job.value.recovery_policy, [key]: value }),
+      },
+    );
+    await refresh();
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : "保存恢复策略失败";
+  } finally {
+    busy.value = false;
+  }
+}
 onMounted(async () => {
   if (!props.apiPrefix) return;
   try {
@@ -259,6 +287,20 @@ onUnmounted(() => {
           :disabled="active"
       /></label>
       <div class="iteration-form-actions">
+        <label
+          ><input
+            v-model="form.recover_on_restart"
+            type="checkbox"
+            :disabled="active"
+          />服务重启后自动恢复</label
+        >
+        <label
+          ><input
+            v-model="form.recover_on_pressure"
+            type="checkbox"
+            :disabled="active"
+          />压力解除后自动恢复</label
+        >
         <button
           class="button primary"
           :disabled="busy || active || !form.interface"
@@ -282,6 +324,45 @@ onUnmounted(() => {
       </select></label
     >
     <template v-if="job">
+      <div class="iteration-toolbar" aria-label="自动恢复策略">
+        <label
+          ><input
+            type="checkbox"
+            :checked="job.recovery_policy?.on_restart"
+            :disabled="busy"
+            @change="
+              setRecovery(
+                'on_restart',
+                ($event.target as HTMLInputElement).checked,
+              )
+            "
+          />服务重启后自动恢复</label
+        >
+        <label
+          ><input
+            type="checkbox"
+            :checked="job.recovery_policy?.on_pressure"
+            :disabled="busy"
+            @change="
+              setRecovery(
+                'on_pressure',
+                ($event.target as HTMLInputElement).checked,
+              )
+            "
+          />压力解除后自动恢复</label
+        >
+        <span class="muted"
+          >手动暂停或停止后保持停止；连续两次通过恢复水位检查才重试，失败时退避。</span
+        >
+      </div>
+      <div class="iteration-toolbar">
+        <button
+          class="button primary small"
+          @click="emit('openMonitor', job.job_id)"
+        >
+          打开统一分析工作区</button
+        ><span class="muted">跨分段查询会话、报文、协议和告警</span>
+      </div>
       <p class="iteration-job-info">
         当前任务 {{ job.source_label || job.job_id.slice(0, 8) }} · 网卡
         {{ job.interface || "—" }} · 预设 {{ job.profile || "—" }}

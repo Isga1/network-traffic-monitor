@@ -7,6 +7,8 @@ services:
       - monitor-data:/app/data
     environment:
       MONITOR_MODE: "panel"
+      PANEL_ADMIN_PASSWORD_FILE: "/app/data/admin-password"
+      PANEL_PUBLIC_URL: "${PANEL_PUBLIC_URL:-}"
       MAX_UPLOAD_BYTES: "134217728"
       RAW_QUOTA_BYTES: "2147483648"
       ANALYSIS_TIMEOUT_SECONDS: "300"

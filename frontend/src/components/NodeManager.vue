@@ -23,6 +23,7 @@ const nodes = ref<NodeInfo[]>([]),
   busy = ref(false),
   saveBusy = ref(false);
 const nodeForm = reactive({ name: "", base_url: "", token: "" }),
+  editingTransport = ref<"http" | "wss">("http"),
   editing = ref(""),
   showForm = ref(false);
 const options = ref<CaptureOptions | null>(null),
@@ -157,6 +158,7 @@ function fillIps() {
       ?.addresses.join(", ") || "";
 }
 function edit(node?: NodeInfo) {
+  editingTransport.value = node?.transport || "http";
   editing.value = node?.node_id || "";
   Object.assign(nodeForm, {
     name: node?.name || "",
@@ -171,8 +173,12 @@ async function saveNode() {
   try {
     const body = {
       name: nodeForm.name,
-      base_url: nodeForm.base_url,
-      ...(nodeForm.token ? { token: nodeForm.token } : {}),
+      ...(editingTransport.value === "http"
+        ? {
+            base_url: nodeForm.base_url,
+            ...(nodeForm.token ? { token: nodeForm.token } : {}),
+          }
+        : {}),
     };
     const saved = await request<NodeInfo>(
       editing.value ? `/nodes/${editing.value}` : "/nodes",
@@ -329,14 +335,14 @@ onUnmounted(() => {
           required
           maxlength="80"
           placeholder="例如：应用服务器" /></label
-      ><label
+      ><label v-if="editingTransport === 'http'"
         >Agent 地址<input
           v-model="nodeForm.base_url"
           aria-label="Agent 地址"
           required
           type="url"
           placeholder="https://agent.example.com:8766" /></label
-      ><label
+      ><label v-if="editingTransport === 'http'"
         >独立令牌<input
           v-model="nodeForm.token"
           aria-label="节点令牌"
@@ -388,7 +394,11 @@ onUnmounted(() => {
               :class="node.reachability === 'online' ? 'green' : 'amber'"
               >{{ reachability[node.reachability] || node.reachability }}</span
             ></span
-          ><span class="node-address">{{ node.base_url }}</span
+          ><span class="node-address">{{
+            node.transport === "wss"
+              ? "WSS 主动连接 · " + (node.agent_version || "等待上线")
+              : node.base_url
+          }}</span
           ><span class="node-capability"
             >{{
               node.health?.capture_ready

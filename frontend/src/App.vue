@@ -18,6 +18,7 @@ import CaptureRemoval from "./components/CaptureRemoval.vue";
 import MonitorView from "./components/MonitorView.vue";
 import StoragePolicy from "./components/StoragePolicy.vue";
 import AgentInstaller from "./components/AgentInstaller.vue";
+import CoverageBanner from "./components/CoverageBanner.vue";
 const CaptureInsights = defineAsyncComponent(
   () => import("./components/CaptureInsights.vue"),
 );
@@ -47,6 +48,8 @@ const analysisTab = ref<"overview" | "packets" | "alerts" | "insights">(
 );
 const nodes = ref<NodeInfo[]>([]),
   sourceNodeId = ref("");
+defineProps<{ authenticated?: boolean }>();
+const emit = defineEmits<{ logout: [] }>();
 const sourceName = computed(() =>
   sourceNodeId.value
     ? nodes.value.find((node) => node.node_id === sourceNodeId.value)?.name ||
@@ -85,9 +88,11 @@ const scoped = (path: string, nodeId = sourceNodeId.value) =>
 let historyVersion = 0,
   sourceGeneration = 0,
   nodeRegistryVersion = 0;
-async function loadNodes() {
+async function loadNodes(refresh = true) {
   const version = ++nodeRegistryVersion;
-  const data = await request<{ items: NodeInfo[] }>("/nodes");
+  const data = await request<{ items: NodeInfo[] }>(
+    refresh ? "/nodes" : "/nodes?refresh=false",
+  );
   if (version === nodeRegistryVersion) nodes.value = data.items;
 }
 function updateNodes(items: NodeInfo[]) {
@@ -213,6 +218,66 @@ const jobs = ref<Page<ImportJob>>({
 });
 const capture = ref<Capture | null>(null),
   selectedId = ref("");
+const monitorStates: Record<string, string> = {
+  running: "实时更新",
+  paused: "已暂停",
+  completed: "已停止",
+  interrupted: "重启中断",
+  queued: "等待启动",
+  stopping: "正在结束",
+};
+const analysisKind = ref<"capture" | "monitor">("capture"),
+  scopeTick = ref(0),
+  windowPreset = ref("300"),
+  autoRefresh = ref(true);
+const analysisRoot = (id = selectedId.value) =>
+  analysisKind.value === "monitor"
+    ? `/analysis/monitors/${id}`
+    : `/captures/${id}`;
+const monitorQueryBase = computed(() =>
+  analysisKind.value === "monitor" ? analysisRoot() : undefined,
+);
+const monitorRange = computed(() =>
+  analysisKind.value === "monitor" ? { ...appliedRange } : undefined,
+);
+function updateWindow() {
+  if (analysisKind.value === "monitor" && windowPreset.value !== "custom") {
+    const end = Math.floor(Date.now() / 1000) * 1000;
+    Object.assign(appliedRange, {
+      start: new Date(end - Number(windowPreset.value) * 1000).toISOString(),
+      end: new Date(end).toISOString(),
+    });
+  }
+}
+let scopePolling = false;
+async function refreshScope() {
+  if (scopePolling || analysisKind.value !== "monitor" || !selectedId.value)
+    return;
+  scopePolling = true;
+  const id = selectedId.value,
+    node = sourceNodeId.value;
+  try {
+    updateWindow();
+    const result = await request<Capture>(
+      scoped(analysisRoot() + query(timeParams()), node),
+    );
+    if (id !== selectedId.value || node !== sourceNodeId.value) return;
+    capture.value = result;
+    scopeTick.value++;
+    await Promise.all([
+      loadFlows(flows.value.offset),
+      loadTraffic(traffic.value?.offset || 0),
+    ]);
+  } catch (reason) {
+    if (id === selectedId.value && node === sourceNodeId.value)
+      error.value = message(reason);
+  } finally {
+    scopePolling = false;
+  }
+}
+async function openMonitor(id: string) {
+  await selectCapture(id, sourceNodeId.value, "monitor");
+}
 const loading = ref(true),
   captureLoading = ref(false),
   flowLoading = ref(false),
@@ -242,6 +307,7 @@ const currentJob = ref<ImportJob | null>(null),
   modal = ref<HTMLElement | null>(null);
 let previousFocus: HTMLElement | null = null;
 let poll: ReturnType<typeof setInterval> | undefined;
+let scopePoll: ReturnType<typeof setInterval> | undefined;
 let polling = false,
   disposed = false;
 let summaryVersion = 0,
@@ -284,7 +350,10 @@ async function loadHistory(offset = history.value.offset) {
   const version = ++historyVersion,
     nodeId = sourceNodeId.value;
   const data = await request<Page<Capture>>(
-    scoped(`/captures${query({ limit: 10, offset })}`, nodeId),
+    scoped(
+      `/captures${query({ limit: 10, offset, include_monitors: "true" })}`,
+      nodeId,
+    ),
   );
   if (version !== historyVersion || nodeId !== sourceNodeId.value) return;
   history.value = data;
@@ -315,7 +384,7 @@ async function loadFlows(offset = 0) {
   try {
     const data = await request<Page<Flow>>(
       scoped(
-        `/captures/${id}/flows${query({ ...appliedFilters, ...timeParams(), limit: 10, offset })}`,
+        `${analysisRoot(id)}/flows${query({ ...appliedFilters, ...timeParams(), limit: 10, offset })}`,
         nodeId,
       ),
     );
@@ -339,7 +408,7 @@ async function loadTraffic(offset = 0) {
   try {
     const data = await request<TrafficPage>(
       scoped(
-        `/captures/${id}/traffic${query({ ...timeParams(), direction: trafficDirection.value, limit: 3600, offset, interval_seconds: trafficInterval.value })}`,
+        `${analysisRoot(id)}/traffic${query({ ...timeParams(), direction: trafficDirection.value, limit: 3600, offset, interval_seconds: trafficInterval.value })}`,
         nodeId,
       ),
     );
@@ -353,11 +422,19 @@ async function loadTraffic(offset = 0) {
     if (version === trafficVersion) trafficLoading.value = false;
   }
 }
-async function selectCapture(id: string, nodeId = sourceNodeId.value) {
+async function selectCapture(
+  id: string,
+  nodeId = sourceNodeId.value,
+  kind?: "capture" | "monitor",
+) {
   const version = ++summaryVersion;
   loading.value = false;
   sourceNodeId.value = nodeId;
   selectedId.value = id;
+  analysisKind.value =
+    kind ||
+    history.value.items.find((item) => item.capture_id === id)?.analysis_kind ||
+    "capture";
   analysisTab.value = "overview";
   packetFlowId.value = null;
   view.value = "analysis";
@@ -368,16 +445,28 @@ async function selectCapture(id: string, nodeId = sourceNodeId.value) {
   Object.assign(appliedFilters, filters);
   Object.assign(range, { start: "", end: "" });
   Object.assign(appliedRange, range);
+  if (analysisKind.value === "monitor") {
+    windowPreset.value = "300";
+    updateWindow();
+  }
   trafficDirection.value = "";
   captureLoading.value = true;
   await run(async () => {
     try {
-      const data = await request<Capture>(scoped(`/captures/${id}`, nodeId));
+      const data = await request<Capture>(
+        scoped(
+          analysisRoot(id) +
+            (analysisKind.value === "monitor" ? query(timeParams()) : ""),
+          nodeId,
+        ),
+      );
       if (version !== summaryVersion) return;
       capture.value = data;
       trafficInterval.value = data.traffic_resolutions?.[0] || 1;
       await Promise.all([
-        data.metadata_available === false ? Promise.resolve() : loadFlows(),
+        data.metadata_available === false && analysisKind.value !== "monitor"
+          ? Promise.resolve()
+          : loadFlows(),
         data.traffic_resolutions?.length === 0
           ? Promise.resolve()
           : loadTraffic(),
@@ -405,6 +494,7 @@ async function resetFilters() {
   await applyFilters();
 }
 async function applyRange(reset = false) {
+  if (analysisKind.value === "monitor") windowPreset.value = "custom";
   if (reset) Object.assign(range, { start: "", end: "" });
   if (range.start && range.end && range.start >= range.end) {
     error.value = "开始时间必须早于结束时间";
@@ -414,7 +504,11 @@ async function applyRange(reset = false) {
     start: range.start ? new Date(range.start).toISOString() : "",
     end: range.end ? new Date(range.end).toISOString() : "",
   });
-  await run(() => Promise.all([loadFlows(), loadTraffic()]));
+  await run(() =>
+    analysisKind.value === "monitor"
+      ? refreshScope()
+      : Promise.all([loadFlows(), loadTraffic()]),
+  );
 }
 function chooseFile(chosen?: File) {
   uploadError.value = "";
@@ -501,7 +595,11 @@ async function refresh() {
     health.value = await request<Health>("/health");
     connectionError.value = "";
     await Promise.all([loadHistory(), loadJobs()]);
-    if (!selectedId.value && history.value.items[0])
+    if (
+      !selectedId.value &&
+      history.value.items[0] &&
+      view.value === "analysis"
+    )
       await selectCapture(history.value.items[0].capture_id);
   });
   loading.value = false;
@@ -555,10 +653,19 @@ onMounted(async () => {
   poll = setInterval(() => {
     void pollJobs();
   }, 1500);
+  scopePoll = setInterval(() => {
+    if (
+      view.value === "analysis" &&
+      analysisKind.value === "monitor" &&
+      autoRefresh.value
+    )
+      void refreshScope();
+  }, 2000);
 });
 onUnmounted(() => {
   disposed = true;
   if (poll) clearInterval(poll);
+  if (scopePoll) clearInterval(scopePoll);
 });
 </script>
 
@@ -676,7 +783,7 @@ onUnmounted(() => {
             ></span
           >
         </div>
-        <div class="version">网络观测工作空间 <span>v0.5.0</span></div>
+        <div class="version">网络观测工作空间 <span>v0.6.0</span></div>
       </div>
     </aside>
 
@@ -693,6 +800,12 @@ onUnmounted(() => {
               class="status-dot"
               :class="{ offline: !health?.analysis_ready }"
             />{{ health?.analysis_ready ? "分析引擎在线" : "服务待检查" }}</span
+          ><button
+            v-if="authenticated"
+            class="text-button"
+            @click="emit('logout')"
+          >
+            退出登录</button
           ><span class="avatar">本</span>
         </div>
       </header>
@@ -846,7 +959,12 @@ onUnmounted(() => {
                   {{ date(capture.end_time, true) }}</span
                 >
               </div>
-              <span class="badge green"><i class="status-dot" />已完成</span
+              <span class="badge green"
+                ><i class="status-dot" />{{
+                  analysisKind === "monitor"
+                    ? monitorStates[capture.monitor_status || "completed"]
+                    : "已完成"
+                }}</span
               ><button
                 class="text-button change-capture"
                 @click="view = 'history'"
@@ -854,6 +972,50 @@ onUnmounted(() => {
                 切换批次<Icon name="down" :size="14" />
               </button>
             </section>
+            <div v-if="analysisKind === 'monitor'" class="scope-window panel">
+              <label
+                >分析时间范围<select
+                  v-model="windowPreset"
+                  aria-label="分析时间范围"
+                  @change="refreshScope"
+                >
+                  <option value="300">最近 5 分钟</option>
+                  <option value="3600">最近 1 小时</option>
+                  <option value="86400">最近 24 小时</option>
+                  <option value="604800">最近 7 天</option>
+                  <option value="custom">自定义时间范围</option>
+                </select></label
+              ><label
+                ><input
+                  v-model="autoRefresh"
+                  type="checkbox"
+                  aria-label="自动刷新分析"
+                />每 2 秒刷新</label
+              ><button class="button small" @click="refreshScope">
+                刷新分析
+              </button>
+              <template v-if="windowPreset === 'custom'">
+                <label
+                  >开始<input
+                    v-model="range.start"
+                    type="datetime-local"
+                    aria-label="工作区开始时间"
+                /></label>
+                <label
+                  >结束（不含）<input
+                    v-model="range.end"
+                    type="datetime-local"
+                    aria-label="工作区结束时间（不含）"
+                /></label>
+                <button class="button primary small" @click="applyRange()">
+                  应用工作区时间
+                </button>
+              </template>
+            </div>
+            <CoverageBanner
+              v-if="capture.coverage"
+              :coverage="capture.coverage"
+            />
             <section class="metrics" aria-label="批次摘要">
               <article class="metric-card">
                 <div class="metric-title">
@@ -862,11 +1024,17 @@ onUnmounted(() => {
                   /></span>
                 </div>
                 <div class="metric-value">
-                  {{ number(capture.total_packet_count) }}<small>包</small>
+                  {{
+                    capture.coverage?.totals_available === false
+                      ? "不可用"
+                      : number(capture.total_packet_count)
+                  }}<small>包</small>
                 </div>
                 <div class="metric-foot">
                   <span class="tiny-dot" />{{
-                    number(capture.analyzed_packet_count)
+                    capture.analysis_statistics_available === false
+                      ? "不可用"
+                      : number(capture.analyzed_packet_count)
                   }}
                   包纳入流统计
                 </div>
@@ -878,9 +1046,14 @@ onUnmounted(() => {
                   /></span>
                 </div>
                 <div class="metric-value">
-                  {{ bytes(capture.total_byte_count).split(" ")[0]
+                  {{
+                    capture.coverage?.totals_available === false
+                      ? "不可用"
+                      : bytes(capture.total_byte_count).split(" ")[0]
                   }}<small>{{
-                    bytes(capture.total_byte_count).split(" ")[1]
+                    capture.coverage?.totals_available === false
+                      ? ""
+                      : bytes(capture.total_byte_count).split(" ")[1]
                   }}</small>
                 </div>
                 <div class="metric-foot">按抓包记录中的原始帧长统计</div>
@@ -892,9 +1065,19 @@ onUnmounted(() => {
                   /></span>
                 </div>
                 <div class="metric-value">
-                  {{ number(capture.flow_count) }}<small>组</small>
+                  {{
+                    capture.analysis_statistics_available === false
+                      ? "仅保留 " + number(capture.flow_count)
+                      : number(capture.flow_count)
+                  }}<small>组</small>
                 </div>
-                <div class="metric-foot">按批次内双向五元组聚合</div>
+                <div class="metric-foot">
+                  {{
+                    analysisKind === "monitor"
+                      ? "跨分段按双向五元组聚合"
+                      : "按批次内双向五元组聚合"
+                  }}
+                </div>
               </article>
               <article class="metric-card">
                 <div class="metric-title">
@@ -912,7 +1095,9 @@ onUnmounted(() => {
                   capture.local_ips.join("、") || "未指定，方向记为未知"
                 }}</strong
                 ><span class="context-divider">|</span>未纳入统计：{{
-                  number(capture.skipped_packet_count)
+                  capture.analysis_statistics_available === false
+                    ? "不可用"
+                    : number(capture.skipped_packet_count)
                 }}
                 包<span v-if="!capture.raw_available" class="context-divider"
                   >|</span
@@ -924,7 +1109,11 @@ onUnmounted(() => {
 
             <p class="capture-context">
               原包层：{{
-                capture.raw_available ? capture.raw_layer || "L0" : "不可用"
+                capture.raw_available
+                  ? capture.raw_layer === "mixed"
+                    ? "按分段保留"
+                    : capture.raw_layer || "L0"
+                  : "不可用"
               }}<span v-if="capture.raw_layer === 'L1'">
                 · 每包最多保留 {{ capture.raw_snaplen }} B</span
               >。会话按批次双向五元组聚合，可能合并重复连接；TCP Flags
@@ -968,7 +1157,9 @@ onUnmounted(() => {
                 @click="showPackets()"
               >
                 <Icon name="file" :size="16" />数据包浏览<span>{{
-                  number(capture.total_packet_count)
+                  capture.coverage?.totals_available === false
+                    ? "不可用"
+                    : number(capture.total_packet_count)
                 }}</span>
               </button>
               <button
@@ -1075,6 +1266,7 @@ onUnmounted(() => {
                     :points="traffic?.items || []"
                     :metric="metric"
                     :interval-seconds="trafficInterval"
+                    :respect-gaps="analysisKind === 'monitor'"
                   />
                 </div>
                 <div class="chart-footer">
@@ -1125,7 +1317,11 @@ onUnmounted(() => {
                       ›
                     </button>
                   </div>
-                  <span v-else class="muted">覆盖范围内的空秒补零</span>
+                  <span v-else class="muted">{{
+                    analysisKind === "monitor"
+                      ? "仅显示已发布分段的聚合；缺口不补零"
+                      : "覆盖范围内的空秒补零"
+                  }}</span>
                 </div>
               </section>
 
@@ -1306,6 +1502,9 @@ onUnmounted(() => {
               :capture="capture"
               :flow-id="packetFlowId"
               :api-prefix="apiPrefix"
+              :query-base="monitorQueryBase"
+              :scope-range="monitorRange"
+              :refresh-tick="scopeTick"
             />
             <CaptureInsights
               v-else-if="analysisTab === 'insights'"
@@ -1313,12 +1512,18 @@ onUnmounted(() => {
               :capture-id="capture.capture_id"
               :api-prefix="apiPrefix"
               :source-name="sourceName"
+              :query-base="monitorQueryBase"
+              :scope-range="monitorRange"
+              :refresh-tick="scopeTick"
             />
             <CaptureAlerts
               v-else
               :key="sourceNodeId + capture.capture_id"
               :capture-id="capture.capture_id"
               :api-prefix="apiPrefix"
+              :query-base="monitorQueryBase"
+              :scope-range="monitorRange"
+              :refresh-tick="scopeTick"
               @manage-rules="view = 'rules'"
               @evaluated="capture.alert_count = $event"
             />
@@ -1387,7 +1592,10 @@ onUnmounted(() => {
                     >
                       查看分析<Icon name="arrow" :size="15" />
                     </button>
-                    <div class="history-actions">
+                    <div
+                      v-if="item.analysis_kind !== 'monitor'"
+                      class="history-actions"
+                    >
                       <button
                         class="text-button"
                         :disabled="
@@ -1529,13 +1737,14 @@ onUnmounted(() => {
             @nodes-changed="updateNodes"
             @open-capture="openRemoteCapture" /><AgentInstaller
             :nodes="nodes"
-            @changed="loadNodes"
+            @changed="loadNodes(false)"
         /></template>
         <MonitorView
           v-else-if="view === 'monitor'"
           :key="apiPrefix"
           :api-prefix="apiPrefix"
           @open-capture="openRemoteCapture($event, sourceNodeId)"
+          @open-monitor="openMonitor"
         />
         <StoragePolicy
           v-else-if="view === 'storage'"

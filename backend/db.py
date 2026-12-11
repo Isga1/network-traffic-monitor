@@ -207,7 +207,9 @@ CREATE TABLE IF NOT EXISTS agent_credentials (
 CREATE TABLE IF NOT EXISTS credential_rotations (
     id TEXT PRIMARY KEY, node_id TEXT, token TEXT NOT NULL, state TEXT NOT NULL, created_at REAL NOT NULL
 );
-PRAGMA user_version = 5;
+CREATE TABLE IF NOT EXISTS panel_admin (id INTEGER PRIMARY KEY CHECK(id=1),password_hash TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS panel_sessions (token_hash TEXT PRIMARY KEY,expires_at REAL NOT NULL);
+PRAGMA user_version = 6;
 """
 
 
@@ -222,10 +224,16 @@ class Database:
     def file_lease(self, capture_id: str):
         with self.raw_lock:
             with self.connect() as connection:
-                pending = connection.execute("SELECT 1 FROM capture_removals WHERE capture_id=? AND state='pending'", (capture_id,)).fetchone()
+                pending = connection.execute(
+                    "SELECT 1 FROM capture_removals WHERE capture_id=? AND state='pending'",
+                    (capture_id,),
+                ).fetchone()
             if pending:
                 from .http_utils import APIError
-                raise APIError(409, "CAPTURE_REMOVAL_PENDING", "该批次正在清理，完成后可重试查询")
+
+                raise APIError(
+                    409, "CAPTURE_REMOVAL_PENDING", "该批次正在清理，完成后可重试查询"
+                )
             self.raw_readers[capture_id] = self.raw_readers.get(capture_id, 0) + 1
         try:
             yield
@@ -252,33 +260,90 @@ class Database:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as connection:
             connection.execute("PRAGMA journal_mode = WAL")
-            version=connection.execute('PRAGMA user_version').fetchone()[0]
+            version = connection.execute("PRAGMA user_version").fetchone()[0]
             connection.executescript(SCHEMA)
-            columns = {row["name"] for row in connection.execute("PRAGMA table_info(captures)")}
+            columns = {
+                row["name"] for row in connection.execute("PRAGMA table_info(captures)")
+            }
             if "packet_index_status" not in columns:
-                connection.execute("ALTER TABLE captures ADD COLUMN packet_index_status TEXT NOT NULL DEFAULT 'pending'")
+                connection.execute(
+                    "ALTER TABLE captures ADD COLUMN packet_index_status TEXT NOT NULL DEFAULT 'pending'"
+                )
             if "packet_index_error" not in columns:
-                connection.execute("ALTER TABLE captures ADD COLUMN packet_index_error TEXT")
+                connection.execute(
+                    "ALTER TABLE captures ADD COLUMN packet_index_error TEXT"
+                )
             if "alert_count" not in columns:
-                connection.execute("ALTER TABLE captures ADD COLUMN alert_count INTEGER NOT NULL DEFAULT 0")
-            job_columns = {row["name"] for row in connection.execute("PRAGMA table_info(capture_jobs)")}
+                connection.execute(
+                    "ALTER TABLE captures ADD COLUMN alert_count INTEGER NOT NULL DEFAULT 0"
+                )
+            job_columns = {
+                row["name"]
+                for row in connection.execute("PRAGMA table_info(capture_jobs)")
+            }
             if "result_deleted" not in job_columns:
-                connection.execute("ALTER TABLE capture_jobs ADD COLUMN result_deleted INTEGER NOT NULL DEFAULT 0")
-            additions = {"raw_layer": "TEXT DEFAULT 'L0'", "raw_snaplen": "INTEGER", "monitor_id": "TEXT", "segment_index": "INTEGER",
-                         "metadata_available": "INTEGER NOT NULL DEFAULT 1", "protected_until": "REAL NOT NULL DEFAULT 0", "tool_statistics": "TEXT"}
+                connection.execute(
+                    "ALTER TABLE capture_jobs ADD COLUMN result_deleted INTEGER NOT NULL DEFAULT 0"
+                )
+            additions = {
+                "raw_layer": "TEXT DEFAULT 'L0'",
+                "raw_snaplen": "INTEGER",
+                "monitor_id": "TEXT",
+                "segment_index": "INTEGER",
+                "metadata_available": "INTEGER NOT NULL DEFAULT 1",
+                "protected_until": "REAL NOT NULL DEFAULT 0",
+                "tool_statistics": "TEXT",
+            }
             for name, definition in additions.items():
                 if name not in columns:
-                    connection.execute(f"ALTER TABLE captures ADD COLUMN {name} {definition}")
+                    connection.execute(
+                        f"ALTER TABLE captures ADD COLUMN {name} {definition}"
+                    )
             if "metadata_available" not in columns:
-                connection.execute("UPDATE captures SET metadata_available=CASE WHEN status='completed' THEN 1 ELSE 0 END")
-            packet_columns = {row['name'] for row in connection.execute('PRAGMA table_info(packets)')}
-            if 'tcp_flags' not in packet_columns:
-                connection.execute('ALTER TABLE packets ADD COLUMN tcp_flags INTEGER')
-            connection.execute('CREATE INDEX IF NOT EXISTS captures_monitor_time ON captures(monitor_id,start_time,end_time)')
-            if version<5:
+                connection.execute(
+                    "UPDATE captures SET metadata_available=CASE WHEN status='completed' THEN 1 ELSE 0 END"
+                )
+            packet_columns = {
+                row["name"] for row in connection.execute("PRAGMA table_info(packets)")
+            }
+            if "tcp_flags" not in packet_columns:
+                connection.execute("ALTER TABLE packets ADD COLUMN tcp_flags INTEGER")
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS captures_monitor_time ON captures(monitor_id,start_time,end_time)"
+            )
+            if version < 5:
                 from .storage import publish_rollups
-                for row in connection.execute("SELECT id FROM captures WHERE status='completed'").fetchall():publish_rollups(connection,row['id'])
-                connection.execute('UPDATE captures SET protected_until=created_at+86400 WHERE alert_count>0')
+
+                for row in connection.execute(
+                    "SELECT id FROM captures WHERE status='completed'"
+                ).fetchall():
+                    publish_rollups(connection, row["id"])
+                connection.execute(
+                    "UPDATE captures SET protected_until=created_at+86400 WHERE alert_count>0"
+                )
+            for table, additions in {
+                "nodes": {
+                    "transport": "TEXT NOT NULL DEFAULT 'http'",
+                    "agent_version": "TEXT",
+                    "installation_status": "TEXT",
+                },
+                "enrollment_tokens": {"transport": "TEXT NOT NULL DEFAULT 'http'"},
+                "monitor_jobs": {
+                    "recovery_policy": "TEXT NOT NULL DEFAULT '{}'",
+                    "resume_attempts": "INTEGER NOT NULL DEFAULT 0",
+                    "next_resume_at": "REAL",
+                    "healthy_checks": "INTEGER NOT NULL DEFAULT 0",
+                    "epoch_started_at": "REAL",
+                },
+            }.items():
+                existing = {
+                    r["name"] for r in connection.execute(f"PRAGMA table_info({table})")
+                }
+                for name, definition in additions.items():
+                    if name not in existing:
+                        connection.execute(
+                            f"ALTER TABLE {table} ADD COLUMN {name} {definition}"
+                        )
 
     def recover_interrupted(self):
         with self.connect() as connection:
@@ -286,15 +351,29 @@ class Database:
                 "UPDATE captures SET status='failed', error_code='IMPORT_INTERRUPTED', "
                 "error_message='服务重启中断了导入，请重新上传文件' WHERE status IN ('queued','analyzing') AND monitor_id IS NULL"
             )
-            connection.execute("UPDATE captures SET packet_index_status='pending', packet_index_error=NULL "
-                               "WHERE status='completed' AND packet_index_status='indexing'")
-            connection.execute("UPDATE captures SET packet_index_status='unavailable' "
-                               "WHERE metadata_available=0 OR status='failed'")
-            connection.execute("DELETE FROM packets WHERE capture_id IN (SELECT id FROM captures WHERE metadata_available=0)")
-            connection.execute("UPDATE capture_jobs SET status='failed', end_reason='interrupted', error_code='CAPTURE_INTERRUPTED', "
-                               "error_message='Agent 重启中断了采集任务，请创建新任务', finished_at=strftime('%s','now') "
-                               "WHERE status IN ('queued','capturing','analyzing')")
-            connection.execute("UPDATE monitor_jobs SET status='interrupted',pause_reason='service_restart',error_code='MONITOR_INTERRUPTED',error_message='服务重启中断采集，可恢复任务；已闭合分段仍可解析' WHERE status IN ('queued','running','stopping')")
-            connection.execute("UPDATE captures SET status='queued',packet_index_status='pending',error_code=NULL,error_message=NULL WHERE monitor_id IS NOT NULL AND status IN ('queued','analyzing')")
-            connection.execute("UPDATE monitor_segments SET status='queued' WHERE status='analyzing'")
+            connection.execute(
+                "UPDATE captures SET packet_index_status='pending', packet_index_error=NULL "
+                "WHERE status='completed' AND packet_index_status='indexing'"
+            )
+            connection.execute(
+                "UPDATE captures SET packet_index_status='unavailable' "
+                "WHERE metadata_available=0 OR status='failed'"
+            )
+            connection.execute(
+                "DELETE FROM packets WHERE capture_id IN (SELECT id FROM captures WHERE metadata_available=0)"
+            )
+            connection.execute(
+                "UPDATE capture_jobs SET status='failed', end_reason='interrupted', error_code='CAPTURE_INTERRUPTED', "
+                "error_message='Agent 重启中断了采集任务，请创建新任务', finished_at=strftime('%s','now') "
+                "WHERE status IN ('queued','capturing','analyzing')"
+            )
+            connection.execute(
+                "UPDATE monitor_jobs SET status='interrupted',pause_reason='service_restart',error_code='MONITOR_INTERRUPTED',error_message='服务重启中断采集，可恢复任务；已闭合分段仍可解析' WHERE status IN ('queued','running','stopping')"
+            )
+            connection.execute(
+                "UPDATE captures SET status='queued',packet_index_status='pending',error_code=NULL,error_message=NULL WHERE monitor_id IS NOT NULL AND status IN ('queued','analyzing')"
+            )
+            connection.execute(
+                "UPDATE monitor_segments SET status='queued' WHERE status='analyzing'"
+            )
             connection.execute("DELETE FROM storage_reservations WHERE kind='ring'")

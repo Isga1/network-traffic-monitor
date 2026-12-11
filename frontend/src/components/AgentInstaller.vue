@@ -1,34 +1,48 @@
 <script setup lang="ts">
-import { onUnmounted, ref } from "vue";
+import { onMounted, onUnmounted, ref } from "vue";
 import { request, date, type NodeInfo } from "../api";
 defineProps<{ nodes: NodeInfo[] }>();
 const emit = defineEmits<{ changed: [] }>();
 const name = ref(""),
-  token = ref(""),
+  command = ref(""),
   expires = ref(""),
   error = ref(""),
   notice = ref(""),
   busy = ref(false),
   node = ref("");
+const release = ref<{
+  version: string;
+  update_command: string;
+  uninstall_command: string;
+} | null>(null);
+let timer: ReturnType<typeof setInterval> | undefined;
 async function create() {
   busy.value = true;
   error.value = "";
-  token.value = "";
+  command.value = "";
   try {
-    const data = await request<{
-      enrollment_token: string;
-      expires_at: string;
-    }>("/enrollments", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: name.value }),
-    });
-    token.value = data.enrollment_token;
+    const data = await request<{ install_command: string; expires_at: string }>(
+      "/enrollments",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: name.value, transport: "wss" }),
+      },
+    );
+    command.value = data.install_command;
     expires.value = data.expires_at;
   } catch (e) {
     error.value = e instanceof Error ? e.message : "生成失败";
   } finally {
     busy.value = false;
+  }
+}
+async function copy(text: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+    notice.value = "命令已复制";
+  } catch {
+    notice.value = "浏览器无法访问剪贴板，请选中命令复制";
   }
 }
 async function rotate() {
@@ -47,16 +61,27 @@ async function rotate() {
     busy.value = false;
   }
 }
+onMounted(async () => {
+  try {
+    release.value = await request("/agent-release");
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : "发行版尚未配置";
+  }
+  timer = setInterval(() => emit("changed"), 5000);
+});
 onUnmounted(() => {
-  token.value = "";
+  command.value = "";
+  clearInterval(timer);
 });
 </script>
 <template>
   <section class="panel iteration-panel" aria-label="Agent 安装与凭据">
     <div class="panel-header">
       <div>
-        <h2>Agent 安装与凭据</h2>
-        <p>Ubuntu 24.04／26.04 LTS x86_64 · apt · systemd · 低权限服务</p>
+        <h2>
+          一键安装 Agent <small v-if="release">{{ release.version }}</small>
+        </h2>
+        <p>Ubuntu 24.04／26.04 LTS x86_64 · apt · systemd · 主动 WSS 连接</p>
       </div>
     </div>
     <p v-if="error" class="notice error" role="alert">{{ error }}</p>
@@ -72,21 +97,76 @@ onUnmounted(() => {
       /></label>
       <div class="iteration-form-actions">
         <button class="button primary small" :disabled="busy">
-          生成一次性注册凭据</button
-        ><span class="muted">10 分钟内有效，使用一次即失效。</span>
+          生成一键安装命令</button
+        ><span class="muted">一次性注册凭据 10 分钟内有效。</span>
       </div>
     </form>
-    <div v-if="token" class="iteration-events">
-      <p>注册凭据（{{ date(expires) }} 到期）：</p>
-      <p class="bootstrap-token">{{ token }}</p>
-      <button class="text-button" @click="token = ''">隐藏凭据</button>
+    <div v-if="command" class="iteration-events">
+      <p>在目标主机执行完整命令（{{ date(expires) }} 前有效）：</p>
+      <textarea
+        readonly
+        :value="command"
+        aria-label="一键安装命令"
+        rows="6"
+        spellcheck="false"
+      /><button class="button small" @click="copy(command)">复制安装命令</button
+      ><button class="text-button" @click="command = ''">隐藏命令</button>
+      <p class="muted">
+        系统将下载并校验版本包，自动登记后上线。无需开放 Agent
+        入站端口；安装失败时可查看终端结果及 journalctl -u monitor-agent。
+      </p>
     </div>
-    <p class="muted">
-      先审阅安装脚本并核对安装包
-      SHA-256，在目标主机运行安装器后交互输入注册凭据。安装说明见项目
-      document/p21-installation.md。面板通过 SSH 转发或受信任的 HTTPS
-      地址主动访问 Agent。
-    </p>
+    <div class="table-scroll">
+      <table aria-label="Agent 安装结果">
+        <thead>
+          <tr>
+            <th>节点</th>
+            <th>连接方式</th>
+            <th>安装 / 在线状态</th>
+            <th>版本</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="item in nodes" :key="item.node_id">
+            <td>{{ item.name }}</td>
+            <td>{{ item.transport === "wss" ? "WSS 主动连接" : "HTTP" }}</td>
+            <td>
+              {{
+                item.reachability === "online"
+                  ? "已上线"
+                  : item.installation_status === "enrolled"
+                    ? "已登记，等待连接"
+                    : item.reachability === "offline"
+                      ? "已离线"
+                      : "待核实"
+              }}
+            </td>
+            <td>{{ item.agent_version || "—" }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <details v-if="release" class="iteration-events">
+      <summary>更新与卸载</summary>
+      <p>版本更新保留本机数据与独立凭据；同版本重复执行会核实并跳过。</p>
+      <textarea
+        readonly
+        :value="release.update_command"
+        aria-label="Agent 更新命令"
+        rows="5"
+        spellcheck="false"
+      /><button class="button small" @click="copy(release.update_command)">
+        复制更新命令
+      </button>
+      <p>卸载并保留采集数据：</p>
+      <code>{{ release.uninstall_command }}</code
+      ><button class="text-button" @click="copy(release.uninstall_command)">
+        复制卸载命令
+      </button>
+      <p class="muted">
+        加 --purge-data 同时删除目标主机的采集数据；卸载后可在面板删除登记节点。
+      </p>
+    </details>
     <form class="iteration-form" @submit.prevent="rotate">
       <label
         >轮换已有节点凭据<select
@@ -107,10 +187,29 @@ onUnmounted(() => {
       <div class="iteration-form-actions">
         <button class="button small" :disabled="busy || !node">
           轮换并验证凭据</button
-        ><span class="muted"
-          >面板在后台完成交换和核实，长期 Agent 令牌不会返回浏览器。</span
-        >
+        ><span class="muted">长期机器凭据由后台交换，浏览器不会收到。</span>
       </div>
     </form>
   </section>
 </template>
+<style scoped>
+textarea {
+  display: block;
+  width: 100%;
+  resize: vertical;
+  min-height: 90px;
+  padding: 12px;
+  margin: 12px 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font: 12px/1.6 monospace;
+  word-break: break-all;
+}
+summary {
+  cursor: pointer;
+}
+small {
+  font-size: 12px;
+  font-weight: 400;
+}
+</style>
