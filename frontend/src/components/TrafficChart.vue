@@ -35,10 +35,43 @@ watch(chartElement, (element) => {
 onUnmounted(() => observer?.disconnect());
 const values = computed(() =>
   props.points.map((point) =>
-    props.metric === "bytes" ? point.byte_count / 1024 : point.packet_count,
+    point.packet_count === null || point.byte_count === null
+      ? null
+      : props.metric === "bytes"
+        ? point.byte_count / 1024
+        : point.packet_count,
   ),
 );
-const maximum = computed(() => Math.max(1, ...values.value) * 1.15);
+const maximum = computed(
+  () => Math.max(1, ...values.value.map((v) => v ?? 0)) * 1.15,
+);
+const stateLabels: Record<string, string> = {
+  observed: "已解析流量",
+  zero: "已确认零流量",
+  pending: "采集中／待解析",
+  gap: "采集中断",
+  expired: "统计已过期",
+  unavailable: "覆盖时间不可确认",
+  observed_partial: "实测部分值（覆盖未知）",
+};
+const stateCounts = computed(() => {
+  const counts: Record<string, number> = {};
+  for (const p of props.points)
+    if (p.state) counts[p.state] = (counts[p.state] || 0) + 1;
+  return counts;
+});
+function connects(index: number) {
+  return (
+    index > 0 &&
+    values.value[index] != null &&
+    values.value[index - 1] != null &&
+    props.points[index]?.connect_prev !== false &&
+    (!props.respectGaps ||
+      Date.parse(props.points[index]!.bucket_start) -
+        Date.parse(props.points[index - 1]!.bucket_start) <=
+        (props.intervalSeconds || 1) * 1000)
+  );
+}
 const x = (index: number) => {
   const ratio = props.respectGaps
     ? (Date.parse(props.points[index]?.bucket_start || "") -
@@ -54,9 +87,10 @@ const x = (index: number) => {
 const y = (value: number) => bottom - (value / maximum.value) * (bottom - top);
 const line = computed(() =>
   values.value
-    .map(
-      (value, index) =>
-        `${index && (!props.respectGaps || Date.parse(props.points[index]!.bucket_start) - Date.parse(props.points[index - 1]!.bucket_start) <= (props.intervalSeconds || 1) * 1000) ? "L" : "M"}${x(index).toFixed(2)},${y(value).toFixed(2)}`,
+    .map((value, index) =>
+      value === null
+        ? ""
+        : `${connects(index) ? "L" : "M"}${x(index).toFixed(2)},${y(value).toFixed(2)}`,
     )
     .join(" "),
 );
@@ -77,14 +111,7 @@ const isolated = computed(() =>
   props.points
     .map((_, i) => i)
     .filter((i) => {
-      if (!props.respectGaps) return props.points.length === 1;
-      const stamp = Date.parse(props.points[i]!.bucket_start),
-        gap = (props.intervalSeconds || 1) * 1000;
-      return (
-        (!i || stamp - Date.parse(props.points[i - 1]!.bucket_start) > gap) &&
-        (i === props.points.length - 1 ||
-          Date.parse(props.points[i + 1]!.bucket_start) - stamp > gap)
-      );
+      return values.value[i] !== null && !connects(i) && !connects(i + 1);
     }),
 );
 function move(event: PointerEvent) {
@@ -167,6 +194,7 @@ function keyboard(event: KeyboardEvent) {
       </g>
       <path v-if="!respectGaps" :d="area" fill="url(#traffic-fill)" />
       <path
+        class="traffic-series"
         :d="line"
         fill="none"
         stroke="#188665"
@@ -204,6 +232,7 @@ function keyboard(event: KeyboardEvent) {
           stroke-dasharray="3 3"
         />
         <circle
+          v-if="values[hovered] != null"
           :cx="x(hovered)"
           :cy="y(values[hovered] || 0)"
           r="4"
@@ -214,10 +243,52 @@ function keyboard(event: KeyboardEvent) {
       </g>
     </svg>
     <div v-if="active" class="chart-tooltip" aria-live="polite">
-      <span>{{ date(active.bucket_start) }}</span><strong
-        >{{ bytes(active.byte_count) }} / {{ unit }}</strong
-      ><span>{{ number(active.packet_count) }} 包 / {{ unit }}</span>
+      <span>{{ date(active.bucket_start) }}</span><span v-if="active.state">{{
+        stateLabels[active.state]
+      }}</span
+      ><template
+        v-if="active.packet_count !== null && active.byte_count !== null"
+        ><strong>{{ bytes(active.byte_count) }} / {{ unit }}</strong
+        ><span
+          >{{ number(active.packet_count) }} 包 / {{ unit }}</span
+        ></template
+      ><strong v-else>完整统计不可用</strong>
+      <span
+        v-if="
+          active.packet_count === null && active.partial_packet_count != null
+        "
+        >已解析部分 {{ number(active.partial_packet_count) }} 包</span
+      >
+    </div>
+    <div
+      v-if="respectGaps && Object.keys(stateCounts).length"
+      class="traffic-states"
+      aria-label="时间桶状态"
+    >
+      <span
+        v-for="(count, state) in stateCounts"
+        :key="state"
+        :data-state="state"
+        >{{ stateLabels[state] }} {{ count }} 桶</span
+      >
     </div>
   </div>
   <div v-else class="empty chart-empty">当前时段没有已覆盖的数据</div>
 </template>
+<style scoped>
+.traffic-states {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  color: #6c7c74;
+  font-size: 11px;
+  margin: 10px 0;
+}
+.traffic-states [data-state="zero"] {
+  color: #187e63;
+}
+.traffic-states [data-state="gap"],
+.traffic-states [data-state="expired"] {
+  color: #a96732;
+}
+</style>

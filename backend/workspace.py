@@ -16,6 +16,7 @@ from .insights import (
     CATEGORY_ORDER,
 )
 from .packet_api import packet_boundary, packet_summary
+from .monitor_coverage import traffic_window
 
 
 class MonitorScope:
@@ -31,7 +32,7 @@ class MonitorScope:
             if not self.job:
                 raise APIError(404, "MONITOR_NOT_FOUND", "未找到持续任务")
             self.segments = c.execute(
-                "SELECT s.*,c.raw_path,c.raw_layer,c.raw_snaplen,c.metadata_available,c.packet_index_status,c.local_ips,c.completed_at FROM monitor_segments s LEFT JOIN captures c ON c.id=s.capture_id WHERE s.monitor_id=? AND s.status='completed' AND (? IS NULL OR s.end_time>=?) AND (? IS NULL OR s.start_time<?) ORDER BY s.sequence",
+                "SELECT s.*,c.raw_path,c.raw_layer,c.raw_snaplen,c.metadata_available,c.packet_index_status,c.local_ips,c.completed_at FROM monitor_segments s LEFT JOIN captures c ON c.id=s.capture_id WHERE s.monitor_id=? AND s.status='completed' AND (? IS NULL OR COALESCE(s.coverage_end,s.end_time,s.closed_at)>=?) AND (? IS NULL OR COALESCE(s.coverage_start,s.start_time,s.closed_at)<?) ORDER BY s.sequence",
                 (
                     self.job_id,
                     self.low[0] if self.low else None,
@@ -115,7 +116,7 @@ class MonitorScope:
         with self.db.connect() as c:
             grains = {}
             for r in c.execute(
-                "SELECT DISTINCT segment_id,interval_seconds FROM monitor_buckets WHERE monitor_id=?",
+                "SELECT m.segment_id,m.interval_seconds FROM monitor_statistics m JOIN monitor_segments s ON s.id=m.segment_id WHERE s.monitor_id=?",
                 (self.job_id,),
             ):
                 if r["segment_id"] in selected_ids:
@@ -143,8 +144,16 @@ class MonitorScope:
                 if missing:
                     unavailable.append(
                         {
-                            "start": utc(s["start_time"]),
-                            "end": utc(s["end_time"]),
+                            "start": utc(
+                                s["coverage_start"]
+                                if s["coverage_start"] is not None
+                                else s["start_time"]
+                            ),
+                            "end": utc(
+                                s["coverage_end"]
+                                if s["coverage_end"] is not None
+                                else s["end_time"]
+                            ),
                             "kind": kind,
                             "reason": (
                                 "result_deleted"
@@ -245,11 +254,23 @@ class MonitorScope:
                 ),
             ).fetchone()[0]
         first = min(
-            (s["start_time"] for s in self.segments if s["start_time"] is not None),
+            (
+                (
+                    s["coverage_start"]
+                    if s["coverage_start"] is not None
+                    else s["start_time"]
+                )
+                for s in self.segments
+                if s["coverage_start"] is not None or s["start_time"] is not None
+            ),
             default=None,
         )
         last = max(
-            (s["end_time"] for s in self.segments if s["end_time"] is not None),
+            (
+                s["coverage_end"] if s["coverage_end"] is not None else s["end_time"]
+                for s in self.segments
+                if s["coverage_end"] is not None or s["end_time"] is not None
+            ),
             default=None,
         )
         return {
@@ -439,48 +460,11 @@ def create_workspace_router(app):
         limit: int = Query(3600, ge=1, le=10000),
         offset: int = Query(0, ge=0),
     ):
-        selected = scope(job_id, start, end)
-        if interval_seconds not in (1, 60, 3600) or direction not in (
-            None,
-            "inbound",
-            "outbound",
-            "unknown",
-        ):
-            raise APIError(422, "INVALID_PARAMETER", "粒度或方向无效")
-        where = "monitor_id=? AND interval_seconds=?"
-        args = [str(job_id), interval_seconds]
-        for boundary, op in ((selected.low, ">="), (selected.high, "<")):
-            if boundary:
-                where += f" AND bucket_start{op}?"
-                args.append(boundary[0])
-        if direction:
-            where += " AND direction=?"
-            args.append(direction)
-        with db.connect() as c:
-            total = c.execute(
-                "SELECT COUNT(DISTINCT bucket_start) FROM monitor_buckets WHERE "
-                + where,
-                args,
-            ).fetchone()[0]
-            rows = c.execute(
-                "SELECT bucket_start,SUM(packet_count) AS packet_count,SUM(byte_count) AS byte_count FROM monitor_buckets WHERE "
-                + where
-                + " GROUP BY bucket_start ORDER BY bucket_start LIMIT ? OFFSET ?",
-                [*args, limit, offset],
-            ).fetchall()
-        return {
-            "items": [
-                {**dict(r), "bucket_start": utc(r["bucket_start"])} for r in rows
-            ],
-            "total": total,
-            "limit": limit,
-            "offset": offset,
-            "direction": direction,
-            "interval_seconds": interval_seconds,
-            "coverage_start": utc(selected.low[0]) if selected.low else None,
-            "coverage_end": utc(selected.high[0]) if selected.high else None,
-            "coverage": selected.coverage(),
-        }
+        result = traffic_window(
+            db, job_id, start, end, interval_seconds, direction, limit, offset
+        )
+        result["coverage"] = scope(job_id, start, end).coverage()
+        return result
 
     @router.get("/analysis/monitors/{job_id}/insights")
     def insights(

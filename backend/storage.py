@@ -823,6 +823,7 @@ class StorageManager:
                     "DELETE FROM monitor_buckets WHERE interval_seconds=? AND segment_id IN (SELECT id FROM monitor_segments WHERE closed_at<?)",
                     (interval, now - days * 86400),
                 )
+                connection.execute('DELETE FROM monitor_statistics WHERE interval_seconds=? AND segment_id IN (SELECT id FROM monitor_segments WHERE closed_at<?)',(interval,now-days*86400))
             connection.execute(
                 "UPDATE captures SET alert_count=(SELECT COUNT(*) FROM alerts WHERE capture_id=captures.id)"
             )

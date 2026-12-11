@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .capture import CaptureService, capture_interfaces
 from .http_utils import APIError, normalize_ip, utc
+from .monitor_coverage import CoverageRecorder, traffic_window
 
 logger = logging.getLogger(__name__)
 ACTIVE = ("queued", "running", "paused", "stopping")
@@ -46,6 +47,10 @@ def publish_segment(connection, capture_id):
         "SELECT * FROM captures WHERE id=?", (capture_id,)
     ).fetchone()
     for interval in (1, 60, 3600):
+        connection.execute(
+            "INSERT OR IGNORE INTO monitor_statistics VALUES (?,?)",
+            (segment["id"], interval),
+        )
         connection.execute(
             "INSERT OR IGNORE INTO monitor_buckets SELECT ?,?,?,(bucket_start / ?) * ?,direction,SUM(packet_count),SUM(byte_count) FROM traffic_buckets WHERE capture_id=? GROUP BY (bucket_start / ?),direction",
             (
@@ -334,6 +339,11 @@ class MonitorService:
     def _closed(self, job_id, path, writer_done, control):
         """Record transfer intent before rename, then publish only after parsing."""
         if not path.is_file():
+            with self.database.connect() as connection:
+                connection.execute(
+                    "UPDATE monitor_segments SET status='failed',error='source_missing' WHERE monitor_id=? AND source_path=?",
+                    (job_id, path.relative_to(self.settings.data_dir).as_posix()),
+                )
             self.event(job_id, "gap", "闭合分段已丢失，未计入统计", time.time())
             control["reason"] = "segment_missing"
             control["stop"].set()
@@ -357,13 +367,31 @@ class MonitorService:
                 raise RuntimeError("Writer did not stop")
             if not path.is_file():
                 self.storage.release(reservation)
+                with self.database.connect() as connection:
+                    connection.execute(
+                        "UPDATE monitor_segments SET status='failed',error='source_missing' WHERE monitor_id=? AND source_path=?",
+                        (job_id, path.relative_to(self.settings.data_dir).as_posix()),
+                    )
                 self.event(job_id, "gap", "分段在接收前被环形写入器回收", time.time())
                 return
             with self.database.connect() as connection:
-                seq = connection.execute(
-                    "SELECT COALESCE(MAX(sequence),0)+1 FROM monitor_segments WHERE monitor_id=?",
-                    (job_id,),
-                ).fetchone()[0]
+                recorded = connection.execute(
+                    "SELECT * FROM monitor_segments WHERE monitor_id=? AND source_path=?",
+                    (job_id, path.relative_to(self.settings.data_dir).as_posix()),
+                ).fetchone()
+                if recorded and recorded["capture_id"]:
+                    self.storage.release(reservation)
+                    return
+                seq = (
+                    recorded["sequence"]
+                    if recorded
+                    else connection.execute(
+                        "SELECT COALESCE(MAX(sequence),0)+1 FROM monitor_segments WHERE monitor_id=?",
+                        (job_id,),
+                    ).fetchone()[0]
+                )
+                if recorded:
+                    segment_id = recorded["id"]
                 connection.execute(
                     "INSERT INTO captures (id,import_id,filename,source_type,source_label,interface,local_ips,raw_path,file_size,created_at,status,monitor_id,segment_index) VALUES (?,?,?,'monitor',?,?,?,?,?,?,'queued',?,?)",
                     (
@@ -380,17 +408,23 @@ class MonitorService:
                         seq,
                     ),
                 )
-                connection.execute(
-                    "INSERT INTO monitor_segments (id,monitor_id,sequence,capture_id,source_path,status,closed_at) VALUES (?,?,?,?,?,'transferring',?)",
-                    (
-                        segment_id,
-                        job_id,
-                        seq,
-                        capture_id,
-                        path.relative_to(self.settings.data_dir).as_posix(),
-                        time.time(),
-                    ),
-                )
+                if recorded:
+                    connection.execute(
+                        "UPDATE monitor_segments SET capture_id=?,status='transferring' WHERE id=?",
+                        (capture_id, segment_id),
+                    )
+                else:
+                    connection.execute(
+                        "INSERT INTO monitor_segments (id,monitor_id,sequence,capture_id,source_path,status,closed_at) VALUES (?,?,?,?,?,'transferring',?)",
+                        (
+                            segment_id,
+                            job_id,
+                            seq,
+                            capture_id,
+                            path.relative_to(self.settings.data_dir).as_posix(),
+                            time.time(),
+                        ),
+                    )
             path.replace(self.settings.data_dir / relative)
             with self.database.connect() as connection:
                 connection.execute(
@@ -426,6 +460,9 @@ class MonitorService:
 
     def _run(self, job_id, control):
         process = None
+        recorder = None
+        last_alive_at = time.time()
+        capture_stopped_at = None
         writer_done = threading.Event()
         pending = queue.Queue(self.settings.monitor_queue_size)
         reservation = f"ring-{job_id}"
@@ -475,6 +512,8 @@ class MonitorService:
             size_kib = max(
                 1, (self.settings.monitor_segment_bytes - 65536 - 4096) // 1024
             )
+            run_id = uuid4()
+            prefix = f"segment_{run_id.hex}"
             command = [
                 self.settings.dumpcap_path,
                 "-q",
@@ -492,7 +531,7 @@ class MonitorService:
                 "-b",
                 "printname:stdout",
                 "-w",
-                str(root / f"segment_{uuid4().hex}.pcapng"),
+                str(root / f"{prefix}.pcapng"),
             ]
             bpf = self.settings.capture_profiles[row["profile"]]
             if bpf:
@@ -505,6 +544,7 @@ class MonitorService:
                 info.wShowWindow = subprocess.SW_HIDE
                 options["startupinfo"] = info
             with tempfile.TemporaryFile() as stderr:
+                launched_at = time.time()
                 process = self.process_factory(
                     command,
                     stdout=subprocess.PIPE,
@@ -514,6 +554,10 @@ class MonitorService:
                     errors="replace",
                     **options,
                 )
+                recorder = CoverageRecorder(
+                    self.database, job_id, root, prefix, str(run_id), launched_at
+                )
+                recorder.poll()
                 with self.database.connect() as connection:
                     connection.execute(
                         "UPDATE monitor_jobs SET status='running',started_at=COALESCE(started_at,?),epoch_started_at=?,process_starts=process_starts+1 WHERE id=?",
@@ -532,6 +576,7 @@ class MonitorService:
                                 continue
                             if candidate in seen:
                                 continue
+                            recorder.closed(candidate)
                             with self.lock:
                                 control["closed_files"].add(candidate)
                             with self.database.connect() as connection:
@@ -557,8 +602,11 @@ class MonitorService:
                 )
                 reader.start()
                 while process.poll() is None:
+                    last_alive_at = time.time()
+                    recorder.poll()
                     if control["stop"].wait(0.2) or self.closing:
                         control["reason"] = control["reason"] or "service_restart"
+                        capture_stopped_at = time.time()
                         CaptureService._stop_owned(process)
                         break
                     if not self.storage.disk()["safe"]:
@@ -572,6 +620,10 @@ class MonitorService:
                         control["reason"] = "storage_pressure"
                         control["stop"].set()
                 reader.join()
+                recorder.finish(
+                    confirmed=process.returncode == 0,
+                    ended_at=capture_stopped_at or last_alive_at,
+                )
                 # Once the process is stopped, its ring no longer needs future write budget.
                 self.storage.release(reservation)
                 writer_done.set()
@@ -610,7 +662,13 @@ class MonitorService:
             control["reason"] = "process_failed"
         finally:
             if process:
+                if process.poll() is None:
+                    capture_stopped_at = time.time()
                 CaptureService._stop_owned(process)
+            if recorder:
+                recorder.finish(
+                    confirmed=False, ended_at=capture_stopped_at or last_alive_at
+                )
             self.storage.release(reservation)
             writer_done.set()
             pending.put(None)
@@ -835,35 +893,17 @@ def create_monitor_router(app):
         direction: str | None = None,
     ):
         row = service().get(job_id)
-        if interval_seconds not in (1, 60, 3600) or direction not in (
-            None,
-            "inbound",
-            "outbound",
-            "unknown",
-        ):
-            raise APIError(422, "INVALID_PARAMETER", "粒度或方向无效")
-        params = [str(job_id), interval_seconds]
-        where = "monitor_id=? AND interval_seconds=?"
-        if direction:
-            where += " AND direction=?"
-            params.append(direction)
-        with app.state.database.connect() as connection:
-            points = connection.execute(
-                "SELECT bucket_start,SUM(packet_count) AS packet_count,SUM(byte_count) AS byte_count FROM monitor_buckets WHERE "
-                + where
-                + " GROUP BY bucket_start ORDER BY bucket_start DESC LIMIT ?",
-                (*params, limit),
-            ).fetchall()
-        # Missing seconds are absent; the browser must not draw invented zeroes across gaps.
         return {
-            "items": [
-                {**dict(point), "bucket_start": utc(point["bucket_start"])}
-                for point in reversed(points)
-            ],
-            "interval_seconds": interval_seconds,
+            **traffic_window(
+                app.state.database,
+                job_id,
+                interval=interval_seconds,
+                direction=direction,
+                limit=limit,
+                latest=True,
+            ),
             "processed_packets": row["processed_packets"],
             "processed_bytes": row["processed_bytes"],
-            "semantics": "closed_and_analyzed_segments_only",
         }
 
     return router

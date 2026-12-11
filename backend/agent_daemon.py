@@ -83,7 +83,7 @@ async def run_link(app, settings, stop):
                             await peer.request(
                                 "GET",
                                 "/link/status",
-                                body={"version": "0.6.0"},
+                                body={"version": "0.6.1"},
                                 timeout=15,
                             )
                             await asyncio.sleep(10)

@@ -335,13 +335,16 @@ const duration = computed(() =>
 const peak = computed(
   () =>
     traffic.value?.items.reduce(
-      (max, item) => Math.max(max, item.byte_count),
+      (max, item) => Math.max(max, item.byte_count ?? 0),
       0,
     ) || 0,
 );
 const visiblePackets = computed(
   () =>
-    traffic.value?.items.reduce((sum, item) => sum + item.packet_count, 0) || 0,
+    traffic.value?.items.reduce(
+      (sum, item) => sum + (item.packet_count ?? 0),
+      0,
+    ) || 0,
 );
 const message = (value: unknown) =>
   value instanceof Error ? value.message : "请求失败，请稍后重试";
@@ -783,7 +786,7 @@ onUnmounted(() => {
             ></span
           >
         </div>
-        <div class="version">网络观测工作空间 <span>v0.6.0</span></div>
+        <div class="version">网络观测工作空间 <span>v0.6.1</span></div>
       </div>
     </aside>
 
@@ -1086,7 +1089,13 @@ onUnmounted(() => {
                   /></span>
                 </div>
                 <div class="metric-value">{{ duration }}<small>秒</small></div>
-                <div class="metric-foot">首包至末包的时间跨度</div>
+                <div class="metric-foot">
+                  {{
+                    analysisKind === "monitor"
+                      ? "已解析采集文件覆盖的时间跨度"
+                      : "首包至末包的时间跨度"
+                  }}
+                </div>
               </article>
             </section>
             <div class="capture-context">
@@ -1319,7 +1328,7 @@ onUnmounted(() => {
                   </div>
                   <span v-else class="muted">{{
                     analysisKind === "monitor"
-                      ? "仅显示已发布分段的聚合；缺口不补零"
+                      ? "已确认覆盖的空闲桶补零；待解析、中断及过期区间断开"
                       : "覆盖范围内的空秒补零"
                   }}</span>
                 </div>

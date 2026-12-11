@@ -77,7 +77,14 @@ test("P2.0 本地原包清理与整批删除有独立确认和反馈", async ({ 
   ).toBe(410);
   await row.getByRole("button", { name: "删除批次", exact: true }).click();
   await expect(page.getByRole("dialog")).toContainText("将永久删除");
-  await page.getByRole("button", { name: "确认删除批次", exact: true }).click();
+  await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        response.request().method() === "DELETE" &&
+        new URL(response.url()).pathname === `/api/v1/captures/${capture.id}`,
+    ),
+    page.getByRole("button", { name: "确认删除批次", exact: true }).click(),
+  ]);
   await expect(row).toHaveCount(0);
   await expect(page.getByRole("status")).toContainText("批次及其告警已删除");
   expect(

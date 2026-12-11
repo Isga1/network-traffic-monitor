@@ -1,10 +1,12 @@
 # 基于 Python 和 Wireshark 的网络流量分析与异常检测系统
 
-已完成 P0 至 **P2.1.1**：离线分析、持续采集与跨分段分析工作区、WSS 主动连接、一键安装与更新、管理登录、自动恢复、多节点阈值告警、分层存储、字段与字节联动及协议分布图表。Vue 3 + TypeScript 提供中文面板，Python + FastAPI 调用 dumpcap / TShark，各实例独立保存 SQLite 与原包。当前前后端版本 **0.6.0**，SQLite schema **v6**。
+已完成 P0 至 **P2.1.1**：离线分析、持续采集与跨分段分析工作区、WSS 主动连接、一键安装与更新、管理登录、自动恢复、多节点阈值告警、分层存储、字段与字节联动及协议分布图表。Vue 3 + TypeScript 提供中文面板，Python + FastAPI 调用 dumpcap / TShark，各实例独立保存 SQLite 与原包。当前前后端版本 **0.6.1**，SQLite schema **v7**。
 
 需求依据：[开发工作表](document/network-traffic-workplan.md)、[接口设计](document/network-traffic-backend-api.md)。交付记录：[P0](document/p0-delivery.md)、[P0.5](document/p05-delivery.md)、[P1](document/p1-delivery.md)。三期规则范围已确认采用 Web/API 管理每秒包数、字节数及包方向阈值；应用层请求聚合、邮件和 webhook 后续扩展。
 
 本次按[下一轮工作表](document/next-iteration-workplan.md)交付 **P2.1.1**，详见 [P2.1.1 交付与验收](document/p211-delivery.md)及 [WSS 安装与运维](document/p211-installation.md)。扫描/TCP 状态检测、跨事件告警聚合仍留在 P2.2。
+
+0.6.1 修复了持续监控低流量曲线：持久化真实采集覆盖，查询时为空闲和全空分段补零；待解析、真实中断与统计过期保持断线。参见 [修复说明](document/continuous-traffic-coverage-fix.md)。旧版 Agent 需更新后才能记录新的覆盖证据，历史未知区间不推测补零。
 
 此前 [P2.0](document/p20-delivery.md) 与 [P2.0.1](document/p201-delivery.md) 的图表、清理、自动匹配和 Hover 行为继续保留。
 

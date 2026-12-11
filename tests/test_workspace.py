@@ -138,6 +138,10 @@ def test_coarse_retention_never_claims_exact_zero_at_unaligned_boundaries(
             "DELETE FROM monitor_buckets WHERE monitor_id=? AND interval_seconds=1 AND segment_id IN (SELECT id FROM monitor_segments WHERE capture_id=?)",
             (job, captures[0]),
         )
+        c.execute(
+            "DELETE FROM monitor_statistics WHERE interval_seconds=1 AND segment_id IN (SELECT id FROM monitor_segments WHERE capture_id=?)",
+            (captures[0],),
+        )
         c.execute("DELETE FROM packets WHERE capture_id=?", (captures[0],))
         c.execute(
             "UPDATE captures SET metadata_available=0,packet_index_status='unavailable' WHERE id=?",

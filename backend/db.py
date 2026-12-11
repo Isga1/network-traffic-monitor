@@ -193,6 +193,15 @@ CREATE TABLE IF NOT EXISTS monitor_buckets (
     PRIMARY KEY(segment_id,interval_seconds,bucket_start,direction)
 );
 CREATE INDEX IF NOT EXISTS monitor_buckets_time ON monitor_buckets(monitor_id,interval_seconds,bucket_start);
+CREATE TABLE IF NOT EXISTS monitor_capture_runs (
+    id TEXT PRIMARY KEY, monitor_id TEXT NOT NULL REFERENCES monitor_jobs(id) ON DELETE CASCADE,
+    started_at REAL, ended_at REAL, observed_until REAL NOT NULL, status TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS monitor_runs_time ON monitor_capture_runs(monitor_id,started_at);
+CREATE TABLE IF NOT EXISTS monitor_statistics (
+    segment_id TEXT NOT NULL REFERENCES monitor_segments(id) ON DELETE CASCADE,
+    interval_seconds INTEGER NOT NULL, PRIMARY KEY(segment_id,interval_seconds)
+);
 CREATE TABLE IF NOT EXISTS monitor_events (
     id INTEGER PRIMARY KEY, monitor_id TEXT NOT NULL REFERENCES monitor_jobs(id) ON DELETE CASCADE,
     kind TEXT NOT NULL, started_at REAL NOT NULL, ended_at REAL, message TEXT NOT NULL
@@ -209,7 +218,7 @@ CREATE TABLE IF NOT EXISTS credential_rotations (
 );
 CREATE TABLE IF NOT EXISTS panel_admin (id INTEGER PRIMARY KEY CHECK(id=1),password_hash TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS panel_sessions (token_hash TEXT PRIMARY KEY,expires_at REAL NOT NULL);
-PRAGMA user_version = 6;
+PRAGMA user_version = 7;
 """
 
 
@@ -261,7 +270,10 @@ class Database:
         with self.connect() as connection:
             connection.execute("PRAGMA journal_mode = WAL")
             version = connection.execute("PRAGMA user_version").fetchone()[0]
-            connection.executescript(SCHEMA)
+            # Publish the schema version only after idempotent column additions
+            # and statistic markers have completed, so an interrupted upgrade
+            # can safely run the backfill again.
+            connection.executescript(SCHEMA.replace("PRAGMA user_version = 7;", ""))
             columns = {
                 row["name"] for row in connection.execute("PRAGMA table_info(captures)")
             }
@@ -335,6 +347,12 @@ class Database:
                     "healthy_checks": "INTEGER NOT NULL DEFAULT 0",
                     "epoch_started_at": "REAL",
                 },
+                "monitor_segments": {
+                    "capture_run_id": "TEXT REFERENCES monitor_capture_runs(id)",
+                    "coverage_start": "REAL",
+                    "coverage_end": "REAL",
+                    "coverage_source": "TEXT",
+                },
             }.items():
                 existing = {
                     r["name"] for r in connection.execute(f"PRAGMA table_info({table})")
@@ -344,9 +362,22 @@ class Database:
                         connection.execute(
                             f"ALTER TABLE {table} ADD COLUMN {name} {definition}"
                         )
+            if version < 7:
+                # Existing nonempty statistics are retained; packet timestamps do
+                # not establish capture coverage, especially for empty files.
+                connection.execute(
+                    "INSERT OR IGNORE INTO monitor_statistics SELECT DISTINCT segment_id,interval_seconds FROM monitor_buckets"
+                )
+            connection.execute("PRAGMA user_version = 7")
 
     def recover_interrupted(self):
         with self.connect() as connection:
+            connection.execute(
+                "UPDATE monitor_capture_runs SET ended_at=observed_until,status='interrupted' WHERE status='running'"
+            )
+            connection.execute(
+                "UPDATE monitor_segments SET coverage_source='unconfirmed' WHERE coverage_end IS NULL AND capture_run_id IN (SELECT id FROM monitor_capture_runs WHERE status='interrupted')"
+            )
             connection.execute(
                 "UPDATE captures SET status='failed', error_code='IMPORT_INTERRUPTED', "
                 "error_message='服务重启中断了导入，请重新上传文件' WHERE status IN ('queued','analyzing') AND monitor_id IS NULL"

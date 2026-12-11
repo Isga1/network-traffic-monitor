@@ -480,7 +480,13 @@ onUnmounted(() => {
             <tr v-for="segment in segments" :key="segment.id">
               <td>{{ segment.sequence }}</td>
               <td>
-                {{ segment.status === "completed" ? "已解析" : segment.status }}
+                {{
+                  segment.status === "completed"
+                    ? "已解析"
+                    : segment.status === "writing"
+                      ? "正在采集"
+                      : segment.status
+                }}
               </td>
               <td>{{ segment.packet_count }}</td>
               <td>{{ bytes(segment.byte_count) }}</td>

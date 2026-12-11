@@ -98,8 +98,20 @@ export interface Flow {
 }
 export interface TrafficPoint {
   bucket_start: string;
-  packet_count: number;
-  byte_count: number;
+  packet_count: number | null;
+  byte_count: number | null;
+  state?:
+    | "observed"
+    | "zero"
+    | "pending"
+    | "gap"
+    | "expired"
+    | "unavailable"
+    | "observed_partial";
+  reason?: string | null;
+  connect_prev?: boolean;
+  partial_packet_count?: number;
+  partial_byte_count?: number;
 }
 export interface PacketSummary {
   raw_layer?: string | null;

@@ -179,4 +179,14 @@ WSS RPC 使用 UUID 请求 ID 关联双向并发请求。JSON 请求字段为 ty
 
 接口白名单在 backend/link.py 双端检查；不转发登录、节点登记或任意路径。令牌轮换使用既有持久化日志，WSS 在新凭据提交后重连；响应丢失时可凭待完成凭据核实并恢复。删除节点会关闭通道。Panel 必须单进程运行；持久连接与 Hub 不跨进程共享。
 
+## 持续流量覆盖修复（0.6.1 / schema v7）
+
+本节替代上述持续流量接口的稀疏桶契约。`/monitor/jobs/{job_id}/traffic` 与 `/analysis/monitors/{job_id}/traffic` 共用覆盖查询，返回 `semantics: confirmed_capture_coverage`；节点代理路径保持一致。秒、分钟、小时和每种方向使用相同语义，分页按时间桶计算。
+
+每点新增 `state`、`reason`、`connect_prev`。`state=observed / zero` 时计数为数字；`pending / gap / expired / unavailable` 时 `packet_count / byte_count` 为 null，已有部分统计可放在 `partial_packet_count / partial_byte_count` 中。客户端必须保留 null 缺口，并遵守 `connect_prev=false`。旧数据没有采集覆盖证据时返回 `observed_partial`，仅展示实测值，不连接、不反推空闲零值。
+
+分段响应新增 `capture_run_id / coverage_start / coverage_end / coverage_source`。覆盖时间与首末报文时间独立，完全没有报文的分段也保留记录；正常闭合、解析完成且相应粒度统计未过期的区间在查询阶段补零，不为每个空闲秒写入持久桶。粗粒度桶跨暂停、待解析或过期区间时同样保留缺口。详细状态及迁移说明见 [持续流量曲线修复交付说明](continuous-traffic-coverage-fix.md)。
+
+发行下载路径更新为 `/releases/0.6.1/{filename}`，Agent 安装与更新命令随版本及校验摘要生成。
+
 
