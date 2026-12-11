@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import logging
 import math
@@ -7,7 +8,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Literal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from fastapi import FastAPI, File, Form, Query, UploadFile
 from fastapi.exceptions import RequestValidationError
@@ -41,6 +42,7 @@ from .capture_api import create_capture_router
 from .nodes import NodeGateway, create_node_router
 from .service import ImportService, maintain_storage, recover_orphan_files
 from .removal import CaptureReadLease, create_removal_router, recover_removals
+from .exports import create_export_router
 from .insights import create_insights_router
 from .storage import StorageManager
 from .storage import StoragePolicyUpdate
@@ -59,6 +61,7 @@ MAGIC = {
     b"\xa1\xb2\x3c\x4d",
     b"\x0a\x0d\x0d\x0a",
 }
+MAX_PENDING_IMPORTS = 20
 
 
 class UploadBodyLimit:
@@ -262,7 +265,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(
         title="流量观测台" if settings.mode == "panel" else "流量采集 Agent",
-        version="0.7.3",
+        version="0.7.4",
         lifespan=lifespan,
         description="离线与远程采集、多节点查询、协议与字节双向定位、协议分布、批次清理和秒级阈值告警。",
     )
@@ -404,9 +407,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         file: UploadFile = File(...),
         local_ips: list[str] = Form(default=[]),
         source_label: str = Form(default="", max_length=120),
+        request_id: UUID | None = Form(default=None),
     ):
         try:
-            if not app.state.tshark["available"]:
+            if request_id is None and not app.state.tshark["available"]:
                 raise APIError(503, "TSHARK_UNAVAILABLE", app.state.tshark["message"])
             ips = sorted(
                 {normalize_ip(value.strip()) for value in local_ips if value.strip()}
@@ -430,10 +434,39 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     422, "INVALID_CAPTURE", "文件头不是有效的 PCAP/PCAPNG 格式"
                 )
             await file.seek(0)
+            source_label = source_label.strip()
+            key = str(request_id) if request_id else None
+            fingerprint = None
+            if key:
+                digest = hashlib.sha256(json.dumps([filename, ips, source_label]).encode())
+                while chunk := await file.read(1024**2):
+                    digest.update(chunk)
+                fingerprint = digest.hexdigest()
+                await file.seek(0)
             capture_id, import_id = str(uuid4()), str(uuid4())
             raw_path = f"captures/{capture_id}{suffix}"
             target = settings.data_dir / raw_path
             async with app.state.upload_lock:
+                with database.read() as connection:
+                    existing = connection.execute(
+                        "SELECT * FROM import_requests WHERE id=?", (key,)
+                    ).fetchone() if key else None
+                    if existing:
+                        if existing["fingerprint"] != fingerprint:
+                            raise APIError(409, "IMPORT_REQUEST_CONFLICT", "此导入请求编号已用于其他文件或参数")
+                        if existing["capture_id"] is None:
+                            raise APIError(410, "IMPORT_RESULT_REMOVED", "此请求的导入结果已删除")
+                        row = connection.execute(
+                            "SELECT * FROM captures WHERE id=?", (existing["capture_id"],)
+                        ).fetchone()
+                        return import_summary(row)
+                    pending = connection.execute(
+                        "SELECT COUNT(*) FROM captures WHERE status IN ('queued','analyzing') AND source_type='import' AND monitor_id IS NULL"
+                    ).fetchone()[0]
+                if not app.state.tshark["available"]:
+                    raise APIError(503, "TSHARK_UNAVAILABLE", app.state.tshark["message"])
+                if pending >= MAX_PENDING_IMPORTS:
+                    raise APIError(503, "IMPORT_QUEUE_FULL", "离线导入队列已满，请稍后重试")
                 reserve_bytes = (
                     file.size if file.size is not None else settings.max_upload_bytes
                 )
@@ -455,7 +488,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                 capture_id,
                                 import_id,
                                 filename,
-                                source_label.strip(),
+                                source_label,
                                 json.dumps(ips),
                                 raw_path,
                                 reserve_bytes,
@@ -480,6 +513,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         row = connection.execute(
                             "SELECT * FROM captures WHERE id=?", (capture_id,)
                         ).fetchone()
+                        if key:
+                            connection.execute(
+                                "INSERT INTO import_requests VALUES (?,?,?)", (key, fingerprint, capture_id)
+                            )
                 except BaseException:
                     target.unlink(missing_ok=True)
                     with database.connect() as connection:
@@ -788,6 +825,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.include_router(create_packet_router(settings, database, completed_capture))
     app.include_router(create_removal_router(settings, database))
+    app.include_router(create_export_router(settings, database))
     app.include_router(create_insights_router(database, completed_capture))
     app.include_router(create_alert_router(database, completed_capture))
     app.include_router(create_workspace_router(app))

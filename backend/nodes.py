@@ -18,6 +18,8 @@ from .storage import StoragePolicyUpdate
 from .ip_book import annotate_page, trust_filter
 from .ip_analysis import IPQuery
 from .detection import DetectionRule, EvaluationRange
+from .exports import PacketSelection
+from .removal import BatchRemoval, CaptureSelection
 from .link import allowed
 
 
@@ -124,7 +126,7 @@ class NodeGateway:
     async def request(self, node, method, path, params=None, body=None, quick=False):
         if not allowed(method, path):
             raise APIError(404, "NODE_PATH_DENIED", "节点接口未在转发白名单中")
-        query = method == "GET" or path.endswith(("/ips/query", "/events/evaluate"))
+        query = method == "GET" or path.endswith(("/ips/query", "/events/evaluate", "/export", "/batch"))
         budget = (
             self.settings.node_timeout_seconds
             if quick or not query
@@ -338,6 +340,7 @@ def create_node_router(app):
             if key.lower()
             in (
                 "content-type",
+                "content-disposition",
                 "cache-control",
                 "x-packet-id",
                 "x-frame-length",
@@ -481,6 +484,22 @@ def create_node_router(app):
     @router.get("/{node_id}/captures")
     async def captures(node_id: UUID, request: Request):
         return await relay(node_id, request, "/captures")
+
+    @router.post("/{node_id}/captures/batch")
+    async def remove_selected(node_id: UUID, request: Request, body: BatchRemoval):
+        return await relay(node_id, request, "/captures/batch", "POST", body.model_dump(mode="json"))
+
+    @router.post("/{node_id}/captures/export")
+    async def export_selected(node_id: UUID, request: Request, body: CaptureSelection):
+        return await relay(node_id, request, "/captures/export", "POST", body.model_dump(mode="json"))
+
+    @router.post("/{node_id}/captures/{capture_id}/packets/export")
+    async def export_capture_packets(node_id: UUID, capture_id: UUID, request: Request, body: PacketSelection):
+        return await relay(node_id, request, f"/captures/{capture_id}/packets/export", "POST", body.model_dump(mode="json"))
+
+    @router.post("/{node_id}/analysis/monitors/{job_id}/packets/export")
+    async def export_monitor_packets(node_id: UUID, job_id: UUID, request: Request, body: PacketSelection):
+        return await relay(node_id, request, f"/analysis/monitors/{job_id}/packets/export", "POST", body.model_dump(mode="json"))
 
     @router.get("/{node_id}/captures/{capture_id}")
     async def capture(node_id: UUID, capture_id: UUID, request: Request):

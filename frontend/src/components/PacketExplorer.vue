@@ -16,6 +16,8 @@ import FieldTooltip from "./FieldTooltip.vue";
 import PageControls from "./PageControls.vue";
 import SortHeader from "./SortHeader.vue";
 import IpLabel from "./IpLabel.vue";
+import { batchStates, csvField, exportArchive, packetSelectionLimit, saveFile, type BatchResult } from "../batch-files";
+import { defaultPacketColor, packetColors } from "../packet-coloring";
 import { checkedPage, nextSort, usePageSize, type Sort } from "../table-query";
 import { intersectRanges } from "../analysis-time";
 import {
@@ -105,6 +107,78 @@ const packets = ref<Page<PacketSummary>>({
   limit: 20,
   offset: 0,
 });
+const colorPreference = "monitor.packet.colors.enabled";
+const packetColorsEnabled = ref(true);
+try {
+  packetColorsEnabled.value = localStorage.getItem(colorPreference) !== "false";
+} catch {
+  /* Browser storage may be disabled. */
+}
+watch(packetColorsEnabled, (enabled) => {
+  try { localStorage.setItem(colorPreference, String(enabled)); } catch { /* Session-only preference. */ }
+});
+const packetKey = (packet: PacketSummary) => `${packet.capture_id}:${packet.packet_id}`;
+const rowColors = computed(() => new Map(packetColorsEnabled.value
+  ? packets.value.items.map((packet) => [packetKey(packet), defaultPacketColor(packet)]) : []));
+
+const exportSelection = ref(new Map<string, PacketSummary>());
+const packetExportBusy = ref(false);
+const packetExportError = ref("");
+const packetExportReport = ref<BatchResult[]>([]);
+const checkedOnPage = computed(() => packets.value.items.filter((item) => exportSelection.value.has(packetKey(item))).length);
+const fullPacketPage = computed(() => !!packets.value.items.length && checkedOnPage.value === packets.value.items.length);
+const anyRetained = computed(() => [...exportSelection.value.values()].some((packet) => packet.raw_layer != null));
+let packetExportVersion = 0;
+
+function resetExportSelection() {
+  packetExportVersion++;
+  exportSelection.value.clear();
+  packetExportReport.value = [];
+  packetExportError.value = "";
+  packetExportBusy.value = false;
+}
+function checkPackets(event: Event, items: PacketSummary[]) {
+  const input = event.target as HTMLInputElement;
+  packetExportError.value = "";
+  if (input.checked && new Set([...exportSelection.value.keys(), ...items.map(packetKey)]).size > packetSelectionLimit) {
+    input.checked = false;
+    packetExportError.value = `最多选择 ${packetSelectionLimit} 条报文。请取消部分选择。`;
+    return;
+  }
+  for (const item of items) {
+    const key = packetKey(item);
+    if (input.checked) exportSelection.value.set(key, item);
+    else exportSelection.value.delete(key);
+  }
+}
+function exportMetadata() {
+  const columns = ["capture_id", "packet_id", "timestamp", "timestamp_epoch", "frame_length", "captured_length", "truncated",
+    "capture_layer", "source", "source_port", "destination", "destination_port", "protocol", "direction"];
+  const records = [...exportSelection.value.values()].map((packet) => [
+    packet.capture_id, packet.packet_id, packet.timestamp, packet.timestamp_epoch, packet.frame_length, packet.captured_length,
+    String(packet.captured_length < packet.frame_length), packet.raw_layer, packet.source_ip || packet.source, packet.source_port,
+    packet.destination_ip || packet.destination, packet.destination_port, packet.protocol, packet.direction,
+  ]);
+  const csv = [columns.join(","), ...records.map((record) => record.map(csvField).join(","))].join("\r\n");
+  saveFile(new Blob(["\uFEFF", csv], { type: "text/csv;charset=utf-8" }), "packet-metadata.csv");
+}
+async function exportPacketBytes() {
+  if (!anyRetained.value || packetExportBusy.value) return;
+  const current = packetExportVersion;
+  const selection = [...exportSelection.value.values()].map(({ packet_id, capture_id }) => ({ packet_id, capture_id }));
+  const root = props.queryBase || `/captures/${props.capture.capture_id}`;
+  packetExportBusy.value = true;
+  packetExportError.value = "";
+  packetExportReport.value = [];
+  try {
+    const result = await exportArchive(`${props.apiPrefix}${root}/packets/export`, { packets: selection }, "selected-packets.zip");
+    if (current === packetExportVersion) packetExportReport.value = result;
+  } catch (reason) {
+    if (current === packetExportVersion) packetExportError.value = message(reason);
+  } finally {
+    if (current === packetExportVersion) packetExportBusy.value = false;
+  }
+}
 const size = usePageSize("packets", 20);
 const sorting = ref<Sort | null>(null);
 const selectionMessage = ref("");
@@ -413,6 +487,10 @@ async function load(offset = 0, preserve = false) {
     indexing.value = false;
     unavailable.value = false;
     packets.value = result;
+    for (const packet of result.items) {
+      const key = packetKey(packet);
+      if (exportSelection.value.has(key)) exportSelection.value.set(key, packet);
+    }
     await nextTick();
     if (current !== version || disposed) return;
     if (packetList.value && !preserve) packetList.value.scrollTop = 0;
@@ -496,6 +574,7 @@ async function apply(reset = false) {
     start: filters.start ? new Date(filters.start).toISOString() : "",
     end: filters.end ? new Date(filters.end).toISOString() : "",
   });
+  resetExportSelection();
   await load();
 }
 watch(
@@ -535,12 +614,16 @@ onUnmounted(() => {
   disposed = true;
   version++;
   resetSelection();
+  resetExportSelection();
   if (retry) clearTimeout(retry);
 });
 watch(
   () => [props.refreshTick, props.rangeRevision],
   ([, revision], [, previous]) => {
-    if (revision !== previous) void load(0, true);
+    if (revision !== previous) {
+      resetExportSelection();
+      void load(0, true);
+    }
     else if (!busy.value) void load(packets.value.offset, true);
   },
 );
@@ -639,6 +722,31 @@ watch(
         ><span>{{ timezone }} · 结束时间不包含</span>
       </div>
     </form>
+    <div class="batch-toolbar packet-color-toolbar">
+      <label><input v-model="packetColorsEnabled" type="checkbox" /> 报文着色</label>
+      <details v-if="packetColorsEnabled" class="packet-color-legend">
+        <summary>着色图例</summary>
+        <ul><li v-for="rule in packetColors" :key="rule.label">
+          <i aria-hidden="true" :style="{ backgroundColor: rule.color }" />{{ rule.label }}
+        </li></ul>
+      </details>
+    </div>
+    <div v-if="exportSelection.size" class="batch-toolbar">
+      <span>已选 {{ exportSelection.size }} / {{ packetSelectionLimit }} 包 · 跨页保留</span>
+      <button type="button" class="button small" :disabled="!anyRetained || unavailable || packetExportBusy" @click="exportPacketBytes">
+        {{ packetExportBusy ? "正在提取…" : "导出所选报文" }}
+      </button>
+      <button type="button" class="button small" @click="exportMetadata">导出元数据 CSV</button>
+      <button type="button" class="text-button" :disabled="packetExportBusy" @click="resetExportSelection">取消选择</button>
+      <span v-if="!anyRetained || unavailable">所选报文的原包不可用。</span>
+    </div>
+    <p v-if="packetExportError" class="notice error packet-error" role="alert">{{ packetExportError }}</p>
+    <details v-if="packetExportReport.length" open class="batch-report" aria-label="报文导出结果">
+      <summary>导出结果 · {{ packetExportReport.filter((item) => item.status === 'completed').length }} / {{ packetExportReport.length }} 条已提取</summary>
+      <ul><li v-for="item in packetExportReport" :key="item.capture_id + ':' + item.packet_id">
+        {{ item.capture_id.slice(0, 8) }} #{{ item.packet_id }} · {{ batchStates[item.status] }}<span v-if="item.message"> · {{ item.message }}</span>
+      </li></ul>
+    </details>
     <div v-if="indexing" class="packet-state" role="status">
       <span class="spinner" /><strong>正在为历史批次补建逐包索引</strong>
       <p>完成后自动加载，已有流与曲线仍可查询。</p>
@@ -668,6 +776,9 @@ watch(
         <table class="packet-table">
           <thead>
             <tr>
+              <th class="batch-checkbox"><input type="checkbox" aria-label="选择当前页报文" :checked="fullPacketPage"
+                :indeterminate="checkedOnPage > 0 && !fullPacketPage" :disabled="!packets.items.length || packetExportBusy"
+                @change="checkPackets($event, packets.items)" /></th>
               <SortHeader :sort="sorting" :columns="[{ key:'packet_id', label:'包序号' }]" @sort="sortPackets" />
               <SortHeader :sort="sorting" :columns="[{ key:'timestamp', label:'采集时间' }]" @sort="sortPackets" />
               <SortHeader :sort="sorting" :columns="[{ key:'source_ip', label:'源地址' }, { key:'source_port', label:'源端口' }, { key:'destination_ip', label:'目的地址' }, { key:'destination_port', label:'目的端口' }]" @sort="sortPackets" />
@@ -679,7 +790,9 @@ watch(
           <tbody>
             <tr
               v-for="packet in packets.items"
-              :key="packet.capture_id + ':' + packet.packet_id"
+              :key="packetKey(packet)"
+              :data-color-rule="rowColors.get(packetKey(packet))?.label"
+              :style="{ '--packet-row-color': rowColors.get(packetKey(packet))?.color }"
               :class="{
                 selected:
                   selected?.packet_id === packet.packet_id &&
@@ -687,6 +800,10 @@ watch(
               }"
               @click="choose(packet)"
             >
+              <td class="batch-checkbox" @click.stop><input type="checkbox"
+                :aria-label="`选择报文 ${packet.packet_id}${queryBase ? ' · ' + packet.capture_id.slice(0, 8) : ''}`"
+                :checked="exportSelection.has(packetKey(packet))" :disabled="packetExportBusy"
+                @change="checkPackets($event, [packet])" /></td>
               <td>
                 <button
                   class="text-button packet-number"
@@ -716,12 +833,14 @@ watch(
                   @edit="emit('editIp', $event)" /><small v-if="packet.destination_port !== null">:{{ packet.destination_port }}</small></div>
                 <small v-else>{{ endpoint(packet.destination, packet.destination_port) }}</small>
               </td>
-              <td>
+              <td :title="rowColors.get(packetKey(packet))?.label">
                 <span
                   class="protocol-badge"
                   :class="packet.transport_protocol?.toLowerCase()"
                   >{{ packet.protocol }}</span
                 >
+                <small v-if="rowColors.get(packetKey(packet)) && rowColors.get(packetKey(packet))?.label !== packet.protocol"
+                  class="packet-color-reason">{{ rowColors.get(packetKey(packet))?.label }}</small>
               </td>
               <td class="numeric">
                 {{ number(packet.frame_length) }} B<small

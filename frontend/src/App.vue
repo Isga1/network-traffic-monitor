@@ -26,6 +26,7 @@ import NodeManager from "./components/NodeManager.vue";
 import RuleManager from "./components/RuleManager.vue";
 import CaptureAlerts from "./components/CaptureAlerts.vue";
 import CaptureRemoval from "./components/CaptureRemoval.vue";
+import { batchStates, captureSelectionLimit, exportArchive, type BatchResult } from "./batch-files";
 import MonitorView from "./components/MonitorView.vue";
 import StoragePolicy from "./components/StoragePolicy.vue";
 import AgentInstaller from "./components/AgentInstaller.vue";
@@ -34,6 +35,7 @@ const CaptureInsights = defineAsyncComponent(
   () => import("./components/CaptureInsights.vue"),
 );
 import {
+  APIError,
   request,
   query,
   number,
@@ -252,41 +254,64 @@ function showPackets(flowId: number | null = null) {
 }
 const recentCaptures = ref<Capture[]>([]);
 const removalTarget = ref<{
-  capture: Capture;
+  captures: Capture[];
   nodeId: string;
   source: string;
   mode: "raw" | "batch";
+  batch: boolean;
 } | null>(null);
 const removalNotice = ref("");
-function openRemoval(item: Capture, mode: "raw" | "batch") {
+const historySelection = ref(new Map<string, Capture>());
+const historyReport = ref<BatchResult[]>([]);
+const historySelectionError = ref("");
+const historyExportBusy = ref(false);
+let historySelectionVersion = 0;
+watch(sourceNodeId, () => {
+  historySelectionVersion++;
+  historySelection.value.clear();
+  historyReport.value = [];
+  historySelectionError.value = "";
+  historyExportBusy.value = false;
+  removalNotice.value = "";
+  removalTarget.value = null;
+}, { flush: "sync" });
+
+function openRemoval(items: Capture[], mode: "raw" | "batch", batch = false) {
+  if (!items.length) return;
   removalTarget.value = {
-    capture: item,
+    captures: items,
     nodeId: sourceNodeId.value,
     source: sourceName.value,
     mode,
+    batch,
   };
 }
-async function afterRemoval(mode: "raw" | "batch") {
+async function afterRemoval(mode: "raw" | "batch", results?: BatchResult[]) {
   const target = removalTarget.value;
   removalTarget.value = null;
-  if (!target) return;
-  removalNotice.value = `${target.source}：${target.capture.filename} ${mode === "raw" ? "原包和包索引已清理，汇总与告警已保留" : "批次及其告警已删除"}`;
-  if (target.nodeId !== sourceNodeId.value) return;
-  if (target.capture.capture_id === selectedId.value) {
+  if (!target || target.nodeId !== sourceNodeId.value) return;
+  const captures = new Map(target.captures.map((capture) => [capture.capture_id, capture]));
+  const completed = results?.filter((item) => item.status === "completed").map((item) => item.capture_id)
+    ?? [...captures.keys()];
+  if (results) {
+    removalNotice.value = "";
+    historyReport.value = results.map((item) => ({ ...item, filename: captures.get(item.capture_id)?.filename }));
+    for (const item of results) if (item.status !== "failed") historySelection.value.delete(item.capture_id);
+  } else {
+    historyReport.value = [];
+    for (const id of completed) historySelection.value.delete(id);
+    removalNotice.value = `${target.source} · ${target.captures[0]?.filename} ${mode === "raw" ? "原包和包索引已清理，汇总与告警已保留" : "批次及其告警已删除"}`;
+  }
+  if (completed.includes(selectedId.value)) {
     summaryVersion++;
     capture.value = null;
     selectedId.value = "";
   }
-  const offset =
-    mode === "batch" && history.value.items.length === 1
-      ? Math.max(0, history.value.offset - history.value.limit)
-      : history.value.offset;
   await run(async () => {
-    await loadHistory(offset);
-    if (offset) {
-      const latest = await request<Page<Capture>>(scoped("/captures?limit=4"));
-      recentCaptures.value = latest.items;
-    }
+    await loadHistory();
+    if (!history.value.offset && !historySort.value) return;
+    const latest = await request<Page<Capture>>(scoped("/captures?limit=4", target.nodeId));
+    if (target.nodeId === sourceNodeId.value) recentCaptures.value = latest.items;
   });
 }
 const health = ref<Health | null>(null);
@@ -298,6 +323,43 @@ const history = ref<Page<Capture>>({
   limit: 10,
   offset: 0,
 });
+const selectableHistory = computed(() => history.value.items.filter((item) => item.analysis_kind !== "monitor"));
+const historyPageSelected = computed(() => selectableHistory.value.filter((item) => historySelection.value.has(item.capture_id)).length);
+const fullHistoryPage = computed(() => !!selectableHistory.value.length && historyPageSelected.value === selectableHistory.value.length);
+function selectHistory(items: Capture[], checked: boolean) {
+  historySelectionError.value = "";
+  if (checked && new Set([...historySelection.value.keys(), ...items.map((item) => item.capture_id)]).size > captureSelectionLimit) {
+    historySelectionError.value = `最多选择 ${captureSelectionLimit} 个批次。可减少每页行数或取消部分选择。`;
+    return false;
+  }
+  for (const item of items) {
+    if (checked) historySelection.value.set(item.capture_id, item);
+    else historySelection.value.delete(item.capture_id);
+  }
+  return true;
+}
+function checkHistory(event: Event, items: Capture[]) {
+  const input = event.target as HTMLInputElement;
+  if (!selectHistory(items, input.checked)) input.checked = false;
+}
+async function exportHistory() {
+  if (!historySelection.value.size || historyExportBusy.value) return;
+  const version = historySelectionVersion;
+  const labels = new Map(historySelection.value);
+  historyExportBusy.value = true;
+  historySelectionError.value = "";
+  historyReport.value = [];
+  removalNotice.value = "";
+  try {
+    const items = await exportArchive(scoped("/captures/export"), { capture_ids: [...labels.keys()] }, "captures.zip");
+    if (version === historySelectionVersion)
+      historyReport.value = items.map((item) => ({ ...item, filename: item.filename || labels.get(item.capture_id)?.filename }));
+  } catch (reason) {
+    if (version === historySelectionVersion) historySelectionError.value = message(reason);
+  } finally {
+    if (version === historySelectionVersion) historyExportBusy.value = false;
+  }
+}
 const jobs = ref<Page<ImportJob>>({
   items: [],
   total: 0,
@@ -427,8 +489,18 @@ const trafficDirection = ref(""),
 const showUpload = ref(false),
   uploadBusy = ref(false),
   uploadError = ref("");
-const file = ref<File | null>(null),
-  fileInput = ref<HTMLInputElement | null>(null);
+interface UploadEntry {
+  file: File;
+  requestId: string;
+  validation: string;
+  error: string;
+  uploading: boolean;
+  job: ImportJob | null;
+}
+const uploadEntries = ref<UploadEntry[]>([]);
+const uploadOptions = ref<{ label: string; ips: string[] } | null>(null);
+const uploadReady = computed(() => uploadEntries.value.filter((entry) => !entry.validation && !entry.error && !entry.job));
+const fileInput = ref<HTMLInputElement | null>(null);
 const sourceLabel = ref(""),
   localIps = ref(""),
   dragging = ref(false);
@@ -730,25 +802,41 @@ async function sortHistory(key?: string) {
     error.value = message(reason);
   }
 }
-function chooseFile(chosen?: File) {
+function importRequestId() {
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  const buffer = crypto.getRandomValues(new Uint8Array(16));
+  buffer[6] = (buffer[6]! & 15) | 64;
+  buffer[8] = (buffer[8]! & 63) | 128;
+  const hex = Array.from(buffer, (value) => value.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+function chooseFiles(chosen: FileList | undefined | null) {
+  if (!chosen?.length || uploadBusy.value) return;
+  if (chosen.length > 20) {
+    uploadError.value = "每次最多选择 20 个文件，请减少选择后重试。";
+    return;
+  }
   uploadError.value = "";
-  if (!chosen) return;
-  if (!/\.pcap(ng)?$/i.test(chosen.name)) {
-    uploadError.value = "请选择 PCAP 或 PCAPNG 文件";
-    return;
-  }
-  if (health.value && chosen.size > health.value.limits.max_upload_bytes) {
-    uploadError.value = `单文件不能超过 ${bytes(health.value.limits.max_upload_bytes)}`;
-    return;
-  }
-  file.value = chosen;
+  uploadOptions.value = null;
+  const limit = health.value?.limits.max_upload_bytes;
+  uploadEntries.value = Array.from(chosen, (file) => ({
+    file,
+    requestId: importRequestId(),
+    validation: !/\.pcap(ng)?$/i.test(file.name) ? "请选择 PCAP 或 PCAPNG 文件"
+      : limit != null && file.size > limit ? `单文件不能超过 ${bytes(limit)}` : "",
+    error: "",
+    uploading: false,
+    job: null,
+  }));
 }
 function fileChange(event: Event) {
-  chooseFile((event.target as HTMLInputElement).files?.[0]);
+  const input = event.target as HTMLInputElement;
+  chooseFiles(input.files);
+  input.value = "";
 }
 function dropFile(event: DragEvent) {
   dragging.value = false;
-  if (!uploadBusy.value) chooseFile(event.dataTransfer?.files[0]);
+  chooseFiles(event.dataTransfer?.files);
 }
 async function openUpload() {
   previousFocus = document.activeElement as HTMLElement;
@@ -782,32 +870,63 @@ function trapFocus(event: KeyboardEvent) {
     first.focus();
   }
 }
-async function upload() {
-  if (!file.value || uploadBusy.value) return;
+async function upload(entries = uploadReady.value) {
+  if (!entries.length || uploadBusy.value) return;
   uploadBusy.value = true;
   uploadError.value = "";
-  const data = new FormData();
-  data.append("file", file.value);
-  data.append("source_label", sourceLabel.value);
-  localIps.value
-    .split(/[,，\s]+/)
-    .filter(Boolean)
-    .forEach((ip) => data.append("local_ips", ip));
+  const options = uploadOptions.value ??= {
+    label: sourceLabel.value,
+    ips: localIps.value.split(/[,，\s]+/).filter(Boolean),
+  };
+  let invalidIpCount = 0;
   try {
-    currentJob.value = await request<ImportJob>("/imports", {
-      method: "POST",
-      body: data,
-      signal: AbortSignal.timeout(180000),
-    });
-    uploadBusy.value = false;
-    closeUpload();
-    file.value = null;
-    await loadJobs(0);
+    for (const entry of entries) {
+      entry.uploading = true;
+      entry.error = "";
+      const data = new FormData();
+      data.append("file", entry.file);
+      data.append("request_id", entry.requestId);
+      data.append("source_label", options.label);
+      options.ips.forEach((ip) => data.append("local_ips", ip));
+      try {
+        entry.job = await request<ImportJob>("/imports", {
+          method: "POST", body: data, signal: AbortSignal.timeout(180000),
+        });
+      } catch (reason) {
+        if (reason instanceof APIError && reason.code === "INVALID_IP") invalidIpCount++;
+        entry.error = message(reason);
+      } finally {
+        entry.uploading = false;
+      }
+    }
+    if (invalidIpCount === entries.length && uploadEntries.value.every((entry) => !entry.job)) uploadOptions.value = null;
+    const single = uploadEntries.value.length === 1 ? uploadEntries.value[0]?.job : null;
+    if (single && single.status !== "failed") {
+      currentJob.value = single;
+      uploadBusy.value = false;
+      closeUpload();
+      uploadEntries.value = [];
+      uploadOptions.value = null;
+      if (single.status === "completed" && single.capture_id) await selectCapture(single.capture_id, "");
+    }
+    if (entries.some((entry) => entry.job)) await Promise.all([loadJobs(0), loadHistory()]);
   } catch (reason) {
     uploadError.value = message(reason);
   } finally {
     uploadBusy.value = false;
   }
+}
+function retryUpload(entry: UploadEntry) {
+  if (entry.job?.status === "failed") {
+    entry.requestId = importRequestId();
+    entry.job = null;
+  }
+  void upload([entry]);
+}
+async function openImport(entry: UploadEntry) {
+  if (!entry.job?.capture_id || entry.job.status !== "completed") return;
+  closeUpload();
+  await selectCapture(entry.job.capture_id, "");
 }
 async function refresh() {
   loading.value = true;
@@ -832,18 +951,34 @@ async function pollJobs() {
       currentJob.value &&
       ["queued", "analyzing"].includes(currentJob.value.status)
     ) {
-      currentJob.value = await request<ImportJob>(
-        `/imports/${currentJob.value.import_id}`,
-      );
+      const id = currentJob.value.import_id;
+      const job = await request<ImportJob>(`/imports/${id}`);
       if (disposed) return;
-      if (
-        currentJob.value.status === "completed" &&
-        currentJob.value.capture_id
-      ) {
-        await selectCapture(currentJob.value.capture_id, "");
-        await Promise.all([loadHistory(0), loadJobs(0)]);
+      if (currentJob.value?.import_id === id) {
+        currentJob.value = job;
+        if (job.status === "completed" && job.capture_id) {
+          if (!showUpload.value) await selectCapture(job.capture_id, "");
+          await Promise.all([loadHistory(0), loadJobs(0)]);
+        }
       }
     }
+    const pendingEntries = uploadEntries.value.filter((entry) => entry.job?.status === "queued" || entry.job?.status === "analyzing");
+    let newResult = false;
+    for (const entry of pendingEntries) {
+      const id = entry.job!.import_id;
+      try {
+        const job = await request<ImportJob>(`/imports/${id}`);
+        if (disposed) return;
+        if (entry.job?.import_id === id) entry.job = job;
+        if (job.status === "completed") newResult = true;
+      } catch (reason) {
+        if (reason instanceof APIError && reason.status === 404 && entry.job?.import_id === id) {
+          entry.validation = "此导入记录已删除";
+          entry.job = null;
+        } else throw reason;
+      }
+    }
+    if (newResult) await loadHistory();
     if (
       view.value === "tasks" ||
       jobs.value.items.some((job) =>
@@ -1003,7 +1138,7 @@ onUnmounted(() => {
             ></span
           >
         </div>
-        <div class="version">网络观测工作空间 <span>v0.7.3</span></div>
+        <div class="version">网络观测工作空间 <span>v0.7.4</span></div>
       </div>
     </aside>
 
@@ -1796,10 +1931,32 @@ onUnmounted(() => {
           <p v-if="removalNotice" class="notice success" role="status">
             {{ removalNotice }}
           </p>
+          <div class="batch-toolbar">
+            <span>已选 {{ historySelection.size }} / {{ captureSelectionLimit }} 个批次 · {{ sourceName }} · 跨页保留</span>
+            <button class="button small" type="button" :disabled="!historySelection.size || historyExportBusy" @click="exportHistory">
+              {{ historyExportBusy ? "正在归档…" : "导出所选抓包" }}
+            </button>
+            <button class="button small" type="button" :disabled="!historySelection.size || historyExportBusy"
+              @click="openRemoval([...historySelection.values()], 'raw', true)">批量清理原包</button>
+            <button class="button small danger-text" type="button" :disabled="!historySelection.size || historyExportBusy"
+              @click="openRemoval([...historySelection.values()], 'batch', true)">批量删除批次</button>
+            <button v-if="historySelection.size" class="text-button" type="button" @click="historySelection.clear(); historySelectionError = ''">取消选择</button>
+          </div>
+          <p v-if="historySelectionError" class="notice error" role="alert">{{ historySelectionError }}</p>
+          <details v-if="historyReport.length" open class="batch-report" aria-label="批次处理结果">
+            <summary>处理结果 · {{ historyReport.filter((item) => item.status === 'completed').length }} / {{ historyReport.length }} 项完成</summary>
+            <ul><li v-for="item in historyReport" :key="item.capture_id">
+              {{ item.filename || item.capture_id }} · {{ batchStates[item.status] }}<span v-if="item.message"> · {{ item.message }}</span>
+            </li></ul>
+          </details>
           <div class="table-scroll">
             <table>
               <thead>
                 <tr>
+                  <th class="batch-checkbox"><input type="checkbox" aria-label="选择当前页批次"
+                    :checked="fullHistoryPage" :indeterminate="historyPageSelected > 0 && !fullHistoryPage"
+                    :disabled="!selectableHistory.length || historyExportBusy"
+                    @change="checkHistory($event, selectableHistory)" /></th>
                   <th>抓包文件</th>
                   <th>来源 / 本机 IP</th>
                   <SortHeader :sort="historySort" :columns="[{ key:'packet_count', label:'数据包' }]" @sort="sortHistory" />
@@ -1810,6 +1967,9 @@ onUnmounted(() => {
               </thead>
               <tbody>
                 <tr v-for="item in history.items" :key="item.capture_id">
+                  <td class="batch-checkbox"><input v-if="item.analysis_kind !== 'monitor'" type="checkbox"
+                    :aria-label="`选择批次 ${item.filename}`" :checked="historySelection.has(item.capture_id)"
+                    :disabled="historyExportBusy" @change="checkHistory($event, [item])" /></td>
                   <td>
                     <div class="history-filename">
                       <Icon name="file" :size="20" />
@@ -1853,12 +2013,12 @@ onUnmounted(() => {
                           (!item.raw_available && !item.removal_pending) ||
                           item.removal_mode === 'batch'
                         "
-                        @click="openRemoval(item, 'raw')"
+                        @click="openRemoval([item], 'raw')"
                       >
                         <Icon name="eraser" :size="14" />清理原包</button
                       ><button
                         class="text-button danger-text"
-                        @click="openRemoval(item, 'batch')"
+                        @click="openRemoval([item], 'batch')"
                       >
                         <Icon name="trash" :size="14" />删除批次
                       </button>
@@ -2021,11 +2181,12 @@ onUnmounted(() => {
           <p class="modal-description">
             上传后自动解析，生成独立的历史分析批次。
           </p>
-          <form @submit.prevent="upload">
+          <form @submit.prevent="upload()">
             <input
               ref="fileInput"
               class="visually-hidden"
               type="file"
+              multiple
               accept=".pcap,.pcapng"
               :disabled="uploadBusy"
               tabindex="-1"
@@ -2033,7 +2194,7 @@ onUnmounted(() => {
             /><button
               type="button"
               class="dropzone"
-              :class="{ dragging, 'has-file': file }"
+              :class="{ dragging, 'has-file': uploadEntries.length }"
               :disabled="uploadBusy"
               @click="fileInput?.click()"
               @dragover.prevent="dragging = true"
@@ -2041,26 +2202,38 @@ onUnmounted(() => {
               @drop.prevent="dropFile"
             >
               <span class="dropzone-icon"
-                ><Icon :name="file ? 'file' : 'upload'" :size="27" /></span
-              ><strong>{{ file?.name || "点击选择文件，或拖拽到这里" }}</strong
+                ><Icon :name="uploadEntries.length ? 'file' : 'upload'" :size="27" /></span
+              ><strong>{{ uploadEntries.length ? `已选择 ${uploadEntries.length} 个文件` : "点击选择文件，或拖拽到这里" }}</strong
               ><small>{{
-                file
-                  ? bytes(file.size) + " · 点击重新选择"
-                  : `PCAP / PCAPNG · 最大 ${bytes(health?.limits.max_upload_bytes || 134217728)}`
+                uploadEntries.length ? "点击重新选择" : `PCAP / PCAPNG · 最多 20 个 · 单文件 ${bytes(health?.limits.max_upload_bytes || 134217728)}`
               }}</small></button
-            ><label class="form-label"
+            >
+            <ul v-if="uploadEntries.length" class="upload-entries" aria-label="逐文件导入进度">
+              <li v-for="entry in uploadEntries" :key="entry.requestId" :data-filename="entry.file.name">
+                <div><strong>{{ entry.file.name }}</strong><small>{{ bytes(entry.file.size) }}</small></div>
+                <span role="status" :class="{ 'danger-text': entry.validation || entry.error || entry.job?.error }">
+                  {{ entry.validation || entry.error || entry.job?.error?.message || (entry.job ? states[entry.job.status] : entry.uploading ? "正在上传…" : "待上传") }}
+                  <template v-if="entry.job && entry.job.status !== 'failed'"> · {{ number(entry.job.processed_packets) }} 包</template>
+                </span>
+                <button v-if="!entry.validation && (entry.error || entry.job?.status === 'failed')" type="button" class="text-button"
+                  :aria-label="`重试 ${entry.file.name}`" :disabled="uploadBusy" @click="retryUpload(entry)">重试</button>
+                <button v-if="entry.job?.status === 'completed' && entry.job.capture_id" type="button" class="text-button"
+                  :aria-label="`查看 ${entry.file.name}`" :disabled="uploadBusy" @click="openImport(entry)">查看</button>
+              </li>
+            </ul>
+            <label class="form-label"
               >来源标签<span>可选</span
               ><input
                 v-model="sourceLabel"
                 maxlength="120"
                 placeholder="例如：服务器日常流量"
-                :disabled="uploadBusy" /></label
+                :disabled="uploadBusy || !!uploadOptions" /></label
             ><label class="form-label"
               >本机 IP<span>可选</span
               ><input
                 v-model="localIps"
                 placeholder="例如：172.18.19.4，多个 IP 用逗号分隔"
-                :disabled="uploadBusy"
+                :disabled="uploadBusy || !!uploadOptions"
             /></label>
             <p class="field-help">
               用于识别入站、出站方向。未指定或无法判定时，方向记为未知。
@@ -2083,11 +2256,11 @@ onUnmounted(() => {
                 :disabled="uploadBusy"
                 @click="closeUpload"
               >
-                取消</button
+                关闭</button
               ><button
                 type="submit"
                 class="button primary"
-                :disabled="!file || uploadBusy"
+                :disabled="!uploadReady.length || uploadBusy"
               >
                 <span v-if="uploadBusy" class="spinner" /><Icon
                   v-else
@@ -2102,7 +2275,8 @@ onUnmounted(() => {
     >
     <CaptureRemoval
       v-if="removalTarget"
-      :capture="removalTarget.capture"
+      :captures="removalTarget.captures"
+      :batch="removalTarget.batch"
       :api-prefix="removalTarget.nodeId ? `/nodes/${removalTarget.nodeId}` : ''"
       :source-name="removalTarget.source"
       :mode="removalTarget.mode"

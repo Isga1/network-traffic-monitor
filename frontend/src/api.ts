@@ -363,6 +363,17 @@ export async function request<T>(
   });
   return (await (await checked(response)).json()) as T;
 }
+export async function requestArchive(path: string, body: unknown): Promise<Blob> {
+  const response = await checked(await fetch(`/api/v1${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(60000),
+  }));
+  if (!response.headers.get("content-type")?.startsWith("application/zip"))
+    throw new Error("服务没有返回抓包归档");
+  return response.blob();
+}
 export function query(
   values: Record<string, string | number | null | undefined>,
 ): string {

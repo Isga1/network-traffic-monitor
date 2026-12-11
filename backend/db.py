@@ -33,6 +33,11 @@ CREATE TABLE IF NOT EXISTS captures (
     ,alert_count INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS captures_status_created ON captures(status, created_at);
+CREATE TABLE IF NOT EXISTS import_requests (
+    id TEXT PRIMARY KEY,
+    fingerprint TEXT NOT NULL,
+    capture_id TEXT REFERENCES captures(id) ON DELETE SET NULL
+);
 CREATE TABLE IF NOT EXISTS flows (
     id INTEGER PRIMARY KEY,
     capture_id TEXT NOT NULL REFERENCES captures(id) ON DELETE CASCADE,
@@ -540,7 +545,7 @@ class Database:
                     CREATE INDEX IF NOT EXISTS monitor_segments_retention_{bit}
                     ON monitor_segments(closed_at,id) WHERE (retention_mask & {bit})=0
                 """)
-            connection.execute("PRAGMA user_version = 10")
+            connection.execute("PRAGMA user_version = 11")
 
     def recover_interrupted(self):
         with self.connect() as connection:

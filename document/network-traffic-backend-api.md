@@ -216,4 +216,11 @@ WSS RPC 使用 UUID 请求 ID 关联双向并发请求。JSON 请求字段为 ty
 - 物理批次和统一监控的 `GET /events` 接受选区及分页，返回相交事件、规则快照、峰值、合并窗口、证据区间、完整/截断/受保护分段及检测队列状态。
 - `POST /events/evaluate` 接受 JSON 的 `start,end`，用已发布报文评估相交固定窗口，并返回变更窗数和是否达到预算。重复评估以相同事件 ID 和命中窗口幂等更新。
 
+## P2.2.4 批量管理与导出（0.7.4 / v11）
+
+- `POST /imports` 每个 multipart 请求含一个文件。可选 `request_id` 为 UUID，与文件内容、文件名、来源标签、规范化本机地址绑定。相同请求返回原任务，内容冲突返回 `409 / IMPORT_REQUEST_CONFLICT`，原任务结果已删除返回 `410 / IMPORT_RESULT_REMOVED`。达到 20 个未完成离线导入时返回 `503 / IMPORT_QUEUE_FULL`。
+- `POST /captures/batch` 接受 `capture_ids`（1–50 个 UUID）及 `mode`（`raw` 或 `batch`）。每项返回 `capture_id,status,message`，失败或跳过项另附 `code`。状态为 `completed,failed,skipped`。同一 ID 去重，作用域限于所请求实例。
+- `POST /captures/export` 接受同样的 `capture_ids`。`POST /captures/{id}/packets/export` 和 `POST /analysis/monitors/{id}/packets/export` 接受 `packets`（1–200 个 `{capture_id,packet_id}`）。成功返回 `application/zip`，带附件名和 `Cache-Control: no-store`。`manifest.json` 的 `items` 显示逐项结果。选包归档在存在可提取帧时附 `packets.pcapng`，记录真实帧长、捕获长度、时间精度与截断标记。
+- 各导出接口使用同一个并发槽。归档上限 16 MiB，选包扫描最多 64 MiB、12 秒。节点代理允许同样的固定 POST 路径，将 ZIP 和附件响应头经 HTTP 或 WSS 返回。
+
 

@@ -33,6 +33,9 @@ RULES = {
         rf"/analysis/monitors/{ID}(/(packets|flows|traffic|insights|alerts|coverage|events))?",
     ],
     "POST": [
+        r"/captures/(batch|export)",
+        rf"/captures/{ID}/packets/export",
+        rf"/analysis/monitors/{ID}/packets/export",
         rf"/captures/{ID}/ips/query",
         rf"/analysis/monitors/{ID}/ips/query",
         r"/capture/jobs",
@@ -66,6 +69,7 @@ def encode_response(request_id, response):
         if k.lower()
         in (
             "content-type",
+            "content-disposition",
             "cache-control",
             "x-packet-id",
             "x-frame-length",
@@ -287,7 +291,7 @@ def create_link_router(app):
                         str(node_id),
                     ),
                 )
-            return httpx.Response(200, json={"connected": True, "version": "0.7.3"})
+            return httpx.Response(200, json={"connected": True, "version": "0.7.4"})
 
         peer = RPCPeer(ws.send_text, ws.send_bytes, handler)
         hub.connections[str(node_id)] = (ws, peer)

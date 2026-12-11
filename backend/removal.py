@@ -2,15 +2,27 @@
 import logging
 import re
 import time
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter
+from pydantic import BaseModel, ConfigDict, Field
 from starlette.responses import JSONResponse
 
 from .http_utils import APIError
 from .insights import ensure_saved_insights
 
 logger = logging.getLogger(__name__)
+MAX_BATCH_CAPTURES = 50
+
+
+class CaptureSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    capture_ids: list[UUID] = Field(min_length=1, max_length=MAX_BATCH_CAPTURES)
+
+
+class BatchRemoval(CaptureSelection):
+    mode: Literal["raw", "batch"]
 
 
 class CaptureReadLease:
@@ -102,8 +114,49 @@ def recover_removals(settings, database):
                 pass
 
 
+def batch_removal(settings, database, ids, mode):
+    items = []
+    for capture_id in dict.fromkeys(map(str, ids)):
+        item = {"capture_id": capture_id}
+        with database.read() as connection:
+            capture = connection.execute(
+                "SELECT status,monitor_id,raw_path FROM captures WHERE id=?", (capture_id,)
+            ).fetchone()
+            prior = connection.execute(
+                "SELECT mode,state FROM capture_removals WHERE capture_id=?", (capture_id,)
+            ).fetchone()
+            monitor = connection.execute(
+                "SELECT 1 FROM monitor_jobs WHERE id=?", (capture_id,)
+            ).fetchone()
+        if monitor or (capture and capture["monitor_id"]):
+            item.update(status="skipped", code="MONITOR_CAPTURE", message="持续监控任务及轮转分段不能批量删除")
+        elif not capture and not prior:
+            item.update(status="skipped", code="CAPTURE_NOT_FOUND", message="当前来源没有此批次")
+        elif prior and prior["state"] == "completed" and (prior["mode"] == mode or prior["mode"] == "batch"):
+            item.update(status="skipped", code="ALREADY_REMOVED", message="所选内容已清理")
+        elif capture and capture["status"] in ("queued", "analyzing"):
+            item.update(status="failed", code="CAPTURE_IN_USE", message="正在导入或解析的批次不能清理")
+        elif mode == "raw" and capture and not capture["raw_path"] and (not prior or prior["state"] == "completed"):
+            item.update(status="skipped", code="RAW_CAPTURE_EXPIRED", message="批次没有可清理的原包")
+        else:
+            try:
+                result = remove_capture(settings, database, capture_id, mode)
+                if result["already_completed"]:
+                    item.update(status="skipped", code="ALREADY_REMOVED", message="所选内容已清理")
+                else:
+                    item.update(status="completed", message="已清理")
+            except APIError as error:
+                item.update(status="failed", code=error.code, message=error.message)
+        items.append(item)
+    return {"mode": mode, "items": items}
+
+
 def create_removal_router(settings, database):
     router = APIRouter(prefix="/api/v1/captures", tags=["批次清理"])
+
+    @router.post("/batch")
+    def remove_selected(body: BatchRemoval):
+        return batch_removal(settings, database, body.capture_ids, body.mode)
 
     @router.delete("/{capture_id}/raw")
     def clear_raw(capture_id: UUID):

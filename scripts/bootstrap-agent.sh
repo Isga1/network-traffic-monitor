@@ -20,11 +20,11 @@ CURL=(curl --fail --silent --show-error --connect-timeout 15 --max-time 180)
 CA=()
 if [[ -n $PIN ]]; then
   [[ $PIN =~ ^sha256//[A-Za-z0-9+/]{43}=$ ]] || { echo 'Invalid TLS public key pin.' >&2; exit 1; }
-  "${CURL[@]}" --insecure --pinnedpubkey "$PIN" "$PANEL/api/v1/releases/0.7.3/panel-ca.pem" -o "$W/panel-ca.pem"
+  "${CURL[@]}" --insecure --pinnedpubkey "$PIN" "$PANEL/api/v1/releases/0.7.4/panel-ca.pem" -o "$W/panel-ca.pem"
   CA=(--ca-file "$W/panel-ca.pem")
   CURL+=(--cacert "$W/panel-ca.pem" --pinnedpubkey "$PIN")
 fi
-"${CURL[@]}" "$PANEL/api/v1/releases/0.7.3/monitor-agent-0.7.3.tar.gz" -o "$W/agent.tar.gz"
+"${CURL[@]}" "$PANEL/api/v1/releases/0.7.4/monitor-agent-0.7.4.tar.gz" -o "$W/agent.tar.gz"
 printf '%s  %s\n' "$SHA" "$W/agent.tar.gz" | sha256sum -c - >/dev/null
 # Only extract the verified installer here. It verifies and extracts the whole archive.
 tar -xzf "$W/agent.tar.gz" -C "$W" scripts/install-agent.sh
