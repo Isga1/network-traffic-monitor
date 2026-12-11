@@ -15,6 +15,9 @@ import NodeManager from "./components/NodeManager.vue";
 import RuleManager from "./components/RuleManager.vue";
 import CaptureAlerts from "./components/CaptureAlerts.vue";
 import CaptureRemoval from "./components/CaptureRemoval.vue";
+import MonitorView from "./components/MonitorView.vue";
+import StoragePolicy from "./components/StoragePolicy.vue";
+import AgentInstaller from "./components/AgentInstaller.vue";
 const CaptureInsights = defineAsyncComponent(
   () => import("./components/CaptureInsights.vue"),
 );
@@ -36,9 +39,9 @@ import {
   type NodeInfo,
 } from "./api";
 
-const view = ref<"analysis" | "history" | "tasks" | "nodes" | "rules">(
-  "analysis",
-);
+const view = ref<
+  "analysis" | "history" | "tasks" | "nodes" | "rules" | "monitor" | "storage"
+>("analysis");
 const analysisTab = ref<"overview" | "packets" | "alerts" | "insights">(
   "overview",
 );
@@ -61,6 +64,8 @@ const pageTitle = computed(
       tasks: "导入任务",
       nodes: "节点管理",
       rules: "告警规则",
+      monitor: "持续监控",
+      storage: "存储策略",
     })[view.value],
 );
 const pageDescription = computed(
@@ -71,6 +76,8 @@ const pageDescription = computed(
       tasks: "追踪本地文件导入进度，查看解析结果。",
       nodes: "连接采集节点，统一管理网络观测。",
       rules: "用明确的阈值，定位流量变化。",
+      monitor: "连续观察节点流量，追踪分段、延迟与采集缺口。",
+      storage: "查看容量、保留目标和磁盘水位。",
     })[view.value],
 );
 const scoped = (path: string, nodeId = sourceNodeId.value) =>
@@ -108,7 +115,7 @@ async function switchSource(nodeId: string) {
   loading.value = true;
   captureLoading.value = false;
   error.value = "";
-  if (previousView === "rules" || previousView === "nodes") {
+  if (["rules", "nodes", "monitor", "storage"].includes(previousView)) {
     loading.value = false;
     return;
   }
@@ -322,6 +329,7 @@ async function loadFlows(offset = 0) {
     if (version === flowVersion) flowLoading.value = false;
   }
 }
+const trafficInterval = ref(1);
 async function loadTraffic(offset = 0) {
   const id = selectedId.value,
     version = ++trafficVersion;
@@ -331,7 +339,7 @@ async function loadTraffic(offset = 0) {
   try {
     const data = await request<TrafficPage>(
       scoped(
-        `/captures/${id}/traffic${query({ ...timeParams(), direction: trafficDirection.value, limit: 3600, offset })}`,
+        `/captures/${id}/traffic${query({ ...timeParams(), direction: trafficDirection.value, limit: 3600, offset, interval_seconds: trafficInterval.value })}`,
         nodeId,
       ),
     );
@@ -367,7 +375,13 @@ async function selectCapture(id: string, nodeId = sourceNodeId.value) {
       const data = await request<Capture>(scoped(`/captures/${id}`, nodeId));
       if (version !== summaryVersion) return;
       capture.value = data;
-      await Promise.all([loadFlows(), loadTraffic()]);
+      trafficInterval.value = data.traffic_resolutions?.[0] || 1;
+      await Promise.all([
+        data.metadata_available === false ? Promise.resolve() : loadFlows(),
+        data.traffic_resolutions?.length === 0
+          ? Promise.resolve()
+          : loadTraffic(),
+      ]);
     } catch (reason) {
       if (version === summaryVersion) throw reason;
     } finally {
@@ -607,6 +621,20 @@ onUnmounted(() => {
         >
           <Icon name="filter" />告警规则
         </button>
+        <button
+          aria-label="持续监控"
+          :class="{ active: view === 'monitor' }"
+          @click="view = 'monitor'"
+        >
+          <Icon name="pulse" />持续监控
+        </button>
+        <button
+          aria-label="存储策略"
+          :class="{ active: view === 'storage' }"
+          @click="view = 'storage'"
+        >
+          <Icon name="tasks" />存储策略
+        </button>
       </nav>
       <div class="sidebar-section">
         <span>{{ sourceNodeId ? "最近采集" : "最近导入" }}</span><button
@@ -648,7 +676,7 @@ onUnmounted(() => {
             ></span
           >
         </div>
-        <div class="version">网络观测工作空间 <span>v0.4.1</span></div>
+        <div class="version">网络观测工作空间 <span>v0.5.0</span></div>
       </div>
     </aside>
 
@@ -743,7 +771,11 @@ onUnmounted(() => {
         </div>
 
         <div
-          v-if="view === 'analysis' || view === 'history' || view === 'rules'"
+          v-if="
+            ['analysis', 'history', 'rules', 'monitor', 'storage'].includes(
+              view,
+            )
+          "
           class="source-switch"
         >
           <label
@@ -890,6 +922,36 @@ onUnmounted(() => {
               >
             </div>
 
+            <p class="capture-context">
+              原包层：{{
+                capture.raw_available ? capture.raw_layer || "L0" : "不可用"
+              }}<span v-if="capture.raw_layer === 'L1'">
+                · 每包最多保留 {{ capture.raw_snaplen }} B</span
+              >。会话按批次双向五元组聚合，可能合并重复连接；TCP Flags
+              可在包元数据中查询。工具丢包计数{{
+                capture.tool_statistics?.available
+                  ? "见下方实测值"
+                  : "不可用（未估算）"
+              }}。
+            </p>
+            <p
+              v-if="capture.tool_statistics?.available"
+              class="capture-context"
+            >
+              <span
+                v-for="(counter, i) in capture.tool_statistics.interfaces"
+                :key="i"
+                >接口 {{ i }}：接收 {{ counter.received ?? "不可用" }}，接口丢弃
+                {{ counter.interface_dropped ?? "不可用" }}，系统丢弃
+                {{ counter.os_dropped ?? "不可用" }}。</span
+              >
+            </p>
+            <p
+              v-if="capture.metadata_available === false"
+              class="notice warning"
+            >
+              逐包元数据与会话记录已回收；仍在保留期的聚合可继续查询。
+            </p>
             <div class="analysis-tabs" role="tablist" aria-label="分析视图">
               <button
                 role="tab"
@@ -936,11 +998,22 @@ onUnmounted(() => {
                 <div class="panel-header">
                   <div>
                     <h2 id="traffic-title">
-                      流量趋势<span class="label-subtle">1 秒粒度</span>
+                      流量趋势<span class="label-subtle"
+                        >{{ trafficInterval }} 秒粒度</span
+                      >
                     </h2>
                     <p>按每个包的实际采集时间统计</p>
                   </div>
                   <div class="chart-controls">
+                    <select
+                      v-model.number="trafficInterval"
+                      aria-label="历史曲线粒度"
+                      @change="run(() => loadTraffic())"
+                    >
+                      <option :value="1">秒级</option>
+                      <option :value="60">分钟级</option>
+                      <option :value="3600">小时级</option>
+                    </select>
                     <select
                       v-model="trafficDirection"
                       aria-label="曲线包方向"
@@ -1001,6 +1074,7 @@ onUnmounted(() => {
                   <TrafficChart
                     :points="traffic?.items || []"
                     :metric="metric"
+                    :interval-seconds="trafficInterval"
                   />
                 </div>
                 <div class="chart-footer">
@@ -1010,7 +1084,14 @@ onUnmounted(() => {
                         ? directions[trafficDirection as Direction]
                         : "全部包方向"
                     }}<b>·</b>当前页 {{ number(visiblePackets) }} 包<b>·</b>峰值
-                    {{ bytes(peak) }} / s</span
+                    {{ bytes(peak) }} /
+                    {{
+                      trafficInterval === 60
+                        ? "min"
+                        : trafficInterval === 3600
+                          ? "h"
+                          : "s"
+                    }}</span
                   >
                   <div
                     v-if="traffic && traffic.total > traffic.limit"
@@ -1443,10 +1524,23 @@ onUnmounted(() => {
             </div>
           </div>
         </section>
-        <NodeManager
-          v-else-if="view === 'nodes'"
-          @nodes-changed="updateNodes"
-          @open-capture="openRemoteCapture"
+        <template v-else-if="view === 'nodes'"
+          ><NodeManager
+            @nodes-changed="updateNodes"
+            @open-capture="openRemoteCapture" /><AgentInstaller
+            :nodes="nodes"
+            @changed="loadNodes"
+        /></template>
+        <MonitorView
+          v-else-if="view === 'monitor'"
+          :key="apiPrefix"
+          :api-prefix="apiPrefix"
+          @open-capture="openRemoteCapture($event, sourceNodeId)"
+        />
+        <StoragePolicy
+          v-else-if="view === 'storage'"
+          :key="apiPrefix"
+          :api-prefix="apiPrefix"
         />
         <RuleManager
           v-else

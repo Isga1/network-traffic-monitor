@@ -17,7 +17,7 @@ class PacketStage:
         self.connection = sqlite3.connect(self.path)
         self.connection.execute("PRAGMA journal_mode=OFF")
         integer = {"packet_id", "time_seconds", "time_nanoseconds", "frame_length", "captured_length",
-                   "source_port", "destination_port", "flow_index"}
+                   "source_port", "destination_port", "flow_index", "tcp_flags"}
         self.connection.execute("CREATE TABLE packets (" + ",".join(
             f"{name} {'INTEGER' if name in integer else 'TEXT'}" for name in PACKET_COLUMNS) + ")")
         self.buffer = []

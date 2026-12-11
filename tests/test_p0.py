@@ -198,6 +198,7 @@ def test_retention_quota_and_restart_recovery(settings, baseline):
         job = import_file(restarted, baseline)
         with restarted.app.state.database.connect() as connection:
             connection.execute("UPDATE captures SET created_at=0 WHERE id=?", (job["capture_id"],))
+            connection.execute('UPDATE storage_assets SET created_at=0,expires_at=0 WHERE capture_id=?',(job['capture_id'],))
         maintain_storage(settings, restarted.app.state.database)
         assert not restarted.get(f"/api/v1/captures/{job['capture_id']}").json()["raw_available"]
 

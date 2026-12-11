@@ -1,0 +1,430 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, reactive, ref } from "vue";
+import {
+  request,
+  APIError,
+  bytes,
+  date,
+  type CaptureOptions,
+  type Page,
+  type TrafficPoint,
+} from "../api";
+import LiveTrafficChart from "./LiveTrafficChart.vue";
+const props = defineProps<{ apiPrefix: string }>();
+const emit = defineEmits<{ openCapture: [captureId: string] }>();
+interface Job {
+  interface?: string;
+  profile?: string;
+  source_label?: string;
+  job_id: string;
+  status: string;
+  pause_reason: string | null;
+  processed_segments: number;
+  processed_packets: number;
+  processed_bytes: number;
+  pending_segments: number;
+  process_starts: number;
+  latest_closed_at: string | null;
+  latest_analyzed_at: string | null;
+  lag_seconds: number | null;
+  tool_statistics: {
+    available: boolean;
+    received: number | null;
+    dropped: number | null;
+  } | null;
+  events: {
+    id: number;
+    kind: string;
+    message: string;
+    started_at: number;
+    ended_at: number | null;
+  }[];
+}
+interface Segment {
+  id: string;
+  sequence: number;
+  capture_id: string | null;
+  status: string;
+  packet_count: number;
+  byte_count: number;
+  error: string | null;
+}
+const options = ref<CaptureOptions | null>(null),
+  jobs = ref<Job[]>([]),
+  job = ref<Job | null>(null),
+  selected = ref(""),
+  segments = ref<Segment[]>([]),
+  points = ref<TrafficPoint[]>([]),
+  error = ref(""),
+  busy = ref(false),
+  metric = ref<"packets" | "bytes">("packets"),
+  interval = ref(1);
+const form = reactive({
+  interface: "",
+  profile: "all",
+  local_ips: "",
+  source_label: "",
+});
+const active = computed(() =>
+  jobs.value.some((j) =>
+    ["queued", "running", "paused", "stopping"].includes(j.status),
+  ),
+);
+const states: Record<string, string> = {
+  queued: "等待启动",
+  running: "持续采集中",
+  paused: "已暂停",
+  stopping: "正在结束并解析尾段",
+  completed: "已停止",
+  interrupted: "服务重启中断",
+};
+const reasons: Record<string, string> = {
+  notification_failed: "闭合文件通知失败",
+  pending_recovery: "存在待恢复分段，请先重启服务完成恢复",
+  user_pause: "用户暂停",
+  storage_pressure: "原包配额不足",
+  disk_watermark: "磁盘水位不足",
+  queue_pressure: "解析队列已满",
+  process_exit: "采集进程退出",
+  process_failed: "采集进程失败",
+  analysis_failed: "分段解析失败",
+  segment_failed: "分段处理失败",
+  service_restart: "服务重启",
+  segment_missing: "分段缺失",
+};
+let disposed = false,
+  polling = false,
+  timer: ReturnType<typeof setInterval> | undefined;
+let attempt: Record<string, unknown> | null = null;
+async function refresh() {
+  if (polling || !props.apiPrefix) return;
+  polling = true;
+  try {
+    const data = await request<Page<Job>>(props.apiPrefix + "/monitor/jobs");
+    if (disposed) return;
+    jobs.value = data.items;
+    if (!selected.value) selected.value = data.items[0]?.job_id || "";
+    const id = selected.value;
+    if (id) {
+      const [current, stream, page] = await Promise.all([
+        request<Job>(props.apiPrefix + "/monitor/jobs/" + id),
+        request<{ items: TrafficPoint[] }>(
+          props.apiPrefix +
+            "/monitor/jobs/" +
+            id +
+            "/traffic?interval_seconds=" +
+            interval.value,
+        ),
+        request<Page<Segment>>(
+          props.apiPrefix + "/monitor/jobs/" + id + "/segments",
+        ),
+      ]);
+      if (!disposed && selected.value === id) {
+        job.value = current;
+        points.value = stream.items;
+        segments.value = page.items;
+      }
+    }
+  } catch (e) {
+    if (!disposed)
+      error.value = e instanceof Error ? e.message : "读取监控失败";
+  } finally {
+    polling = false;
+  }
+}
+async function start() {
+  busy.value = true;
+  error.value = "";
+  try {
+    attempt ||= {
+      request_id: crypto.randomUUID(),
+      ...form,
+      local_ips: form.local_ips.split(/[,，\s]+/).filter(Boolean),
+    };
+    const data = await request<Job>(props.apiPrefix + "/monitor/jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(attempt),
+    });
+    attempt = null;
+    if (!disposed) {
+      selected.value = data.job_id;
+      job.value = data;
+      await refresh();
+    }
+  } catch (e) {
+    if (e instanceof APIError && e.status >= 400 && e.status < 500)
+      attempt = null;
+    error.value = e instanceof Error ? e.message : "启动失败";
+  } finally {
+    busy.value = false;
+  }
+}
+async function action(name: string) {
+  if (!job.value) return;
+  busy.value = true;
+  error.value = "";
+  try {
+    await request(
+      props.apiPrefix + "/monitor/jobs/" + job.value.job_id + "/" + name,
+      { method: "POST" },
+    );
+    await refresh();
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : "操作失败";
+  } finally {
+    busy.value = false;
+  }
+}
+async function choose() {
+  job.value = null;
+  segments.value = [];
+  points.value = [];
+  await refresh();
+}
+onMounted(async () => {
+  if (!props.apiPrefix) return;
+  try {
+    options.value = await request<CaptureOptions>(
+      props.apiPrefix + "/capture/interfaces",
+    );
+    form.interface = options.value.items[0]?.name || "";
+    form.profile = options.value.profiles[0]?.name || "all";
+    form.local_ips = options.value.items[0]?.addresses.join(", ") || "";
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : "无法读取网卡";
+  }
+  await refresh();
+  timer = setInterval(() => void refresh(), 2000);
+});
+onUnmounted(() => {
+  disposed = true;
+  clearInterval(timer);
+});
+</script>
+<template>
+  <section class="panel iteration-panel" aria-label="持续监控">
+    <div class="panel-header">
+      <div>
+        <h2>持续监控</h2>
+        <p>单个采集进程连续轮转，闭合分段独立解析。每 2 秒刷新。</p>
+      </div>
+      <button class="button small" @click="refresh">刷新监控</button>
+    </div>
+    <p v-if="!apiPrefix" class="empty-state">
+      请在上方选择采集节点，然后启动持续监控。
+    </p>
+    <p v-if="error" class="notice error" role="alert">{{ error }}</p>
+    <form v-if="options" class="iteration-form" @submit.prevent="start">
+      <label
+        >采集网卡<select
+          v-model="form.interface"
+          aria-label="监控网卡"
+          :disabled="active"
+        >
+          <option
+            v-for="item in options.items"
+            :key="item.name"
+            :value="item.name"
+          >
+            {{ item.description }}
+          </option>
+        </select></label
+      >
+      <label
+        >采集预设<select
+          v-model="form.profile"
+          aria-label="监控预设"
+          :disabled="active"
+        >
+          <option
+            v-for="profile in options.profiles"
+            :key="profile.name"
+            :value="profile.name"
+          >
+            {{ profile.name }}
+          </option>
+        </select></label
+      >
+      <label
+        >本地 IP<input
+          v-model="form.local_ips"
+          aria-label="监控本地 IP"
+          :disabled="active" /></label
+      ><label
+        >来源名称<input
+          v-model="form.source_label"
+          aria-label="监控来源名称"
+          maxlength="120"
+          :disabled="active"
+      /></label>
+      <div class="iteration-form-actions">
+        <button
+          class="button primary"
+          :disabled="busy || active || !form.interface"
+        >
+          {{ attempt ? "重试启动" : "启动持续监控" }}</button><span
+          class="muted"
+          >10 秒／16 MiB 先到即轮转；每节点同时一个采集任务。</span
+        >
+      </div>
+    </form>
+    <label v-if="jobs.length" class="iteration-job-picker"
+      >监控任务<select
+        v-model="selected"
+        aria-label="监控任务"
+        @change="choose"
+      >
+        <option v-for="item in jobs" :key="item.job_id" :value="item.job_id">
+          {{ item.job_id.slice(0, 8) }} ·
+          {{ states[item.status] || item.status }}
+        </option>
+      </select></label
+    >
+    <template v-if="job">
+      <p class="iteration-job-info">
+        当前任务 {{ job.source_label || job.job_id.slice(0, 8) }} · 网卡
+        {{ job.interface || "—" }} · 预设 {{ job.profile || "—" }}
+      </p>
+      <div class="iteration-toolbar">
+        <strong class="status-pill">{{
+          states[job.status] || job.status
+        }}</strong><span v-if="job.pause_reason">{{
+          reasons[job.pause_reason] || job.pause_reason
+        }}</span
+        ><button
+          v-if="job.status === 'running'"
+          class="button small"
+          :disabled="busy"
+          @click="action('pause')"
+        >
+          暂停采集</button
+        ><button
+          v-if="['paused', 'interrupted'].includes(job.status)"
+          class="button small"
+          :disabled="busy"
+          @click="action('resume')"
+        >
+          恢复采集</button
+        ><button
+          v-if="
+            ['queued', 'running', 'paused', 'interrupted'].includes(job.status)
+          "
+          class="button small"
+          :disabled="busy"
+          @click="action('stop')"
+        >
+          停止监控
+        </button>
+      </div>
+      <div class="iteration-stats">
+        <div>
+          <small>已解析闭合分段</small
+          ><strong
+            >{{ job.processed_segments }} 段 ·
+            {{ job.processed_packets.toLocaleString() }} 包</strong
+          ><span>{{ bytes(job.processed_bytes) }} 原始帧字节</span>
+        </div>
+        <div>
+          <small>待解析分段</small><strong>{{ job.pending_segments }}</strong
+          ><span>最后解析 {{ date(job.latest_analyzed_at) }}</span>
+        </div>
+        <div>
+          <small>刷新延迟 / 目标</small
+          ><strong
+            >{{
+              job.lag_seconds === null
+                ? "—"
+                : job.lag_seconds.toFixed(1) + " 秒"
+            }}
+            / ≤ 30 秒</strong
+          ><span>采集进程已启动 {{ job.process_starts }} 次</span>
+        </div>
+      </div>
+      <p
+        v-if="job.lag_seconds !== null && job.lag_seconds > 30"
+        class="notice warning"
+        role="status"
+      >
+        解析延迟超过目标，请检查队列和节点资源。
+      </p>
+      <div class="iteration-toolbar">
+        <select v-model="metric" aria-label="实时流量指标">
+          <option value="packets">包数</option>
+          <option value="bytes">原始帧字节数</option></select
+        ><select
+          v-model.number="interval"
+          aria-label="实时曲线粒度"
+          @change="refresh"
+        >
+          <option :value="1">秒级</option>
+          <option :value="60">分钟级</option>
+          <option :value="3600">小时级</option></select
+        ><span class="muted">正在写入及解析中的分段尚未计入累计值</span>
+      </div>
+      <LiveTrafficChart
+        :points="points"
+        :metric="metric"
+        :interval="interval"
+        :waiting="
+          ['queued', 'running', 'stopping'].includes(job.status) ||
+          job.pending_segments > 0
+        "
+      />
+      <p class="muted">
+        工具实测丢包：{{
+          job.tool_statistics?.available
+            ? job.tool_statistics.dropped
+            : "不可用"
+        }}
+        · 工具接收数：{{
+          job.tool_statistics?.available
+            ? job.tool_statistics.received
+            : "不可用"
+        }}。不将未纳入流统计的包计为采集丢包，不累加可能累计的分段 ISB 计数。
+      </p>
+      <h3>最近分段</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>序号</th>
+              <th>状态</th>
+              <th>包数</th>
+              <th>原始帧字节</th>
+              <th>结果</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="segment in segments" :key="segment.id">
+              <td>{{ segment.sequence }}</td>
+              <td>
+                {{ segment.status === "completed" ? "已解析" : segment.status }}
+              </td>
+              <td>{{ segment.packet_count }}</td>
+              <td>{{ bytes(segment.byte_count) }}</td>
+              <td>
+                <button
+                  v-if="segment.capture_id && segment.status === 'completed'"
+                  class="text-button"
+                  @click="emit('openCapture', segment.capture_id)"
+                >
+                  查看分段分析</button
+                ><span v-else>{{ segment.error || "结果不可用" }}</span>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <h3>采集中断与缺口</h3>
+      <ul class="iteration-events">
+        <li v-for="event in job.events" :key="event.id">
+          {{ date(new Date(event.started_at * 1000).toISOString()) }} ·
+          {{ event.message }}
+          {{ event.ended_at ? "（区间已结束）" : "（持续中）" }}
+        </li>
+        <li v-if="!job.events.length">暂无已知采集缺口</li>
+      </ul>
+    </template>
+  </section>
+</template>

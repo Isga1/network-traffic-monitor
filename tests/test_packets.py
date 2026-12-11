@@ -109,23 +109,26 @@ def test_nanosecond_exclusive_bounds_and_frame_order(client, tmp_path):
     assert client.get(root, params=query).json() == selected
 
 
-def test_retention_removes_packet_index_and_preserves_aggregates(client, tmp_path, settings):
+def test_raw_retention_preserves_metadata_and_aggregates(client, tmp_path, settings):
     job = import_file(client, write_pcap(tmp_path / "retention.pcap", [(1.25, frame(), None)]))
     capture_id = job["capture_id"]
     root = f"/api/v1/captures/{capture_id}"
     with client.app.state.database.connect() as connection:
         connection.execute("UPDATE captures SET created_at=0 WHERE id=?", (capture_id,))
+        connection.execute('UPDATE storage_assets SET created_at=0,expires_at=0 WHERE capture_id=?',(capture_id,))
     with client.app.state.database.file_lease(capture_id):
         maintain_storage(settings, client.app.state.database)
         assert client.get(root + "/packets").status_code == 200
     maintain_storage(settings, client.app.state.database)
     capture = client.get(root).json()
-    assert capture["packet_index_status"] == "unavailable" and capture["total_packet_count"] == 1
+    assert capture["packet_index_status"] == "ready" and capture["total_packet_count"] == 1
+    assert not capture['raw_available']
     assert client.get(root + "/flows").json()["total"] == 1
     assert client.get(root + "/traffic").json()["items"][0]["packet_count"] == 1
     with client.app.state.database.connect() as connection:
-        assert connection.execute("SELECT COUNT(*) FROM packets WHERE capture_id=?", (capture_id,)).fetchone()[0] == 0
-    for suffix in ("/packets", "/packets/1", "/packets/1/bytes"):
+        assert connection.execute("SELECT COUNT(*) FROM packets WHERE capture_id=?", (capture_id,)).fetchone()[0] == 1
+    assert client.get(root+'/packets').json()['total']==1
+    for suffix in ("/packets/1", "/packets/1/bytes"):
         response = client.get(root + suffix)
         assert response.status_code == 410 and response.json()["error"]["code"] == "RAW_CAPTURE_EXPIRED"
 
@@ -183,7 +186,7 @@ def test_legacy_database_upgrade_backfills_without_changing_flows(settings, base
         assert upgraded.get(root + "/flows?limit=200").json() == before
         assert upgraded.get(root + "/packets/1/bytes").content == first_epb(baseline)[0]
         with upgraded.app.state.database.connect() as connection:
-            assert connection.execute("PRAGMA user_version").fetchone()[0] == 4
+            assert connection.execute("PRAGMA user_version").fetchone()[0] == 5
 
 
 def test_packet_query_timeout(settings, tmp_path):

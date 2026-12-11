@@ -14,8 +14,12 @@ from .http_utils import APIError, normalize_ip
 from .models import Direction, PacketDetail, PacketSummary, Page
 
 
-def packet_summary(row):
+def packet_summary(row,capture=None):
     item = dict(row)
+    item['original_captured_length']=item['captured_length']
+    item['raw_layer']=capture['raw_layer'] if capture and capture['raw_path'] else None
+    if capture and capture['raw_snaplen']:
+        item['captured_length']=min(item['captured_length'],capture['raw_snaplen'])
     seconds, nanos = item.pop("time_seconds"), item.pop("time_nanoseconds")
     item["timestamp"] = datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S") + f".{nanos:09d}Z"
     # A string preserves nanoseconds through JSON and JavaScript number parsing.
@@ -41,10 +45,14 @@ def create_packet_router(settings: Settings, database: Database, completed_captu
     router = APIRouter(prefix="/api/v1/captures/{capture_id}/packets", tags=["离线包查询"])
     dissector = PacketDissector(settings.tshark_path, settings.packet_query_timeout_seconds)
 
-    def available(capture_id):
+    def available(capture_id,raw=False):
         capture = completed_capture(capture_id)
-        if capture["raw_path"] is None or not (settings.data_dir / capture["raw_path"]).is_file():
+        if raw and (capture["raw_path"] is None or not (settings.data_dir / capture["raw_path"]).is_file()):
             raise APIError(410, "RAW_CAPTURE_EXPIRED", "原始抓包已清理或丢失，包查询不可用，流与曲线汇总仍可查询")
+        if not capture['metadata_available']:
+            raise APIError(410,'PACKET_METADATA_EXPIRED','逐包元数据已回收，保留的聚合仍可查询')
+        if capture['packet_index_status']=='unavailable':
+            raise APIError(410,'RAW_CAPTURE_EXPIRED','原包和逐包索引已手动清理，流与聚合仍可查询')
         if capture["packet_index_status"] == "failed":
             raise APIError(503, "PACKET_INDEX_FAILED", capture["packet_index_error"] or "逐包索引建立失败，请重新导入")
         if capture["packet_index_status"] != "ready":
@@ -73,7 +81,7 @@ def create_packet_router(settings: Settings, database: Database, completed_captu
         if start_at is not None and end_at is not None and start_at >= end_at:
             raise APIError(422, "INVALID_TIME_RANGE", "start 必须早于 end（end 不包含）")
         with database.file_lease(capture_id):
-            available(capture_id)
+            capture=available(capture_id)
             conditions, parameters = ["capture_id=?"], [capture_id]
             if flow_id is not None:
                 with database.connect() as connection:
@@ -103,31 +111,32 @@ def create_packet_router(settings: Settings, database: Database, completed_captu
                 total = connection.execute(f"SELECT COUNT(*) FROM packets WHERE {where}", parameters).fetchone()[0]
                 rows = connection.execute(f"SELECT * FROM packets WHERE {where} ORDER BY packet_id LIMIT ? OFFSET ?",
                                           [*parameters, limit, offset]).fetchall()
-            return {"items": [packet_summary(row) for row in rows], "total": total, "limit": limit, "offset": offset}
+            return {"items": [packet_summary(row,capture) for row in rows], "total": total, "limit": limit, "offset": offset}
 
     @router.get("/{packet_id}", response_model=PacketDetail)
     def get_packet(capture_id: str, packet_id: int = Path(..., ge=1)):
         with database.file_lease(capture_id):
-            capture = available(capture_id)
+            capture = available(capture_id,raw=True)
             row = packet_row(capture_id, packet_id)
             try:
                 tree = dissector.protocol_tree(settings.data_dir / capture["raw_path"], packet_id)
             except AnalysisError as error:
                 raise query_error(error) from error
-            return {**packet_summary(row), "protocol_tree": tree}
+            return {**packet_summary(row,capture), "protocol_tree": tree}
 
     @router.get("/{packet_id}/bytes", response_class=Response,
                 responses={200: {"content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}}})
     def get_bytes(capture_id: str, packet_id: int = Path(..., ge=1)):
         with database.file_lease(capture_id):
-            capture = available(capture_id)
+            capture = available(capture_id,raw=True)
             row = packet_row(capture_id, packet_id)
             try:
-                data = dissector.raw_bytes(settings.data_dir / capture["raw_path"], packet_id, row["captured_length"])
+                retained=packet_summary(row,capture)['captured_length']
+                data = dissector.raw_bytes(settings.data_dir / capture["raw_path"], packet_id, retained)
             except AnalysisError as error:
                 raise query_error(error) from error
             return Response(content=data, media_type="application/octet-stream", headers={
                 "X-Packet-Id": str(packet_id), "X-Frame-Length": str(row["frame_length"]),
-                "X-Captured-Length": str(row["captured_length"]), "Cache-Control": "no-store"})
+                "X-Captured-Length": str(retained), "Cache-Control": "no-store"})
 
     return router

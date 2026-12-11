@@ -115,6 +115,8 @@ class CaptureService:
                     return job_summary(existing)
                 if connection.execute("SELECT 1 FROM capture_jobs WHERE status IN ('queued','capturing','analyzing')").fetchone():
                     raise APIError(409, "CAPTURE_BUSY", "该节点已有采集或解析任务")
+                if connection.execute("SELECT 1 FROM monitor_jobs WHERE status IN ('queued','running','paused','stopping')").fetchone():
+                    raise APIError(409,'CAPTURE_BUSY','该节点已有持续监控任务，请先停止持续监控')
             if not self.analysis_ready:
                 raise APIError(503, "TSHARK_UNAVAILABLE", "TShark 不可用，无法分析采集结果")
             if body.duration_seconds > self.settings.capture_max_seconds or parameters["max_bytes"] > self.settings.capture_max_bytes:

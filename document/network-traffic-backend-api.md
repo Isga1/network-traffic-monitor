@@ -117,4 +117,34 @@ P1 中已完成的节点抓包复用 P0.5 的包列表、协议字段和 Hex 查
 
 P1 的告警提供只读查询：本地结果使用 `GET /captures/{capture_id}/alerts`，节点结果使用 `GET /nodes/{node_id}/captures/{capture_id}/alerts`。至少返回规则、触发时间窗、阈值、观测值和批次 ID。中心跨节点告警汇总后续再定。
 
+## P2.1 已实现的补充契约（0.5.0 / schema v5）
+
+以下路径均以 `/api/v1` 开头；Agent 的监控、存储和结果资源仍由 Panel 在前面添加 `/nodes/{node_id}` 进行固定路径代理。限时任务保留原契约，与持续任务互斥。
+
+| 方法 | 路径 | 语义 |
+|---|---|---|
+| POST / GET | `/monitor/jobs` | Agent：创建 / 分页列出持续任务；创建仅接受 request_id、interface、profile、local_ips、source_label |
+| GET | `/monitor/jobs/{job_id}` | 状态、完整任务累计计数、已闭合/已解析时间、待处理数、延迟、缺口、工具实测质量 |
+| POST | `/monitor/jobs/{job_id}/pause`、`resume`、`stop` | 用户暂停、条件恢复后手动恢复、停止并处理尾段；不自动恢复采集 |
+| GET | `/monitor/jobs/{job_id}/segments` | 分页分段记录；稳定 sequence、capture_id、状态、包/字节计数；结果删除后 capture_id 为 null |
+| GET | `/monitor/jobs/{job_id}/traffic` | interval_seconds=1/60/3600，direction 可选，limit 默认 300、最大 3600；按时间升序返回最新观测桶 |
+| GET / PUT | `/storage` | 查看用量、分层/保护/磁盘/转换状态；提交完整的有界策略并持久化 |
+| POST | `/storage/maintenance` | 检查保留、容量、水位、恢复日志并安排异步压缩 |
+| POST | `/enrollments` | Panel：生成 600 秒、一次性凭据，body 为 name；只返回这次短期凭据 |
+| POST | `/enrollments/exchange` | 安装器：提交 enrollment_token 和 base_url，单次兑换独立 Agent 凭据并登记节点 |
+| POST | `/nodes/{node_id}/credentials/rotate` | Panel：后台轮换并核实，浏览器响应不含永久凭据 |
+| POST | `/credentials/rotate` | Agent：已认证 Panel 提交 rotation_id/token，持久化替换；重启沿用有效凭据 |
+
+监控状态为 `queued / running / paused / stopping / completed / interrupted`。`paused` 仍占用节点采集名额；服务重启只重放已落盘分段。正常运行仅启动一个 dumpcap；恢复使用新进程及独立文件名前缀，避免同秒重启时分段路径碰撞。
+
+实时响应声明 `semantics: closed_and_analyzed_segments_only`。任务累计值跨刷新与结果删除保持稳定；曲线只包含已发布、尚在所选层保留范围的观测桶，不把未观察到的时间补零。默认每 2 秒刷新、正常延迟目标 30 秒；`lag_seconds` 是距最近完成解析的等待时间。分段时间字段为 UTC Unix 秒，任务/批次摘要为 UTC RFC 3339。
+
+历史 `/captures/{capture_id}/traffic` 增加 interval_seconds=1/60/3600。该粒度已过保留目标时返回 `410 / TRAFFIC_RESOLUTION_EXPIRED`，不以空秒冒充有效零值。批次摘要提供 traffic_resolutions、metadata_available、raw_layer、raw_snaplen、protected_until、monitor_id、segment_index、tool_statistics、flow_identity。
+
+L1 包响应的 captured_length 为当前保留长度，original_captured_length 为入库时捕获长度，frame_length 始终为原始帧长；bytes 长度与当前 captured_length 一致。元数据过期返回 `410 / PACKET_METADATA_EXPIRED` 或 `FLOW_METADATA_EXPIRED`；没有原包时字段/bytes 为 410，未过期元数据列表可继续访问。手动原包清理继续清除包索引并保留流和聚合。
+
+storage.usage.metadata_accounting 明确区分 table_pages 与 database_active_page_upper_bound。没有 SQLite dbstat 时采用全部活跃数据库页面的保守上界，不按固定行宽估算容量；此时 L2/L3 展示值不可相加。原包容量为实际文件加采集/转换预留，最高 5 GiB，包含异常保护；配额降低到当前用量以下返回 409。
+
+`GET /nodes?refresh=false` 读取后台检查缓存；默认刷新行为兼容 P1。Panel 后台默认每 15 秒检查，节点页定时展示 checked_at。工具 dropped/received/ISB 计数的 null 表示不可用，0 为实测零；不将 skipped_packet_count 当作采集丢包，也不累加可能累计的分段 ISB。
+
 

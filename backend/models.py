@@ -30,6 +30,15 @@ class ImportStatus(BaseModel):
 
 
 class CaptureSummary(BaseModel):
+    traffic_resolutions:list[int]=Field(default_factory=lambda:[1,60,3600])
+    raw_layer: str | None = None
+    raw_snaplen: int | None = None
+    metadata_available: bool = True
+    monitor_id: str | None = None
+    segment_index: int | None = None
+    flow_identity: str = 'batch_bidirectional_five_tuple'
+    tool_statistics: dict | None = None
+    protected_until:str|None=None
     capture_id: str
     import_id: str
     filename: str
@@ -89,6 +98,9 @@ class TrafficPage(Page[TrafficPoint]):
 
 
 class PacketSummary(BaseModel):
+    original_captured_length: int = 0
+    raw_layer: str | None = None
+    tcp_flags: int | None = None
     packet_id: int
     capture_id: str
     timestamp: str

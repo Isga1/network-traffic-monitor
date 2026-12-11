@@ -2,3 +2,4 @@ fastapi==0.162.5
 uvicorn==0.54.0
 python-multipart==0.0.32
 httpx==0.29.0
+zstandard==0.25.0

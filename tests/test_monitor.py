@@ -1,0 +1,295 @@
+import io
+import json
+import os
+import shutil
+import socket
+import subprocess
+import time
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+
+from backend.capture import capture_interfaces
+from backend.config import Settings
+from backend.main import create_app
+from conftest import frame, write_pcap
+
+TOKEN = "test-monitor-independent-agent-token-123456"
+
+
+def test_restart_replays_owned_segment_without_restarting_capture(tmp_path, tshark):
+    settings = Settings(
+        data_dir=tmp_path / "recovery",
+        mode="agent",
+        agent_token=TOKEN,
+        tshark_path=tshark,
+    )
+    job_id = str(uuid4())
+    with TestClient(create_app(settings)) as client:
+        with client.app.state.database.connect() as c:
+            c.execute(
+                "INSERT INTO monitor_jobs (id,request_id,parameters,interface,profile,local_ips,source_label,status,created_at,process_starts) VALUES (?,?,'{}','test0','all','[]','','running',?,1)",
+                (job_id, str(uuid4()), time.time()),
+            )
+        root = settings.data_dir / "rings" / job_id
+        root.mkdir()
+        write_pcap(
+            root / "segment_0001.pcapng",
+            [(1.0, frame(), None), (2.0, frame(flags=16), None)],
+        )
+    for _ in range(2):
+        with TestClient(create_app(settings)) as client:
+            client.headers["Authorization"] = "Bearer " + TOKEN
+            result = wait(client, job_id, ("interrupted",))
+            deadline = time.monotonic() + 15
+            while result["processed_packets"] != 2 and time.monotonic() < deadline:
+                time.sleep(0.05)
+                result = client.get("/api/v1/monitor/jobs/" + job_id).json()
+            assert (
+                result["status"] == "interrupted" and result["processed_packets"] == 2
+            ), result
+            assert result["processed_segments"] == 1 and result["process_starts"] == 1
+            assert not list(root.glob("*.pcapng"))
+
+
+def test_quick_resume_keeps_segments_distinct_with_same_dumpcap_timestamp(
+    tmp_path, tshark, monkeypatch
+):
+    from pathlib import Path
+
+    monkeypatch.setattr(
+        "backend.monitor.capture_interfaces",
+        lambda _: [{"name": "test0", "addresses": []}],
+    )
+    settings = Settings(
+        data_dir=tmp_path / "epochs",
+        mode="agent",
+        agent_token=TOKEN,
+        tshark_path=tshark,
+    )
+    source = write_pcap(tmp_path / "one.pcap", [(1.0, frame(), None)])
+
+    class Process:
+        returncode = 0
+
+        def __init__(self, command, **kwargs):
+            base = Path(command[command.index("-w") + 1])
+            path = base.with_name(base.stem + "_00001_20261211000000.pcapng")
+            shutil.copyfile(source, path)
+            self.stdout = io.StringIO(str(path) + "\n")
+
+        def poll(self):
+            return 0
+
+    with TestClient(create_app(settings)) as client:
+        client.headers["Authorization"] = "Bearer " + TOKEN
+        client.app.state.monitor.process_factory = Process
+        job = client.post(
+            "/api/v1/monitor/jobs",
+            json={"request_id": str(uuid4()), "interface": "test0"},
+        ).json()
+        job_id = job["job_id"]
+        first = wait(client, job_id)
+        assert first["processed_packets"] == 1
+        assert client.app.state.monitor.controls[job_id]["done"].wait(5)
+        assert (
+            client.post("/api/v1/monitor/jobs/" + job_id + "/resume").status_code == 200
+        )
+        second = wait(client, job_id)
+        assert (
+            second["processed_packets"] == 2
+            and second["processed_segments"] == 2
+            and second["process_starts"] == 2
+        ), second
+        assert (
+            len(
+                client.get("/api/v1/monitor/jobs/" + job_id + "/segments").json()[
+                    "items"
+                ]
+            )
+            == 2
+        )
+
+
+def wait(client, job_id, statuses=("completed", "paused"), seconds=30):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        value = client.get("/api/v1/monitor/jobs/" + job_id).json()
+        if value["status"] in statuses:
+            return value
+        time.sleep(0.05)
+    pytest.fail(str(value))
+
+
+def test_bounded_queue_pause_exactly_once_and_mutual_exclusion(
+    tmp_path, tshark, monkeypatch
+):
+    monkeypatch.setattr(
+        "backend.monitor.capture_interfaces",
+        lambda _: [{"name": "test0", "addresses": []}],
+    )
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        mode="agent",
+        agent_token=TOKEN,
+        tshark_path=tshark,
+        monitor_queue_size=1,
+        monitor_segment_bytes=131072,
+    )
+    sample = write_pcap(tmp_path / "sample.pcap", [(123.5, frame(), None)])
+
+    class Process:
+        returncode = 0
+
+        def __init__(self, command, **kwargs):
+            assert "-a" not in command and "files:4" in command
+            root = __import__("pathlib").Path(command[command.index("-w") + 1]).parent
+            paths = []
+            for i in range(4):
+                path = root / f"segment_{i:05d}.pcapng"
+                shutil.copyfile(sample, path)
+                paths.append(str(path))
+            self.stdout = io.StringIO("\n".join(paths) + "\n")
+
+        def poll(self):
+            return 0
+
+    with TestClient(create_app(settings)) as client:
+        client.headers["Authorization"] = "Bearer " + TOKEN
+        client.app.state.monitor.process_factory = Process
+        payload = {"request_id": str(uuid4()), "interface": "test0"}
+        response = client.post("/api/v1/monitor/jobs", json=payload)
+        assert response.status_code == 202, response.text
+        job_id = response.json()["job_id"]
+        result = wait(client, job_id)
+        assert (
+            result["status"] == "paused" and result["pause_reason"] == "queue_pressure"
+        )
+        assert (
+            result["processed_packets"] == 4
+            and result["processed_segments"] == 4
+            and result["process_starts"] == 1
+        )
+        assert (
+            client.post("/api/v1/monitor/jobs", json=payload).json()["job_id"] == job_id
+        )
+        assert (
+            client.post(
+                "/api/v1/capture/jobs",
+                json={
+                    "request_id": str(uuid4()),
+                    "interface": "test0",
+                    "duration_seconds": 1,
+                },
+            ).status_code
+            == 409
+        )
+        root = "/api/v1/monitor/jobs/" + job_id
+        segments = client.get(root + "/segments").json()["items"]
+        assert len(segments) == 4
+        first = segments[0]["capture_id"]
+        with client.app.state.database.connect() as c:
+            row = c.execute(
+                "SELECT raw_path FROM captures WHERE id=?", (first,)
+            ).fetchone()
+        client.app.state.imports.submit(first, row["raw_path"], []).result()
+        assert client.get(root).json()["processed_packets"] == 4
+        assert (
+            sum(
+                v["packet_count"] for v in client.get(root + "/traffic").json()["items"]
+            )
+            == 4
+        )
+        assert client.delete("/api/v1/captures/" + first).status_code == 200
+        assert client.get(root).json()["processed_packets"] == 4
+        assert client.post(root + "/stop").json()["status"] == "completed"
+
+
+@pytest.mark.skipif(
+    os.getenv("RUN_LIVE_CAPTURE_TESTS") != "1", reason="Native dumpcap acceptance"
+)
+@pytest.mark.parametrize("rotation", ["duration", "size"])
+def test_native_continuous_rotation_surpasses_timed_limit(tmp_path, tshark, rotation):
+    settings = Settings(
+        data_dir=tmp_path / "native",
+        mode="agent",
+        agent_token=TOKEN,
+        tshark_path=tshark,
+        capture_max_seconds=2,
+        monitor_segment_seconds=10 if rotation == "size" else 1,
+        monitor_segment_bytes=131072 if rotation == "size" else 16 * 1024**2,
+    )
+    loop = next(v for v in capture_interfaces(settings) if v["loopback"])
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver, socket.socket(
+        socket.AF_INET, socket.SOCK_DGRAM
+    ) as sender:
+        receiver.bind(("127.0.0.1", 0))
+        port = receiver.getsockname()[1]
+        settings.capture_interfaces = [loop["name"]]
+        settings.capture_profiles = {"test": f"udp and port {port}"}
+        with TestClient(create_app(settings)) as client:
+            client.headers["Authorization"] = "Bearer " + TOKEN
+            processes = []
+
+            def launch(*args, **kwargs):
+                process = subprocess.Popen(*args, **kwargs)
+                processes.append(process)
+                return process
+
+            client.app.state.monitor.process_factory = launch
+            job = client.post(
+                "/api/v1/monitor/jobs",
+                json={
+                    "request_id": str(uuid4()),
+                    "interface": loop["name"],
+                    "profile": "test",
+                },
+            ).json()
+            job_id = job["job_id"]
+            time.sleep(1.8)
+            packet_count = 120 if rotation == "size" else 70
+            for i in range(packet_count):
+                sender.sendto(
+                    b"monitor-p21-owned-traffic"
+                    + (b"x" * 1500 if rotation == "size" else b""),
+                    ("127.0.0.1", port),
+                )
+                receiver.recv(4096)
+                time.sleep(0.03 if rotation == "size" else 0.06)
+            live = client.get("/api/v1/monitor/jobs/" + job_id).json()
+            assert live["status"] == "running" and live["processed_segments"] >= 1, live
+            time.sleep(0.4)
+            client.post("/api/v1/monitor/jobs/" + job_id + "/stop")
+            final = wait(client, job_id)
+            assert (
+                final["status"] == "completed"
+                and len(processes) == 1
+                and final["process_starts"] == 1
+            ), final
+            assert (
+                final["processed_packets"] >= packet_count
+                and final["processed_segments"] >= 3
+            ), final
+            segments = client.get(
+                "/api/v1/monitor/jobs/" + job_id + "/segments"
+            ).json()["items"]
+            assert all(v["status"] == "completed" for v in segments)
+            for segment in segments:
+                assert (
+                    client.get("/api/v1/captures/" + segment["capture_id"]).json()[
+                        "file_size"
+                    ]
+                    <= settings.monitor_segment_bytes
+                )
+            assert (
+                sum(v["packet_count"] for v in segments) == final["processed_packets"]
+            )
+            points = client.get("/api/v1/monitor/jobs/" + job_id + "/traffic").json()[
+                "items"
+            ]
+            assert sum(v["packet_count"] for v in points) == final["processed_packets"]
+            assert (
+                client.get("/api/v1/monitor/jobs/" + job_id).json()["processed_packets"]
+                == final["processed_packets"]
+            )

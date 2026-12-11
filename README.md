@@ -1,12 +1,12 @@
 # 基于 Python 和 Wireshark 的网络流量分析与异常检测系统
 
-已完成 P0、P0.5、P1、P2.0 和 P2.0.1：离线分析、独立 Agent 采集、多节点与阈值告警、批次清理、字段与字节自动定位及 Hover 联动、可调整工作区、协议分布与 Top N 图表。Vue 3 + TypeScript 提供中文面板，Python + FastAPI 调用 dumpcap / TShark，面板和每个 Agent 各自保存 SQLite 与原包。当前前端版本 **0.4.1**，后端接口契约保持不变。
+已完成 P0 至 **P2.1**：离线分析、独立 Agent 与持续采集、实时曲线、多节点与阈值告警、分层存储、Linux 安装器、批次清理、字段与字节联动、可调整工作区、协议分布与 Top N 图表。Vue 3 + TypeScript 提供中文面板，Python + FastAPI 调用 dumpcap / TShark，各实例独立保存 SQLite 与原包。当前前后端版本 **0.5.0**，SQLite schema **v5**。
 
 需求依据：[开发工作表](document/network-traffic-workplan.md)、[接口设计](document/network-traffic-backend-api.md)。交付记录：[P0](document/p0-delivery.md)、[P0.5](document/p05-delivery.md)、[P1](document/p1-delivery.md)。三期规则范围已确认采用 Web/API 管理每秒包数、字节数及包方向阈值；应用层请求聚合、邮件和 webhook 后续扩展。
 
-本次范围依照[下一轮工作表](document/next-iteration-workplan.md)先交付 **P2.0**，详见 [P2.0 交付与验收](document/p20-delivery.md)。持续采集、分层存储和安装器属于后续 P2.1；检测规则和面板认证属于 P2.2。
+本次按[下一轮工作表](document/next-iteration-workplan.md)交付 **P2.1**，详见 [P2.1 交付与验收](document/p21-delivery.md)及 [Agent 安装与运维](document/p21-installation.md)。扫描/TCP 状态检测、跨事件告警聚合和面板认证留在 P2.2。
 
-新增交互补丁 **P2.0.1** 已按工作表完成，详见 [P2.0.1 交付与验收](document/p201-delivery.md)。本补丁只改逐包交互，不改变已有 API、统计口径或存储结构。
+此前 [P2.0](document/p20-delivery.md) 与 [P2.0.1](document/p201-delivery.md) 的图表、清理、自动匹配和 Hover 行为继续保留。
 
 ## 启动
 
@@ -165,7 +165,7 @@ Linux 的回环设备通常为 `lo`；应使用 `/api/v1/capture/interfaces` 返
 
 列表返回 `{items, total, limit, offset}`。方向值为 `inbound / outbound / unknown`，省略表示全部；协议值为 `TCP / UDP`。流按首包时间、记录 ID 排序，批次按导入时间倒序排列。错误统一返回 `{"error":{"code":"...","message":"..."}}`，参数错误另带 `details`。
 
-包查询的 `protocol` 还可使用 `TLS / HTTP / DNS / QUIC / ARP / ICMP / ICMPV6` 或其他解码层名称。`flow_id` 必须属于当前批次。原包过期返回 **410 / RAW_CAPTURE_EXPIRED**，历史索引尚在建立时返回 **409 / PACKET_INDEX_NOT_READY**；失败或未完成的导入不提供包查询。协议树基于 [TShark PDML 输出](https://www.wireshark.org/docs/man-pages/tshark.html)，字节来自 TShark 的 `frame_raw`。
+包查询的 `protocol` 还可使用 `TLS / HTTP / DNS / QUIC / ARP / ICMP / ICMPV6` 或其他解码层名称。`flow_id` 必须属于当前批次。原包不可用时字段/字节查询返回 **410 / RAW_CAPTURE_EXPIRED**；包列表在自动原包回收后仍可查询，直到元数据到期或被显式清理。历史索引尚在建立时返回 **409 / PACKET_INDEX_NOT_READY**。协议树基于 [TShark PDML 输出](https://www.wireshark.org/docs/man-pages/tshark.html)，字节来自 TShark 的 `frame_raw`。
 
 命令行调用示例：
 
@@ -183,8 +183,8 @@ curl.exe http://127.0.0.1:8765/api/v1/captures
 | `MONITOR_DATA_DIR` | 面板 `data` / Agent `agent-data` | 独立持久化目录 |
 | `TSHARK_PATH` | 自动发现 | TShark 可执行文件绝对路径 |
 | `MAX_UPLOAD_BYTES` | `134217728` | 单文件 128 MiB |
-| `RAW_QUOTA_BYTES` | `1073741824` | 原包总配额 1 GiB |
-| `RAW_RETENTION_DAYS` | `7` | 原包保留天数 |
+| `RAW_QUOTA_BYTES` | `2147483648` | 首次初始化的原包配额 2 GiB，上限 5 GiB；之后以持久化 Web/API 策略为准 |
+| `RAW_RETENTION_DAYS` | `7` | 兼容旧配置；P2.1 分层保留由存储策略管理 |
 | `ANALYSIS_TIMEOUT_SECONDS` | `300` | 单次后台解析最大秒数 |
 | `PACKET_QUERY_TIMEOUT_SECONDS` | `30` | 单包详情或字节的 TShark 查询最大秒数 |
 | `MONITOR_MODE` | `panel` | `panel / agent`，Agent 须配置独立令牌 |
@@ -199,14 +199,20 @@ curl.exe http://127.0.0.1:8765/api/v1/captures
 | `NODE_CA_BUNDLE` | 系统信任链 | 面板信任的私有 CA 文件 |
 | `ALLOW_INSECURE_NODE_HTTP` | `0` | 显式允许非回环管理网 HTTP |
 | `MONITOR_NO_WEB` | `0` | 面板关闭前端托管，保留 API |
+| `MONITOR_SEGMENT_SECONDS` | `10` | 持续采集轮转秒数，0.1–10 |
+| `MONITOR_SEGMENT_BYTES` | `16777216` | 每槽最大预算，128 KiB–16 MiB |
+| `MONITOR_QUEUE_SIZE` | `4` | 有界解析队列，1–8 项；环形槽位为队列容量加 3 |
+| `NODE_HEALTH_INTERVAL_SECONDS` | `15` | Panel 后台健康检查间隔，1–300 秒 |
 
-启动时、每小时及上传前执行原包清理。过期原包被删除；配额不足时按导入时间从最早的已结束批次回收原包。导入、索引补建和包查询正在使用的文件受到保护，空间仍不足则返回 507。清理同步删除对应逐包索引，保留任务、流和时间桶，摘要的 `raw_available` 变为 `false`。1 GiB 配额仅约束原包，SQLite 的索引和汇总另占磁盘空间。
+启动时、每 10 秒、轮转时及上传前检查存储。默认 L0 完整原包 24 小时，L1 每包前 256 B 保留 7 天，L2 包元数据/流保留 30 天且另受容量限制，L3 秒/分/小时聚合分别为 7/30/365 天。时间为受配额与水位约束的软目标。异常关联段优先保留，仍计入原包硬配额；磁盘低于 15% 或 1 GiB 时紧急清理，持续任务必要时暂停。转换、采集、查询占用与临时输出均协调预留。
 
-升级时自动迁移 SQLite schema 至 v4，在既有节点、采集任务、规则与告警之上增加持久化清理记录、协议统计快照和任务结果删除标记；仍为保留原包的旧批次补建包索引，不改变 capture_id、flow_id 或原有统计。摘要的 `packet_index_status` 为 `pending / indexing / ready / unavailable / failed`，索引失败信息见 `packet_index_error`；中断的补建任务在重启后继续重建。`removal_pending / removal_mode` 说明尚待恢复的清理操作。
+自动回收原包保留未到期的逐包元数据；字段/字节读取在原包不可用时返回 410。手动“清理原包”仍删除原包及逐包索引，保留会话、汇总和告警。元数据优先按 SQLite 表及索引页面计量；缺少 `dbstat` 的 SQLite 构建改用整库活跃页面的保守上界，API 与页面明确标识，L2/L3 上界不可相加。数据库空闲页可复用，主文件与 WAL 另占磁盘；磁盘水位统计整个数据目录所在卷。
+
+升级时自动迁移 SQLite 至 v5，增加监控任务/分段/秒桶、分层资产与文件操作日志、分钟/小时聚合、注册与轮换记录及 TCP Flags 字段。旧批次补建降采样，不改变 capture_id、flow_id 或原有统计。仍可为有原包的旧批次补建包索引；历史 TCP Flags 未补取时为 null。`packet_index_status`、`packet_index_error` 与 `removal_pending / removal_mode` 继续说明索引和显式清理状态。
 
 新导入的包索引以每批 500 行暂存在临时 SQLite 文件中，成功后与流、时间桶和状态一起事务提交，避免将全部包留在 Python 内存；失败时清理暂存文件。详情与字节按需从原包读取，每个服务最多并发两个 TShark 包查询，单次输出上限 16 MiB，不额外保存原始字节副本。快速切换包遇到查询繁忙时，页面会在总超时内最多重试 4 次；切换选包会取消等待。
 
-后台单线程依次解析任务，SQLite 使用 WAL 模式；**每个数据目录只运行一个服务进程，Uvicorn 使用 `--workers 1`**。正常退出会等待已提交任务完成；异常退出后，启动时将未完成任务标为 `failed / IMPORT_INTERRUPTED`，用户可重新上传。TShark 缺失时健康检查为 degraded，历史汇总仍可查询，上传返回 503。
+后台共享单线程解析器，SQLite 使用 WAL 模式；**每个数据目录只运行一个服务进程，Uvicorn 使用 `--workers 1`**。离线导入异常退出后仍标记 `IMPORT_INTERRUPTED`；持续任务标记 interrupted，恢复已落盘分段但不自动恢复采集。TShark 缺失时健康检查为 degraded，历史汇总仍可查询，上传返回 503。
 
 采集开始前按上限预留原包配额，并与上传共用容量核算。dumpcap 同时设置时长、文件大小和 snaplen 限制；为最后一个帧和文件元数据保留余量，实际大小可能略小于配置上限。文件关闭后再交给共享分析管线。停止接口只操作内存中 Agent 自己持有的进程对象，重启恢复不按历史 PID 杀进程。
 

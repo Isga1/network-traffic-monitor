@@ -1,0 +1,233 @@
+import { expect, test } from "@playwright/test";
+
+test("P2.1 存储策略保存、有界校验与窄屏布局", async ({ page }) => {
+  const original = await (await page.request.get("/api/v1/storage")).json();
+  try {
+    await page.goto("/");
+    await page.getByRole("button", { name: "存储策略", exact: true }).click();
+    await expect(
+      page.getByRole("heading", { name: "存储策略", exact: true, level: 1 }),
+    ).toBeVisible();
+    await expect(page.getByLabel("截断长度", { exact: true })).toHaveValue(
+      String(original.policy.truncate_bytes),
+    );
+    const quota = page.getByLabel("原包配额 MiB", { exact: true });
+    const next = original.policy.raw_quota_bytes / 1048576 + 1;
+    await quota.fill(String(next));
+    await page.getByRole("button", { name: "保存策略", exact: true }).click();
+    await expect(page.getByRole("status")).toHaveText("策略已保存并应用");
+    expect(
+      (await (await page.request.get("/api/v1/storage")).json()).policy
+        .raw_quota_bytes,
+    ).toBe(next * 1048576);
+    await page.getByLabel("截断长度", { exact: true }).fill("2049");
+    expect(
+      await page
+        .getByLabel("截断长度", { exact: true })
+        .evaluate((el: HTMLInputElement) => el.checkValidity()),
+    ).toBe(false);
+    const rejected = await page.request.put("/api/v1/storage", {
+      data: { ...original.policy, truncate_bytes: 2049 },
+    });
+    expect(rejected.status()).toBe(422);
+    await page.getByLabel("截断长度", { exact: true }).fill("256");
+    await page.screenshot({
+      path: "../artifacts/p21-storage-desktop.png",
+      fullPage: true,
+    });
+    await page.setViewportSize({ width: 390, height: 844 });
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= window.innerWidth,
+      ),
+    ).toBe(true);
+    await page.screenshot({
+      path: "../artifacts/p21-storage-mobile.png",
+      fullPage: true,
+    });
+  } finally {
+    expect(
+      (
+        await page.request.put("/api/v1/storage", { data: original.policy })
+      ).ok(),
+    ).toBeTruthy();
+  }
+});
+
+test("P2.1 实时累计、暂停恢复及节点切换隔离", async ({ page }) => {
+  const a = "a0000000-0000-4000-8000-000000000001",
+    b = "b0000000-0000-4000-8000-000000000002";
+  const jobId = "c0000000-0000-4000-8000-000000000003";
+  let started = false,
+    state = "running",
+    starts = 1,
+    delay = false;
+  const job = (node: string) => ({
+    job_id: jobId,
+    status: node === b ? "completed" : state,
+    pause_reason: state === "paused" ? "user_pause" : null,
+    processed_segments: 1,
+    processed_packets: node === b ? 2 : 10,
+    processed_bytes: node === b ? 200 : 1000,
+    pending_segments: 0,
+    process_starts: starts,
+    latest_closed_at: "2026-12-11T04:00:01Z",
+    latest_analyzed_at: "2026-12-11T04:00:02Z",
+    lag_seconds: state === "running" ? 5 : null,
+    tool_statistics: { available: false, received: null, dropped: null },
+    events:
+      state === "paused"
+        ? [
+            {
+              id: 1,
+              kind: "gap",
+              message: "采集已暂停，恢复后继续",
+              started_at: 1796961600,
+              ended_at: null,
+            },
+          ]
+        : [],
+  });
+  await page.route("**/api/v1/nodes", (route) =>
+    route.fulfill({
+      json: {
+        items: [a, b].map((id, i) => ({
+          node_id: id,
+          name: `测试节点 ${i ? "B" : "A"}`,
+          base_url: "https://agent.test",
+          token_configured: true,
+          reachability: "online",
+          checked_at: "2026-12-11T04:00:00Z",
+        })),
+        total: 2,
+      },
+    }),
+  );
+  await page.route("**/api/v1/nodes/*/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    const node = path.includes(a) ? a : b;
+    if (path.endsWith("/capture/interfaces"))
+      return route.fulfill({
+        json: {
+          items: [
+            { name: "lo", description: "Loopback", addresses: ["127.0.0.1"] },
+          ],
+          profiles: [{ name: "all", filter: "" }],
+          limits: { duration_seconds: 60, max_bytes: 2097152 },
+        },
+      });
+    if (path.endsWith("/monitor/jobs") && route.request().method() === "POST") {
+      started = true;
+      return route.fulfill({ status: 202, json: job(node) });
+    }
+    if (path.endsWith("/monitor/jobs"))
+      return route.fulfill({
+        json: {
+          items: started || node === b ? [job(node)] : [],
+          total: started ? 1 : 0,
+          limit: 20,
+          offset: 0,
+        },
+      });
+    if (path.endsWith("/traffic")) {
+      if (delay && node === a)
+        await new Promise((resolve) => setTimeout(resolve, 1200));
+      return route.fulfill({
+        json: {
+          items: [
+            {
+              bucket_start: "2026-12-11T04:00:00Z",
+              packet_count: node === b ? 2 : 4,
+              byte_count: 400,
+            },
+            {
+              bucket_start: "2026-12-11T04:00:01Z",
+              packet_count: node === b ? 0 : 6,
+              byte_count: 600,
+            },
+          ],
+          interval_seconds: 1,
+        },
+      });
+    }
+    if (path.endsWith("/segments"))
+      return route.fulfill({
+        json: {
+          items: [
+            {
+              id: "segment",
+              sequence: 1,
+              capture_id: null,
+              status: "completed",
+              packet_count: node === b ? 2 : 10,
+              byte_count: 1000,
+            },
+          ],
+          total: 1,
+          limit: 20,
+          offset: 0,
+        },
+      });
+    if (route.request().method() === "POST") {
+      if (path.endsWith("/pause")) state = "paused";
+      if (path.endsWith("/resume")) {
+        state = "running";
+        starts++;
+      }
+      if (path.endsWith("/stop")) state = "completed";
+      return route.fulfill({ json: job(node) });
+    }
+    if (path.includes("/monitor/jobs/"))
+      return route.fulfill({ json: job(node) });
+    return route.fulfill({
+      json: { items: [], total: 0, limit: 20, offset: 0 },
+    });
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "持续监控", exact: true }).click();
+  await page.getByLabel("数据来源", { exact: true }).selectOption(a);
+  await page.getByRole("button", { name: "启动持续监控", exact: true }).click();
+  await expect(page.locator(".iteration-stats").first()).toContainText("10 包");
+  await expect(page.locator(".live-chart svg")).toBeVisible();
+  await page.getByRole("button", { name: "刷新监控", exact: true }).click();
+  await expect(page.locator(".iteration-stats").first()).toContainText("10 包");
+  await page.getByRole("button", { name: "暂停采集", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "恢复采集", exact: true }),
+  ).toBeVisible();
+  await expect(page.locator(".iteration-events")).toContainText("采集已暂停");
+  await page.getByRole("button", { name: "恢复采集", exact: true }).click();
+  await expect(page.locator(".iteration-stats")).toContainText("启动 2 次");
+  await page.getByRole("button", { name: "停止监控", exact: true }).click();
+  await expect(page.locator(".status-pill")).toHaveText("已停止");
+  delay = true;
+  await page.getByRole("button", { name: "刷新监控", exact: true }).click();
+  await page.getByLabel("数据来源", { exact: true }).selectOption(b);
+  await expect(page.locator(".iteration-stats").first()).toContainText("2 包");
+  await page.waitForTimeout(1300);
+  await expect(page.locator(".iteration-stats").first()).toContainText("2 包");
+  await page.screenshot({
+    path: "../artifacts/p21-monitor-ui.png",
+    fullPage: true,
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth,
+    ),
+  ).toBe(true);
+});
+
+test("P2.1 安装注册凭据可生成和隐藏", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "节点管理", exact: true }).click();
+  await page.getByLabel("安装节点名称", { exact: true }).fill("浏览器安装验收");
+  await page
+    .getByRole("button", { name: "生成一次性注册凭据", exact: true })
+    .click();
+  await expect(page.locator(".bootstrap-token")).toHaveText(
+    /^[A-Za-z0-9_-]{40,}$/,
+  );
+  await page.getByRole("button", { name: "隐藏凭据", exact: true }).click();
+  await expect(page.locator(".bootstrap-token")).toHaveCount(0);
+});

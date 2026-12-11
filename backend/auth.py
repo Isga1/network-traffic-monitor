@@ -5,13 +5,18 @@ from starlette.responses import JSONResponse
 
 
 class AgentAuthorization:
-    def __init__(self, app, token: str):
-        self.app, self.expected = app, ("Bearer " + token).encode("ascii")
+    def __init__(self, app, token: str,database=None):
+        self.app,self.database,self.token=app,database,token
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "http" and scope["path"].startswith("/api/v1"):
             actual = dict(scope.get("headers", [])).get(b"authorization", b"")
-            if not hmac.compare_digest(actual, self.expected):
+            token=self.token
+            if self.database:
+                with self.database.connect() as connection:
+                    row=connection.execute('SELECT token FROM agent_credentials WHERE id=1').fetchone()
+                    if row:token=row[0]
+            if not hmac.compare_digest(actual, ('Bearer '+token).encode('ascii')):
                 response = JSONResponse(status_code=401, content={"error": {"code": "UNAUTHORIZED", "message": "Agent 需要有效的独立令牌"}},
                                         headers={"WWW-Authenticate": "Bearer"})
                 return await response(scope, receive, send)

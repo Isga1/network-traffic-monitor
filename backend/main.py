@@ -29,6 +29,10 @@ from .nodes import NodeGateway, create_node_router
 from .service import ImportService, maintain_storage, recover_orphan_files
 from .removal import CaptureReadLease, create_removal_router, recover_removals
 from .insights import create_insights_router
+from .storage import StorageManager
+from .storage import StoragePolicyUpdate
+from .monitor import MonitorService,create_monitor_router
+from .enrollment import create_enrollment_router
 
 logger = logging.getLogger(__name__)
 MAGIC = {b"\xd4\xc3\xb2\xa1", b"\xa1\xb2\xc3\xd4", b"\x4d\x3c\xb2\xa1", b"\xa1\xb2\x3c\x4d", b"\x0a\x0d\x0d\x0a"}
@@ -60,6 +64,10 @@ def capture_summary(row, removal=None) -> dict:
         "source_type": row["source_type"], "source_label": row["source_label"], "interface": row["interface"],
         "local_ips": json.loads(row["local_ips"]), "file_size": row["file_size"],
         "raw_available": row["raw_path"] is not None and not pending, "status": row["status"],
+        'raw_layer':row['raw_layer'] if row['raw_path'] else None,'raw_snaplen':row['raw_snaplen'],
+        'metadata_available':bool(row['metadata_available']),'monitor_id':row['monitor_id'],'segment_index':row['segment_index'],
+        'tool_statistics':json.loads(row['tool_statistics']) if row['tool_statistics'] else None,
+        'protected_until':utc(row['protected_until']) if row['protected_until']>time.time() else None,
         "removal_pending": pending, "removal_mode": removal["mode"] if pending else None,
         "packet_index_status": row["packet_index_status"], "packet_index_error": row["packet_index_error"],
         "alert_count": row["alert_count"],
@@ -86,6 +94,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         (settings.data_dir / "captures").mkdir(parents=True, exist_ok=True)
         database.initialize()
         database.recover_interrupted()
+        if settings.mode=='agent':
+            with database.connect() as connection:connection.execute('INSERT OR IGNORE INTO agent_credentials VALUES (1,?,?)',(settings.agent_token,time.time()))
+        application.state.storage=StorageManager(settings,database)
+        application.state.storage.recover()
         recover_removals(settings, database)
         recover_orphan_files(settings, database)
         application.state.tshark = check_tshark(settings.tshark_path)
@@ -99,39 +111,54 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if settings.mode == "agent":
             application.state.dumpcap = dumpcap_health(settings)
             application.state.capture = CaptureService(settings, database, application.state.imports, application.state.tshark["available"])
+            application.state.monitor=MonitorService(settings,database,application.state.imports,application.state.tshark['available'])
+            application.state.monitor.recover()
         else:
             application.state.gateway = NodeGateway(settings, database)
 
         async def cleanup_loop():
             while True:
-                await asyncio.sleep(3600)
+                await asyncio.sleep(10)
                 async with application.state.upload_lock:
                     try:
-                        maintain_storage(settings, database)
+                        await asyncio.to_thread(maintain_storage,settings,database)
+                        application.state.storage.schedule_pending()
                     except OSError:
                         logger.exception("Raw capture cleanup failed")
 
         cleanup = asyncio.create_task(cleanup_loop())
+        async def health_loop():
+            while True:
+                if settings.mode=='panel':
+                    with database.connect() as connection:rows=connection.execute('SELECT * FROM nodes').fetchall()
+                    await asyncio.gather(*(application.state.gateway.probe(row) for row in rows),return_exceptions=True)
+                await asyncio.sleep(settings.node_health_interval_seconds)
+        checks=asyncio.create_task(health_loop())
         try:
             yield
         finally:
             cleanup.cancel()
+            checks.cancel()
             try:
                 await cleanup
             except asyncio.CancelledError:
                 pass
+            try:await checks
+            except asyncio.CancelledError:pass
             if settings.mode == "agent":
+                await asyncio.to_thread(application.state.monitor.close)
                 application.state.capture.close()
             else:
                 await application.state.gateway.close()
             application.state.imports.close()
+            application.state.storage.close()
 
-    app = FastAPI(title="流量观测台" if settings.mode == "panel" else "流量采集 Agent", version="0.4.0", lifespan=lifespan,
+    app = FastAPI(title="流量观测台" if settings.mode == "panel" else "流量采集 Agent", version="0.5.0", lifespan=lifespan,
                   description="离线与远程采集、多节点查询、协议与字节双向定位、协议分布、批次清理和秒级阈值告警。")
     app.add_middleware(UploadBodyLimit, max_bytes=settings.max_upload_bytes + 1024**2)
     app.add_middleware(CaptureReadLease, database=database)
     if settings.mode == "agent":
-        app.add_middleware(AgentAuthorization, token=settings.agent_token)
+        app.add_middleware(AgentAuthorization, token=settings.agent_token,database=database)
         original_openapi = app.openapi
         def secured_openapi():
             schema = original_openapi()
@@ -185,8 +212,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "capture_ready": capture_ready, "capture_error": capture_error,
                 "dumpcap": app.state.dumpcap if settings.mode == "agent" else None,
                 "tshark": tool, "limits": {"max_upload_bytes": settings.max_upload_bytes,
-                "raw_quota_bytes": settings.raw_quota_bytes, "raw_retention_days": settings.raw_retention_days,
+                "raw_quota_bytes": settings.raw_quota_bytes, "raw_retention_days": app.state.storage.policy().truncated_days,
                 "capture_max_seconds": settings.capture_max_seconds, "capture_max_bytes": settings.capture_max_bytes}}
+
+    @app.get('/api/v1/storage',tags=['存储策略'])
+    def storage_status():return app.state.storage.status()
+
+    @app.put('/api/v1/storage',tags=['存储策略'])
+    def storage_update(body:StoragePolicyUpdate):return app.state.storage.update_policy(body)
+
+    @app.post('/api/v1/storage/maintenance',tags=['存储策略'])
+    def storage_cleanup():
+        app.state.storage.maintain();app.state.storage.schedule_pending()
+        return app.state.storage.status()
 
     @app.post("/api/v1/imports", status_code=202, response_model=ImportStatus, tags=["离线导入"])
     async def upload_capture(file: UploadFile = File(...), local_ips: list[str] = Form(default=[]),
@@ -269,14 +307,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/v1/captures/{capture_id}", response_model=CaptureSummary, tags=["历史批次"])
     def get_capture(capture_id: str):
-        return capture_summary(completed_capture(capture_id))
+        capture=completed_capture(capture_id);policy=app.state.storage.policy()
+        age=time.time()-(capture['completed_at'] or capture['created_at'])
+        return {**capture_summary(capture),'traffic_resolutions':[interval for interval,days in ((1,policy.seconds_days),(60,policy.minutes_days),(3600,policy.hours_days)) if age<=days*86400]}
 
     @app.get("/api/v1/captures/{capture_id}/flows", response_model=Page[FlowSummary], tags=["分析结果"])
     def get_flows(capture_id: str, ip: str | None = None, port: int | None = Query(None, ge=0, le=65535),
                   protocol: Literal["TCP", "UDP"] | None = None, direction: Direction | None = None,
                   start: datetime | None = None, end: datetime | None = None,
                   limit: int = Query(20, ge=1, le=200), offset: int = Query(0, ge=0)):
-        completed_capture(capture_id)
+        capture=completed_capture(capture_id)
+        if not capture['metadata_available']:raise APIError(410,'FLOW_METADATA_EXPIRED','会话元数据已回收，聚合仍按各层保留目标查询')
         start_at, end_at = time_range(start, end)
         conditions, params = ["capture_id=?"], [capture_id]
         if ip is not None:
@@ -315,20 +356,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/v1/captures/{capture_id}/traffic", response_model=TrafficPage, tags=["分析结果"])
     def get_traffic(capture_id: str, start: datetime | None = None, end: datetime | None = None,
                     direction: Direction | None = None, limit: int = Query(3600, ge=1, le=10000),
-                    offset: int = Query(0, ge=0)):
+                    offset: int = Query(0, ge=0),interval_seconds:int=Query(1)):
         capture = completed_capture(capture_id)
+        if interval_seconds not in (1,60,3600):raise APIError(422,'INVALID_PARAMETER','粒度仅支持 1、60、3600 秒')
+        policy=app.state.storage.policy()
+        days={1:policy.seconds_days,60:policy.minutes_days,3600:policy.hours_days}[interval_seconds]
+        if time.time()-(capture['completed_at'] or capture['created_at'])>days*86400:
+            raise APIError(410,'TRAFFIC_RESOLUTION_EXPIRED','所选粒度已到保留目标，请选择仍可用的更粗粒度')
         start_at, end_at = time_range(start, end, whole_seconds=True)
-        first = math.floor(capture["start_time"]) if capture["start_time"] is not None else None
-        last = math.floor(capture["end_time"]) + 1 if capture["end_time"] is not None else None
+        first = math.floor(capture["start_time"]/interval_seconds)*interval_seconds if capture["start_time"] is not None else None
+        last = (math.floor(capture["end_time"]/interval_seconds)+1)*interval_seconds if capture["end_time"] is not None else None
         low = max(first, int(start_at)) if first is not None and start_at is not None else first
         high = min(last, int(end_at)) if last is not None and end_at is not None else last
-        total = max(0, high - low) if low is not None and high is not None else 0
+        if low is not None:low=math.ceil(low/interval_seconds)*interval_seconds
+        total = max(0, math.ceil((high - low)/interval_seconds)) if low is not None and high is not None else 0
         items = []
         if total and offset < total:
-            page_low, page_high = low + offset, min(high, low + offset + limit)
-            sql = "SELECT bucket_start, SUM(packet_count) AS packets, SUM(byte_count) AS bytes FROM traffic_buckets "
+            page_low, page_high = low + offset*interval_seconds, min(high, low + (offset + limit)*interval_seconds)
+            table='traffic_buckets' if interval_seconds==1 else 'traffic_rollups'
+            sql = f"SELECT bucket_start, SUM(packet_count) AS packets, SUM(byte_count) AS bytes FROM {table} "
             sql += "WHERE capture_id=? AND bucket_start>=? AND bucket_start<?"
             params = [capture_id, page_low, page_high]
+            if interval_seconds!=1:sql+=' AND interval_seconds=?';params.append(interval_seconds)
             if direction:
                 sql += " AND direction=?"
                 params.append(direction)
@@ -336,16 +385,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 rows = connection.execute(sql + " GROUP BY bucket_start", params).fetchall()
             counts = {row["bucket_start"]: (row["packets"], row["bytes"]) for row in rows}
             items = [{"bucket_start": utc(second), "packet_count": counts.get(second, (0, 0))[0],
-                      "byte_count": counts.get(second, (0, 0))[1]} for second in range(page_low, page_high)]
+                      "byte_count": counts.get(second, (0, 0))[1]} for second in range(page_low, page_high,interval_seconds)]
         return {"items": items, "total": total, "limit": limit, "offset": offset, "direction": direction,
-                "coverage_start": utc(first), "coverage_end": utc(last), "interval_seconds": 1}
+                "coverage_start": utc(first), "coverage_end": utc(last), "interval_seconds": interval_seconds}
 
     app.include_router(create_packet_router(settings, database, completed_capture))
     app.include_router(create_removal_router(settings, database))
     app.include_router(create_insights_router(database, completed_capture))
     app.include_router(create_alert_router(database, completed_capture))
+    app.include_router(create_enrollment_router(app))
     if settings.mode == "agent":
         app.include_router(create_capture_router(app))
+        app.include_router(create_monitor_router(app))
     else:
         app.include_router(create_node_router(app))
 

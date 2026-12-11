@@ -1,0 +1,30 @@
+[Unit]
+Description=Network traffic monitor Agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=monitor-agent
+Group=monitor-agent
+SupplementaryGroups=wireshark
+WorkingDirectory=/opt/monitor-agent/current
+EnvironmentFile=/etc/monitor-agent/agent.env
+ExecStart=/opt/monitor-agent/current/.venv/bin/python -m uvicorn backend.main:app --host 127.0.0.1 --port 8766 --workers 1
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=360
+UMask=0077
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/monitor-agent
+# dumpcap uses file capabilities under a non-root account.
+NoNewPrivileges=false
+CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK AF_PACKET
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

@@ -139,7 +139,75 @@ CREATE TABLE IF NOT EXISTS capture_insights (
     capture_id TEXT PRIMARY KEY REFERENCES captures(id) ON DELETE CASCADE,
     summary_json TEXT NOT NULL
 );
-PRAGMA user_version = 4;
+CREATE TABLE IF NOT EXISTS storage_policy (
+    id INTEGER PRIMARY KEY CHECK(id=1), configuration TEXT NOT NULL, updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS storage_assets (
+    id TEXT PRIMARY KEY, capture_id TEXT NOT NULL REFERENCES captures(id) ON DELETE CASCADE,
+    layer TEXT NOT NULL CHECK(layer IN ('L0','L1')), path TEXT NOT NULL UNIQUE,
+    size INTEGER NOT NULL, encoding TEXT NOT NULL, snaplen INTEGER,
+    created_at REAL NOT NULL, expires_at REAL NOT NULL, UNIQUE(capture_id,layer)
+);
+CREATE TABLE IF NOT EXISTS storage_operations (
+    id TEXT PRIMARY KEY, capture_id TEXT NOT NULL, asset_id TEXT, kind TEXT NOT NULL,
+    source_path TEXT NOT NULL, target_path TEXT, layer TEXT NOT NULL,
+    state TEXT NOT NULL, reserve_bytes INTEGER NOT NULL DEFAULT 0,
+    error TEXT, created_at REAL NOT NULL, completed_at REAL, reason TEXT
+);
+CREATE TABLE IF NOT EXISTS storage_reservations (
+    id TEXT PRIMARY KEY, owner TEXT NOT NULL, kind TEXT NOT NULL, path_prefix TEXT,
+    bytes INTEGER NOT NULL, created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS storage_events (
+    id INTEGER PRIMARY KEY, capture_id TEXT, layer TEXT, reason TEXT NOT NULL,
+    byte_count INTEGER NOT NULL DEFAULT 0, message TEXT NOT NULL, created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS traffic_rollups (
+    capture_id TEXT NOT NULL REFERENCES captures(id) ON DELETE CASCADE,
+    interval_seconds INTEGER NOT NULL, bucket_start INTEGER NOT NULL, direction TEXT NOT NULL,
+    packet_count INTEGER NOT NULL, byte_count INTEGER NOT NULL,
+    PRIMARY KEY(capture_id,interval_seconds,bucket_start,direction)
+);
+CREATE TABLE IF NOT EXISTS monitor_jobs (
+    id TEXT PRIMARY KEY, request_id TEXT NOT NULL UNIQUE, parameters TEXT NOT NULL,
+    interface TEXT NOT NULL, profile TEXT NOT NULL, local_ips TEXT NOT NULL, source_label TEXT NOT NULL,
+    status TEXT NOT NULL, created_at REAL NOT NULL, started_at REAL, stopped_at REAL,
+    pause_reason TEXT, error_code TEXT, error_message TEXT,
+    processed_segments INTEGER NOT NULL DEFAULT 0, processed_packets INTEGER NOT NULL DEFAULT 0,
+    processed_bytes INTEGER NOT NULL DEFAULT 0, latest_closed_at REAL, latest_analyzed_at REAL,
+    tool_statistics TEXT, process_starts INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX IF NOT EXISTS monitor_single_active ON monitor_jobs((1)) WHERE status IN ('queued','running','paused','stopping');
+CREATE TABLE IF NOT EXISTS monitor_segments (
+    id TEXT PRIMARY KEY, monitor_id TEXT NOT NULL REFERENCES monitor_jobs(id) ON DELETE CASCADE,
+    sequence INTEGER NOT NULL, capture_id TEXT REFERENCES captures(id) ON DELETE SET NULL,
+    source_path TEXT NOT NULL, status TEXT NOT NULL, closed_at REAL NOT NULL, analyzed_at REAL,
+    packet_count INTEGER NOT NULL DEFAULT 0, byte_count INTEGER NOT NULL DEFAULT 0,
+    start_time REAL, end_time REAL, error TEXT, UNIQUE(monitor_id,sequence), UNIQUE(monitor_id,source_path)
+);
+CREATE TABLE IF NOT EXISTS monitor_buckets (
+    segment_id TEXT NOT NULL REFERENCES monitor_segments(id) ON DELETE CASCADE,
+    monitor_id TEXT NOT NULL REFERENCES monitor_jobs(id) ON DELETE CASCADE,
+    interval_seconds INTEGER NOT NULL DEFAULT 1, bucket_start INTEGER NOT NULL,
+    direction TEXT NOT NULL, packet_count INTEGER NOT NULL, byte_count INTEGER NOT NULL,
+    PRIMARY KEY(segment_id,interval_seconds,bucket_start,direction)
+);
+CREATE INDEX IF NOT EXISTS monitor_buckets_time ON monitor_buckets(monitor_id,interval_seconds,bucket_start);
+CREATE TABLE IF NOT EXISTS monitor_events (
+    id INTEGER PRIMARY KEY, monitor_id TEXT NOT NULL REFERENCES monitor_jobs(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL, started_at REAL NOT NULL, ended_at REAL, message TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS enrollment_tokens (
+    id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, name TEXT NOT NULL, created_at REAL NOT NULL,
+    expires_at REAL NOT NULL, used_at REAL, node_id TEXT REFERENCES nodes(id) ON DELETE SET NULL
+);
+CREATE TABLE IF NOT EXISTS agent_credentials (
+    id INTEGER PRIMARY KEY CHECK(id=1), token TEXT NOT NULL, updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS credential_rotations (
+    id TEXT PRIMARY KEY, node_id TEXT, token TEXT NOT NULL, state TEXT NOT NULL, created_at REAL NOT NULL
+);
+PRAGMA user_version = 5;
 """
 
 
@@ -184,6 +252,7 @@ class Database:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as connection:
             connection.execute("PRAGMA journal_mode = WAL")
+            version=connection.execute('PRAGMA user_version').fetchone()[0]
             connection.executescript(SCHEMA)
             columns = {row["name"] for row in connection.execute("PRAGMA table_info(captures)")}
             if "packet_index_status" not in columns:
@@ -195,18 +264,37 @@ class Database:
             job_columns = {row["name"] for row in connection.execute("PRAGMA table_info(capture_jobs)")}
             if "result_deleted" not in job_columns:
                 connection.execute("ALTER TABLE capture_jobs ADD COLUMN result_deleted INTEGER NOT NULL DEFAULT 0")
+            additions = {"raw_layer": "TEXT DEFAULT 'L0'", "raw_snaplen": "INTEGER", "monitor_id": "TEXT", "segment_index": "INTEGER",
+                         "metadata_available": "INTEGER NOT NULL DEFAULT 1", "protected_until": "REAL NOT NULL DEFAULT 0", "tool_statistics": "TEXT"}
+            for name, definition in additions.items():
+                if name not in columns:
+                    connection.execute(f"ALTER TABLE captures ADD COLUMN {name} {definition}")
+            if "metadata_available" not in columns:
+                connection.execute("UPDATE captures SET metadata_available=CASE WHEN status='completed' THEN 1 ELSE 0 END")
+            packet_columns = {row['name'] for row in connection.execute('PRAGMA table_info(packets)')}
+            if 'tcp_flags' not in packet_columns:
+                connection.execute('ALTER TABLE packets ADD COLUMN tcp_flags INTEGER')
+            connection.execute('CREATE INDEX IF NOT EXISTS captures_monitor_time ON captures(monitor_id,start_time,end_time)')
+            if version<5:
+                from .storage import publish_rollups
+                for row in connection.execute("SELECT id FROM captures WHERE status='completed'").fetchall():publish_rollups(connection,row['id'])
+                connection.execute('UPDATE captures SET protected_until=created_at+86400 WHERE alert_count>0')
 
     def recover_interrupted(self):
         with self.connect() as connection:
             connection.execute(
                 "UPDATE captures SET status='failed', error_code='IMPORT_INTERRUPTED', "
-                "error_message='服务重启中断了导入，请重新上传文件' WHERE status IN ('queued','analyzing')"
+                "error_message='服务重启中断了导入，请重新上传文件' WHERE status IN ('queued','analyzing') AND monitor_id IS NULL"
             )
             connection.execute("UPDATE captures SET packet_index_status='pending', packet_index_error=NULL "
                                "WHERE status='completed' AND packet_index_status='indexing'")
             connection.execute("UPDATE captures SET packet_index_status='unavailable' "
-                               "WHERE raw_path IS NULL OR status='failed'")
-            connection.execute("DELETE FROM packets WHERE capture_id IN (SELECT id FROM captures WHERE raw_path IS NULL)")
+                               "WHERE metadata_available=0 OR status='failed'")
+            connection.execute("DELETE FROM packets WHERE capture_id IN (SELECT id FROM captures WHERE metadata_available=0)")
             connection.execute("UPDATE capture_jobs SET status='failed', end_reason='interrupted', error_code='CAPTURE_INTERRUPTED', "
                                "error_message='Agent 重启中断了采集任务，请创建新任务', finished_at=strftime('%s','now') "
                                "WHERE status IN ('queued','capturing','analyzing')")
+            connection.execute("UPDATE monitor_jobs SET status='interrupted',pause_reason='service_restart',error_code='MONITOR_INTERRUPTED',error_message='服务重启中断采集，可恢复任务；已闭合分段仍可解析' WHERE status IN ('queued','running','stopping')")
+            connection.execute("UPDATE captures SET status='queued',packet_index_status='pending',error_code=NULL,error_message=NULL WHERE monitor_id IS NOT NULL AND status IN ('queued','analyzing')")
+            connection.execute("UPDATE monitor_segments SET status='queued' WHERE status='analyzing'")
+            connection.execute("DELETE FROM storage_reservations WHERE kind='ring'")

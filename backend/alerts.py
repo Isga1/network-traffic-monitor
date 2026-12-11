@@ -107,9 +107,15 @@ def create_alert_router(database, completed_capture):
 
     @router.post("/captures/{capture_id}/alerts/evaluate")
     def reevaluate(capture_id: str):
-        completed_capture(capture_id)
+        capture=completed_capture(capture_id)
+        if hasattr(database,'storage') and time.time()-(capture['completed_at'] or capture['created_at'])>database.storage.policy().seconds_days*86400:
+            raise APIError(410,'TRAFFIC_RESOLUTION_EXPIRED','秒级聚合已回收，无法重新评估秒级阈值')
         with database.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
-            return evaluate_capture(connection, capture_id)
+            result=evaluate_capture(connection, capture_id)
+            if hasattr(database,'storage'):
+                from .storage import protect_alerts
+                protect_alerts(connection,capture_id,database.storage.policy().full_hours)
+            return result
 
     return router

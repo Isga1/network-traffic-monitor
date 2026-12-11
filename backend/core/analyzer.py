@@ -15,6 +15,7 @@ FIELDS = (
     "tcp.flags.syn", "tcp.flags.ack", "frame.protocols",
     "frame.number", "frame.cap_len", "_ws.col.Source", "_ws.col.Destination",
     "_ws.col.Protocol", "_ws.col.Info",
+    "tcp.flags",
 )
 
 
@@ -88,6 +89,7 @@ class PacketRecord:
     destination_port: int | None = None
     transport_protocol: str | None = None
     direction: str = "unknown"
+    tcp_flags: int | None = None
     flow_index: int | None = None
 
 
@@ -161,6 +163,7 @@ def analyze_capture(path: Path, executable: str, local_ips: set[str], timeout: f
                     source=frame["_ws.col.Source"], destination=frame["_ws.col.Destination"],
                     protocol=frame["_ws.col.Protocol"] or "UNKNOWN", protocols=frame["frame.protocols"],
                     info=frame["_ws.col.Info"][:4096],
+                    tcp_flags=int(frame['tcp.flags'],0) if frame['tcp.flags'] else None,
                 )
                 # Keep endpoints from the same, innermost IP layer for tunneled packets.
                 network_index = next((index for index in range(len(layers) - 1, -1, -1)

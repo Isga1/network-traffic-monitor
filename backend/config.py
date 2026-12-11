@@ -32,7 +32,7 @@ class Settings:
     data_dir: Path = field(default_factory=lambda: Path(os.getenv("MONITOR_DATA_DIR", ROOT / "data")))
     tshark_path: str | None = field(default_factory=find_tshark)
     max_upload_bytes: int = field(default_factory=lambda: int(os.getenv("MAX_UPLOAD_BYTES", 128 * 1024**2)))
-    raw_quota_bytes: int = field(default_factory=lambda: int(os.getenv("RAW_QUOTA_BYTES", 1024**3)))
+    raw_quota_bytes: int = field(default_factory=lambda: int(os.getenv("RAW_QUOTA_BYTES", 2 * 1024**3)))
     raw_retention_days: float = field(default_factory=lambda: float(os.getenv("RAW_RETENTION_DAYS", "7")))
     analysis_timeout_seconds: float = field(default_factory=lambda: float(os.getenv("ANALYSIS_TIMEOUT_SECONDS", "300")))
     packet_query_timeout_seconds: float = field(default_factory=lambda: float(os.getenv("PACKET_QUERY_TIMEOUT_SECONDS", "30")))
@@ -48,6 +48,10 @@ class Settings:
     node_ca_bundle: str | None = field(default_factory=lambda: os.getenv("NODE_CA_BUNDLE"))
     allow_insecure_node_http: bool = field(default_factory=lambda: os.getenv("ALLOW_INSECURE_NODE_HTTP", "0") == "1")
     web_enabled: bool = field(default_factory=lambda: os.getenv("MONITOR_NO_WEB", "0") != "1")
+    monitor_segment_seconds: float = field(default_factory=lambda: float(os.getenv("MONITOR_SEGMENT_SECONDS", "10")))
+    monitor_segment_bytes: int = field(default_factory=lambda: int(os.getenv("MONITOR_SEGMENT_BYTES", str(16 * 1024**2))))
+    monitor_queue_size: int = field(default_factory=lambda: int(os.getenv("MONITOR_QUEUE_SIZE", "4")))
+    node_health_interval_seconds: float = field(default_factory=lambda: float(os.getenv("NODE_HEALTH_INTERVAL_SECONDS", "15")))
 
     def __post_init__(self):
         if self.mode == "agent" and self.data_dir == ROOT / "data" and not os.getenv("MONITOR_DATA_DIR"):
@@ -57,6 +61,12 @@ class Settings:
             raise ValueError("存储限额、保留时间和解析超时必须大于 0")
         if self.mode not in ("panel", "agent"):
             raise ValueError("MONITOR_MODE 须为 panel 或 agent")
+        if self.raw_quota_bytes > 5 * 1024**3:
+            raise ValueError("原包配额不可超过 5 GiB 硬上限")
+        if not .1 <= self.monitor_segment_seconds <= 10 or not 131072 <= self.monitor_segment_bytes <= 16 * 1024**2 or not 1 <= self.monitor_queue_size <= 8:
+            raise ValueError("持续采集轮转时长须为 0.1–10 秒，容量为 128 KiB–16 MiB，队列为 1–8 项")
+        if not 1 <= self.node_health_interval_seconds <= 300:
+            raise ValueError("后台健康检查间隔须为 1–300 秒")
         if self.mode == "agent" and (not 24 <= len(self.agent_token) <= 512 or any(not 33 <= ord(char) <= 126 for char in self.agent_token)):
             raise ValueError("Agent 必须配置 24–512 个非空格 ASCII 字符的独立 AGENT_TOKEN")
         if min(self.capture_max_seconds, self.node_timeout_seconds, self.node_query_timeout_seconds) <= 0 or self.capture_max_bytes < 131072:

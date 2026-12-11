@@ -18,6 +18,8 @@ def recover_orphan_files(settings: Settings, database: Database):
     """Remove an upload left between saving its UUID file and inserting its task."""
     with database.connect() as connection:
         known = {row[0] for row in connection.execute("SELECT raw_path FROM captures WHERE raw_path IS NOT NULL")}
+        known.update(row[0] for row in connection.execute('SELECT path FROM storage_assets'))
+        known.update(row[0] for row in connection.execute("SELECT source_path FROM storage_operations WHERE state!='completed'"))
     for path in (settings.data_dir / "captures").iterdir():
         if path.suffix not in (".pcap", ".pcapng") or f"captures/{path.name}" in known:
             continue
@@ -38,7 +40,7 @@ class ImportService:
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pcap-import")
 
     def submit(self, capture_id: str, raw_path: str, local_ips: list[str]):
-        self.executor.submit(self.analyze_saved, capture_id, raw_path, local_ips)
+        return self.executor.submit(self.analyze_saved, capture_id, raw_path, local_ips)
 
     def close(self):
         self.executor.shutdown(wait=True)
@@ -85,6 +87,8 @@ class ImportService:
     def analyze_saved(self, capture_id: str, raw_path: str, local_ips: list[str]):
         try:
             with self.database.connect() as connection:
+                current=connection.execute('SELECT status FROM captures WHERE id=?',(capture_id,)).fetchone()
+                if not current or current['status']=='completed':return
                 connection.execute("UPDATE captures SET status='analyzing' WHERE id=?", (capture_id,))
 
             def progress(count: int):
@@ -96,8 +100,12 @@ class ImportService:
                                            set(local_ips), self.settings.analysis_timeout_seconds, progress,
                                            packet_sink=stage.append)
                 stage.finish()
+                if hasattr(self.database,'storage'):
+                    self.database.storage.expire_metadata(stage.path.stat().st_size*2)
+                from .pcap import interface_statistics
+                statistics=interface_statistics(self.settings.data_dir/raw_path)
                 # Flows, packet index, time buckets and success are committed together.
-                with self.database.connect() as connection:
+                with self.database.storage_lock,self.database.connect() as connection:
                     flow_ids = []
                     for flow in analysis.flows.values():
                         cursor = connection.execute(
@@ -108,6 +116,7 @@ class ImportService:
                              flow.direction(set(local_ips))))
                         flow_ids.append((flow.index, cursor.lastrowid))
                     stage.publish(connection, capture_id, flow_ids)
+                    if hasattr(self.database,'storage'):self.database.storage.check_metadata(connection)
                     connection.executemany(
                         "INSERT INTO traffic_buckets VALUES (?,?,?,?,?)",
                         ((capture_id, second, direction, *counts) for (second, direction), counts in analysis.buckets.items()))
@@ -120,6 +129,13 @@ class ImportService:
                          len(analysis.flows), analysis.total_packets, capture_id))
                     evaluate_capture(connection, capture_id)
                     save_insights(connection, capture_id)
+                    from .storage import publish_rollups,protect_alerts
+                    publish_rollups(connection,capture_id)
+                    protect_alerts(connection,capture_id,self.database.storage.policy().full_hours if hasattr(self.database,'storage') else 24)
+                    connection.execute('UPDATE captures SET metadata_available=1,tool_statistics=? WHERE id=?',(json.dumps({'source':'pcapng_isb','interfaces':statistics,'available':bool(statistics),'estimated':False}),capture_id))
+                    from .monitor import publish_segment
+                    publish_segment(connection,capture_id)
+                    if hasattr(self.database,'storage'):self.database.storage.register_asset(connection,capture_id)
         except Exception as error:
             if isinstance(error, AnalysisError):
                 code, message = error.code, str(error)
@@ -135,6 +151,8 @@ def maintain_storage(settings: Settings, database: Database, reserve_bytes: int 
     with database.storage_lock:
         from .removal import recover_removals
         recover_removals(settings, database)
+        if hasattr(database,'storage'):
+            return database.storage.maintain(reserve_bytes)
         return _maintain_storage(settings, database, reserve_bytes)
 
 

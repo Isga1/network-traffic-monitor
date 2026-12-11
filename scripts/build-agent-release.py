@@ -1,0 +1,64 @@
+"""Build a deterministic, reviewable release; never include data or credentials."""
+
+import argparse
+import gzip
+import hashlib
+import io
+import json
+import tarfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+VERSION = "0.5.0"
+
+
+def build(destination):
+    destination.mkdir(parents=True, exist_ok=True)
+    files = {
+        str(p.relative_to(ROOT)).replace("\\", "/"): p.read_bytes()
+        for p in (ROOT / "backend").rglob("*.py")
+        if "__pycache__" not in p.parts
+    }
+    for name in (
+        "requirements.txt",
+        "scripts/install-agent.sh",
+        "scripts/uninstall-agent.sh",
+        "scripts/monitor-agent.service",
+    ):
+        files[name] = (ROOT / name).read_bytes().replace(b"\r\n", b"\n")
+    files["VERSION"] = (VERSION + "\n").encode()
+    files["MANIFEST.json"] = (
+        json.dumps(
+            {
+                "version": VERSION,
+                "sha256": {
+                    name: hashlib.sha256(data).hexdigest()
+                    for name, data in sorted(files.items())
+                },
+            },
+            indent=2,
+            sort_keys=True,
+        ).encode()
+        + b"\n"
+    )
+    target = destination / f"monitor-agent-{VERSION}.tar.gz"
+    with target.open("wb") as raw, gzip.GzipFile(
+        fileobj=raw, mode="wb", mtime=0, filename=""
+    ) as compressed, tarfile.open(fileobj=compressed, mode="w") as archive:
+        for name, data in sorted(files.items()):
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            info.mtime = 0
+            info.mode = 0o755 if name.endswith(".sh") else 0o644
+            archive.addfile(info, io.BytesIO(data))
+    digest = hashlib.sha256(target.read_bytes()).hexdigest()
+    (destination / (target.name + ".sha256")).write_text(
+        f"{digest}  {target.name}\n", encoding="ascii"
+    )
+    print(json.dumps({"package": str(target), "sha256": digest, "version": VERSION}))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--output", type=Path, default=ROOT / "artifacts/releases")
+    build(parser.parse_args().output)

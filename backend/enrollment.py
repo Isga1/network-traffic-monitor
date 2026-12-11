@@ -1,0 +1,192 @@
+"""Short-lived one-use bootstrap and durable Agent credential rotation."""
+
+import asyncio
+import hashlib
+import json
+import secrets
+import time
+from uuid import UUID, uuid4
+
+from fastapi import APIRouter
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl
+
+from .http_utils import APIError, utc
+
+
+class EnrollmentBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    name: str = Field(min_length=1, max_length=80)
+
+
+class ExchangeBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enrollment_token: str = Field(min_length=24, max_length=128)
+    base_url: HttpUrl
+
+
+class RotateBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    rotation_id: UUID
+    token: str = Field(min_length=32, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
+
+
+def create_enrollment_router(app):
+    router = APIRouter(prefix="/api/v1", tags=["Agent 注册与凭据"])
+    database, settings = app.state.database, app.state.settings
+    if settings.mode == "agent":
+
+        @router.post("/credentials/rotate")
+        def rotate_agent(body: RotateBody):
+            with database.connect() as connection:
+                connection.execute("BEGIN IMMEDIATE")
+                old = connection.execute(
+                    "SELECT token FROM credential_rotations WHERE id=?",
+                    (str(body.rotation_id),),
+                ).fetchone()
+                if old and old[0] != body.token:
+                    raise APIError(409, "ROTATION_CONFLICT", "轮换标识已用于其他凭据")
+                if not old:
+                    connection.execute(
+                        "INSERT INTO credential_rotations VALUES (?,NULL,?,'completed',?)",
+                        (str(body.rotation_id), body.token, time.time()),
+                    )
+                    connection.execute(
+                        "INSERT OR REPLACE INTO agent_credentials VALUES (1,?,?)",
+                        (body.token, time.time()),
+                    )
+            return {"rotated": True, "rotation_id": str(body.rotation_id)}
+
+        return router
+
+    from .nodes import node_url, node_summary
+
+    @router.post("/enrollments", status_code=201)
+    def enrollment(body: EnrollmentBody):
+        token = secrets.token_urlsafe(32)
+        now = time.time()
+        enrollment_id = str(uuid4())
+        with database.connect() as connection:
+            connection.execute(
+                "DELETE FROM enrollment_tokens WHERE expires_at<?", (now - 86400,)
+            )
+            if (
+                connection.execute(
+                    "SELECT COUNT(*) FROM enrollment_tokens WHERE expires_at>? AND used_at IS NULL",
+                    (now,),
+                ).fetchone()[0]
+                >= 50
+            ):
+                raise APIError(
+                    409, "ENROLLMENT_LIMIT", "未消费注册凭据过多，请等待过期"
+                )
+            connection.execute(
+                "INSERT INTO enrollment_tokens (id,token_hash,name,created_at,expires_at) VALUES (?,?,?,?,?)",
+                (
+                    enrollment_id,
+                    hashlib.sha256(token.encode()).hexdigest(),
+                    body.name,
+                    now,
+                    now + 600,
+                ),
+            )
+        return {
+            "enrollment_id": enrollment_id,
+            "enrollment_token": token,
+            "expires_at": utc(now + 600),
+            "one_time": True,
+        }
+
+    @router.post("/enrollments/exchange", status_code=201)
+    def exchange(body: ExchangeBody):
+        address = node_url(body.base_url, settings)
+        now = time.time()
+        agent_token = secrets.token_urlsafe(48)
+        node_id = str(uuid4())
+        with database.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT * FROM enrollment_tokens WHERE token_hash=?",
+                (hashlib.sha256(body.enrollment_token.encode()).hexdigest(),),
+            ).fetchone()
+            if not row or row["expires_at"] <= now or row["used_at"] is not None:
+                raise APIError(
+                    401,
+                    "ENROLLMENT_INVALID",
+                    "注册凭据无效、已使用或已过期，请生成新的凭据",
+                )
+            if connection.execute("SELECT COUNT(*) FROM nodes").fetchone()[0] >= 50:
+                raise APIError(409, "NODE_LIMIT_EXCEEDED", "最多登记 50 个节点")
+            if connection.execute(
+                "SELECT 1 FROM nodes WHERE base_url=?", (address,)
+            ).fetchone():
+                raise APIError(409, "NODE_EXISTS", "该节点地址已登记")
+            connection.execute(
+                "INSERT INTO nodes (id,name,base_url,token,created_at) VALUES (?,?,?,?,?)",
+                (node_id, row["name"], address, agent_token, now),
+            )
+            connection.execute(
+                "UPDATE enrollment_tokens SET used_at=?,node_id=? WHERE id=?",
+                (now, node_id, row["id"]),
+            )
+        # This is the bootstrap client, not a browser node-management response.
+        return {"node_id": node_id, "agent_token": agent_token, "version": "0.5.0"}
+
+    rotation_locks = {}
+
+    @router.post("/nodes/{node_id}/credentials/rotate")
+    async def rotate_node(node_id: UUID):
+        node_id = str(node_id)
+        async with rotation_locks.setdefault(node_id, asyncio.Lock()):
+            node = app.state.gateway.get(node_id)
+            with database.connect() as connection:
+                pending = connection.execute(
+                    "SELECT * FROM credential_rotations WHERE node_id=? AND state='pending' ORDER BY created_at LIMIT 1",
+                    (node_id,),
+                ).fetchone()
+                if not pending:
+                    rotation_id = str(uuid4())
+                    token = secrets.token_urlsafe(48)
+                    connection.execute(
+                        "INSERT INTO credential_rotations VALUES (?,?,?,'pending',?)",
+                        (rotation_id, node_id, token, time.time()),
+                    )
+                else:
+                    rotation_id, token = pending["id"], pending["token"]
+            try:
+                response = await app.state.gateway.request(
+                    node,
+                    "POST",
+                    "/credentials/rotate",
+                    body={"rotation_id": rotation_id, "token": token},
+                )
+                if response.status_code != 200:
+                    raise APIError(
+                        502, "ROTATION_FAILED", "Agent 拒绝凭据轮换，待完成记录已保留"
+                    )
+            except APIError:
+                # A timeout may occur after the Agent committed. Verify with the
+                # journaled new credential before changing the panel's token.
+                candidate = {**dict(node), "token": token}
+                response = await app.state.gateway.request(
+                    candidate, "GET", "/health", quick=True
+                )
+                if response.status_code != 200:
+                    raise APIError(
+                        502, "ROTATION_PENDING", "轮换状态待核实，请重试同一节点的轮换"
+                    )
+            with database.connect() as connection:
+                connection.execute(
+                    "UPDATE nodes SET token=? WHERE id=?", (token, node_id)
+                )
+                connection.execute(
+                    "UPDATE credential_rotations SET state='completed' WHERE id=?",
+                    (rotation_id,),
+                )
+            await app.state.gateway.probe(app.state.gateway.get(node_id))
+        return {
+            "rotated": True,
+            "rotation_id": rotation_id,
+            "node": node_summary(app.state.gateway.get(node_id)),
+        }
+
+    return router

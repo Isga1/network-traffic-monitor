@@ -46,6 +46,10 @@ def test_rule_revisions_delete_retention_and_manual_evaluation(client, tmp_path)
     assert client.get(root + "/alerts").json()["total"] == 4
     settings = client.app.state.settings
     settings.raw_quota_bytes = 1
+    assert not maintain_storage(settings, client.app.state.database)
+    assert client.get(root).json()['raw_available']
+    with client.app.state.database.connect() as connection:
+        connection.execute('UPDATE captures SET protected_until=0 WHERE id=?',(job['capture_id'],))
     maintain_storage(settings, client.app.state.database)
     assert not client.get(root).json()["raw_available"]
     assert client.post(root + "/alerts/evaluate").json()["new_alerts"] == 0

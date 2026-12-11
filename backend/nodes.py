@@ -7,12 +7,14 @@ from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 import httpx
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, Request, Response,Query
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl
 
 from .http_utils import APIError, utc
 from .capture_api import StartCapture
 from .alerts import RuleBody
+from .monitor import StartMonitor
+from .storage import StoragePolicyUpdate
 
 
 class NodeBody(BaseModel):
@@ -139,10 +141,10 @@ def create_node_router(app):
         return node_summary(row)
 
     @router.get("")
-    async def list_nodes():
+    async def list_nodes(refresh:bool=Query(True)):
         with database.connect() as connection:
             rows = connection.execute("SELECT * FROM nodes ORDER BY created_at,id").fetchall()
-        await asyncio.gather(*(app.state.gateway.probe(row) for row in rows), return_exceptions=True)
+        if refresh:await asyncio.gather(*(app.state.gateway.probe(row) for row in rows), return_exceptions=True)
         with database.connect() as connection:
             rows = connection.execute("SELECT * FROM nodes ORDER BY created_at,id").fetchall()
         return {"items": [node_summary(row) for row in rows], "total": len(rows)}
@@ -187,6 +189,34 @@ def create_node_router(app):
     @router.get("/{node_id}/capture/interfaces")
     async def interfaces(node_id: UUID, request: Request):
         return await relay(node_id, request, "/capture/interfaces")
+
+    @router.get('/{node_id}/storage')
+    async def storage(node_id:UUID,request:Request):return await relay(node_id,request,'/storage')
+
+    @router.put('/{node_id}/storage')
+    async def storage_update(node_id:UUID,request:Request,body:StoragePolicyUpdate):return await relay(node_id,request,'/storage','PUT')
+
+    @router.post('/{node_id}/storage/maintenance')
+    async def storage_maintenance(node_id:UUID,request:Request):return await relay(node_id,request,'/storage/maintenance','POST')
+
+    @router.get('/{node_id}/monitor/jobs')
+    async def monitors(node_id:UUID,request:Request):return await relay(node_id,request,'/monitor/jobs')
+
+    @router.post('/{node_id}/monitor/jobs')
+    async def monitor_start(node_id:UUID,request:Request,body:StartMonitor):return await relay(node_id,request,'/monitor/jobs','POST')
+
+    @router.get('/{node_id}/monitor/jobs/{job_id}')
+    async def monitor_job(node_id:UUID,job_id:UUID,request:Request):return await relay(node_id,request,f'/monitor/jobs/{job_id}')
+
+    @router.get('/{node_id}/monitor/jobs/{job_id}/{resource}')
+    async def monitor_resource(node_id:UUID,job_id:UUID,resource:str,request:Request):
+        if resource not in ('traffic','segments'):raise APIError(404,'NOT_FOUND','未知监控资源')
+        return await relay(node_id,request,f'/monitor/jobs/{job_id}/{resource}')
+
+    @router.post('/{node_id}/monitor/jobs/{job_id}/{action}')
+    async def monitor_action(node_id:UUID,job_id:UUID,action:str,request:Request):
+        if action not in ('pause','resume','stop'):raise APIError(404,'NOT_FOUND','未知监控操作')
+        return await relay(node_id,request,f'/monitor/jobs/{job_id}/{action}','POST')
 
     @router.get("/{node_id}/capture/jobs")
     async def jobs(node_id: UUID, request: Request):

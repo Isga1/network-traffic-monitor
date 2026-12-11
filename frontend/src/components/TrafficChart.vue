@@ -4,7 +4,15 @@ import { bytes, date, number, type TrafficPoint } from "../api";
 const props = defineProps<{
   points: TrafficPoint[];
   metric: "bytes" | "packets";
+  intervalSeconds?: number;
 }>();
+const unit = computed(() =>
+  props.intervalSeconds === 60
+    ? "min"
+    : props.intervalSeconds === 3600
+      ? "h"
+      : "s",
+);
 const hovered = ref<number | null>(null);
 const chartElement = ref<HTMLElement | null>(null);
 const chartWidth = ref(1080);
@@ -84,12 +92,12 @@ function keyboard(event: KeyboardEvent) {
 <template>
   <div v-if="points.length" ref="chartElement" class="traffic-chart">
     <div class="chart-unit">
-      {{ metric === "bytes" ? "KiB / s" : "包 / s" }}
+      {{ metric === "bytes" ? "KiB / " + unit : "包 / " + unit }}
     </div>
     <svg
       :viewBox="`0 0 ${chartWidth} 245`"
       role="img"
-      :aria-label="`逐秒${metric === 'bytes' ? '字节' : '包'}流量曲线，共 ${points.length} 秒，可用左右方向键查看`"
+      :aria-label="`${props.intervalSeconds || 1} 秒粒度的${metric === 'bytes' ? '字节' : '包'}流量曲线，共 ${points.length} 桶，可用左右方向键查看`"
       tabindex="0"
       @pointermove="move"
       @pointerleave="hovered = null"
@@ -171,8 +179,8 @@ function keyboard(event: KeyboardEvent) {
     </svg>
     <div v-if="active" class="chart-tooltip" aria-live="polite">
       <span>{{ date(active.bucket_start) }}</span><strong
-        >{{ bytes(active.byte_count) }} / s</strong
-      ><span>{{ number(active.packet_count) }} 包 / s</span>
+        >{{ bytes(active.byte_count) }} / {{ unit }}</strong
+      ><span>{{ number(active.packet_count) }} 包 / {{ unit }}</span>
     </div>
   </div>
   <div v-else class="empty chart-empty">当前时段没有已覆盖的数据</div>

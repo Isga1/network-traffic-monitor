@@ -6,6 +6,19 @@ export interface Page<T> {
   offset: number;
 }
 export interface Capture {
+  traffic_resolutions?: number[];
+  raw_layer?: string | null;
+  raw_snaplen?: number | null;
+  metadata_available?: boolean;
+  flow_identity?: string;
+  tool_statistics?: {
+    available: boolean;
+    interfaces: {
+      received: number | null;
+      interface_dropped: number | null;
+      os_dropped: number | null;
+    }[];
+  } | null;
   capture_id: string;
   import_id: string;
   filename: string;
@@ -62,6 +75,9 @@ export interface TrafficPoint {
   byte_count: number;
 }
 export interface PacketSummary {
+  raw_layer?: string | null;
+  original_captured_length?: number;
+  tcp_flags?: number | null;
   packet_id: number;
   capture_id: string;
   timestamp: string;

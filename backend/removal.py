@@ -34,8 +34,11 @@ def finish_removal(settings, database, capture_id):
     if operation["state"] == "completed":
         return {"capture_id": capture_id, "mode": operation["mode"], "status": "completed", "already_completed": True}
     try:
-        if operation["raw_path"]:
-            path = (settings.data_dir / operation["raw_path"]).resolve()
+        with database.connect() as connection:
+            paths={row[0] for row in connection.execute('SELECT path FROM storage_assets WHERE capture_id=?',(capture_id,))}
+        if operation['raw_path']:paths.add(operation['raw_path'])
+        for raw_path in paths:
+            path = (settings.data_dir / raw_path).resolve()
             if path.parent != (settings.data_dir / "captures").resolve():
                 raise OSError("Unexpected capture file path")
             path.unlink(missing_ok=True)
@@ -47,7 +50,8 @@ def finish_removal(settings, database, capture_id):
                 connection.execute("DELETE FROM captures WHERE id=?", (capture_id,))
             else:
                 connection.execute("DELETE FROM packets WHERE capture_id=?", (capture_id,))
-                connection.execute("UPDATE captures SET raw_path=NULL,packet_index_status='unavailable',packet_index_error=NULL WHERE id=?", (capture_id,))
+                connection.execute("DELETE FROM storage_assets WHERE capture_id=?",(capture_id,))
+                connection.execute("UPDATE captures SET raw_path=NULL,raw_layer=NULL,packet_index_status='unavailable',packet_index_error=NULL WHERE id=?", (capture_id,))
             connection.execute("UPDATE capture_removals SET state='completed',error=NULL,updated_at=? WHERE capture_id=?", (time.time(), capture_id))
     except Exception as error:
         logger.warning("Capture cleanup pending for %s: %s", capture_id, type(error).__name__)
@@ -71,7 +75,8 @@ def remove_capture(settings, database, capture_id, mode):
                 if not capture:
                     raise APIError(404, "CAPTURE_NOT_FOUND", "未找到待清理的分析批次")
                 active = connection.execute("SELECT 1 FROM capture_jobs WHERE capture_id=? AND status IN ('queued','capturing','analyzing')", (capture_id,)).fetchone()
-                if capture["status"] in ("queued", "analyzing") or capture["packet_index_status"] == "indexing" or active:
+                converting=connection.execute("SELECT 1 FROM storage_operations WHERE capture_id=? AND state!='completed'",(capture_id,)).fetchone()
+                if capture["status"] in ("queued", "analyzing") or capture["packet_index_status"] == "indexing" or active or converting:
                     raise APIError(409, "CAPTURE_IN_USE", "正在导入、解析、采集或建立索引的批次不能删除")
                 if old and old["state"] == "pending":
                     raise APIError(409, "CAPTURE_REMOVAL_PENDING", "请先完成已提交的原包清理，再删除整个批次")
