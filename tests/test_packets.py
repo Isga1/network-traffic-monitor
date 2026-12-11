@@ -187,7 +187,7 @@ def test_legacy_database_upgrade_backfills_without_changing_flows(settings, base
         assert upgraded.get(root + "/flows?limit=200").json() == before
         assert upgraded.get(root + "/packets/1/bytes").content == first_epb(baseline)[0]
         with upgraded.app.state.database.connect() as connection:
-            assert connection.execute("PRAGMA user_version").fetchone()[0] == 9
+            assert connection.execute("PRAGMA user_version").fetchone()[0] == 10
 
 
 def test_packet_query_timeout(settings, tmp_path):

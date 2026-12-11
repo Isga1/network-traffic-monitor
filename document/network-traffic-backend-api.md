@@ -210,4 +210,10 @@ WSS RPC 使用 UUID 请求 ID 关联双向并发请求。JSON 请求字段为 ty
 - `/packets` 和 `/flows` 接受 `ip_side=any|source|destination|remote`，用于保持下钻口径。非 `any` 的会话查询从对应报文重新聚合。
 - Panel 的 `GET/PUT/DELETE /address-book` 按精确地址及可选 `node_id` 读取、更新与移除。列表的 `address_notes` 由 Panel 按页补充。节点级条目优先，信任标记的筛选解析发生在 Panel。
 
+## P2.2.3 跨分段检测（0.7.3 / v10）
+
+- `GET/POST /detection/rules` 和 `PUT/DELETE /detection/rules/{id}` 管理规则。新增类型为 `port_scan,host_scan,syn_burst,tcp_failures`，支持 `window_seconds,threshold,severity,enabled`，修改后更新版本。
+- 物理批次和统一监控的 `GET /events` 接受选区及分页，返回相交事件、规则快照、峰值、合并窗口、证据区间、完整/截断/受保护分段及检测队列状态。
+- `POST /events/evaluate` 接受 JSON 的 `start,end`，用已发布报文评估相交固定窗口，并返回变更窗数和是否达到预算。重复评估以相同事件 ID 和命中窗口幂等更新。
+
 

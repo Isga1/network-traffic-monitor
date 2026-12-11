@@ -27,9 +27,10 @@ RULES = {
         r"/monitor/jobs",
         rf"/monitor/jobs/{ID}(/(segments|traffic))?",
         r"/alert-rules",
-        rf"/captures(/{ID}(/(flows|traffic|packets|alerts|insights))?)?",
+        r"/detection/rules",
+        rf"/captures(/{ID}(/(flows|traffic|packets|alerts|insights|events))?)?",
         rf"/captures/{ID}/packets/[1-9][0-9]*(/bytes)?",
-        rf"/analysis/monitors/{ID}(/(packets|flows|traffic|insights|alerts|coverage))?",
+        rf"/analysis/monitors/{ID}(/(packets|flows|traffic|insights|alerts|coverage|events))?",
     ],
     "POST": [
         rf"/captures/{ID}/ips/query",
@@ -40,11 +41,14 @@ RULES = {
         rf"/monitor/jobs/{ID}/(pause|resume|stop)",
         r"/storage/maintenance",
         r"/alert-rules",
+        r"/detection/rules",
         rf"/captures/{ID}/alerts/evaluate",
+        rf"/captures/{ID}/events/evaluate",
+        rf"/analysis/monitors/{ID}/events/evaluate",
         r"/credentials/rotate",
     ],
-    "PUT": [r"/storage", rf"/alert-rules/{ID}", rf"/monitor/jobs/{ID}/recovery"],
-    "DELETE": [rf"/captures/{ID}(/raw)?", rf"/alert-rules/{ID}"],
+    "PUT": [r"/storage", rf"/alert-rules/{ID}", rf"/monitor/jobs/{ID}/recovery", rf"/detection/rules/{ID}"],
+    "DELETE": [rf"/captures/{ID}(/raw)?", rf"/alert-rules/{ID}", rf"/detection/rules/{ID}"],
 }
 
 
@@ -283,7 +287,7 @@ def create_link_router(app):
                         str(node_id),
                     ),
                 )
-            return httpx.Response(200, json={"connected": True, "version": "0.7.2"})
+            return httpx.Response(200, json={"connected": True, "version": "0.7.3"})
 
         peer = RPCPeer(ws.send_text, ws.send_bytes, handler)
         hub.connections[str(node_id)] = (ws, peer)

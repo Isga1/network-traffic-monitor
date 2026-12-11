@@ -25,6 +25,8 @@ def test_panel_browser_auth_separate_from_machine_and_sessions(tmp_path, tshark)
     )
     with TestClient(create_app(settings), base_url="https://testserver") as client:
         assert client.get("/api/v1/health").status_code == 401
+        assert client.get("/api/v1/detection/rules").status_code == 401
+        assert client.get(f"/api/v1/captures/{uuid4()}/events").status_code == 401
         assert client.get("/api/v1/auth/status").json()["configured"]
         assert (
             client.get(
@@ -39,6 +41,7 @@ def test_panel_browser_auth_separate_from_machine_and_sessions(tmp_path, tshark)
             and "Secure" in login.headers["set-cookie"]
         )
         assert client.get("/api/v1/nodes").status_code == 200
+        assert client.get("/api/v1/detection/rules").status_code == 200
         assert client.post("/api/v1/auth/logout").status_code == 200
         assert client.get("/api/v1/health").status_code == 401
         for _ in range(5):

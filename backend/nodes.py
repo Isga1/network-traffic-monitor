@@ -17,6 +17,8 @@ from .monitor import StartMonitor
 from .storage import StoragePolicyUpdate
 from .ip_book import annotate_page, trust_filter
 from .ip_analysis import IPQuery
+from .detection import DetectionRule, EvaluationRange
+from .link import allowed
 
 
 class NodeBody(BaseModel):
@@ -55,6 +57,8 @@ def node_summary(row):
 def node_url(value, settings):
     text = str(value).rstrip("/")
     parts = urlsplit(text)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise APIError(422, "INVALID_NODE_URL", "节点地址须使用 HTTP 或 HTTPS 协议并包含主机")
     if parts.username or parts.password or parts.query or parts.fragment or parts.path:
         raise APIError(
             422,
@@ -118,24 +122,29 @@ class NodeGateway:
             )
 
     async def request(self, node, method, path, params=None, body=None, quick=False):
+        if not allowed(method, path):
+            raise APIError(404, "NODE_PATH_DENIED", "节点接口未在转发白名单中")
+        query = method == "GET" or path.endswith(("/ips/query", "/events/evaluate"))
         budget = (
             self.settings.node_timeout_seconds
-            if quick or method != "GET"
+            if quick or not query
             else self.settings.node_query_timeout_seconds
         )
         if node["transport"] == "wss":
             if not self.links:
                 raise APIError(503, "NODE_UNAVAILABLE", "主动通道尚未就绪")
             return await self.links.request(node, method, path, params, body, budget)
+        address = node_url(node["base_url"], self.settings)
 
         async def perform():
             async with self.client.stream(
                 method,
-                node["base_url"] + "/api/v1" + path,
+                address + "/api/v1" + path,
                 params=params,
                 json=body,
                 headers={"Authorization": "Bearer " + node["token"]},
                 timeout=budget,
+                follow_redirects=False,
             ) as response:
                 if response.status_code in (401, 403):
                     raise APIError(
@@ -354,6 +363,30 @@ def create_node_router(app):
     async def monitor_ips(node_id: UUID, job_id: UUID, body: IPQuery, request: Request):
         return await ip_query(node_id, request, f"/analysis/monitors/{job_id}/ips/query", body)
 
+    @router.post("/{node_id}/captures/{capture_id}/events/evaluate")
+    async def capture_evaluate_events(node_id: UUID, capture_id: UUID, request: Request, body: EvaluationRange):
+        return await relay(node_id, request, f"/captures/{capture_id}/events/evaluate", "POST")
+
+    @router.post("/{node_id}/analysis/monitors/{job_id}/events/evaluate")
+    async def monitor_evaluate_events(node_id: UUID, job_id: UUID, request: Request, body: EvaluationRange):
+        return await relay(node_id, request, f"/analysis/monitors/{job_id}/events/evaluate", "POST")
+
+    @router.get("/{node_id}/detection/rules")
+    async def detection_rules(node_id: UUID, request: Request):
+        return await relay(node_id, request, "/detection/rules")
+
+    @router.post("/{node_id}/detection/rules", status_code=201)
+    async def add_detection_rule(node_id: UUID, request: Request, body: DetectionRule):
+        return await relay(node_id, request, "/detection/rules", "POST")
+
+    @router.put("/{node_id}/detection/rules/{rule_id}")
+    async def edit_detection_rule(node_id: UUID, rule_id: UUID, request: Request, body: DetectionRule):
+        return await relay(node_id, request, f"/detection/rules/{rule_id}", "PUT")
+
+    @router.delete("/{node_id}/detection/rules/{rule_id}")
+    async def delete_detection_rule(node_id: UUID, rule_id: UUID, request: Request):
+        return await relay(node_id, request, f"/detection/rules/{rule_id}", "DELETE")
+
     @router.get("/{node_id}/capture/interfaces")
     async def interfaces(node_id: UUID, request: Request):
         return await relay(node_id, request, "/capture/interfaces")
@@ -377,6 +410,7 @@ def create_node_router(app):
             "insights",
             "alerts",
             "coverage",
+            "events",
         ):
             raise APIError(404, "NOT_FOUND", "未知分析资源")
         fields = {"packets": ("source_ip", "destination_ip"), "flows": ("a_ip", "b_ip")}.get(resource, ())
@@ -464,7 +498,7 @@ def create_node_router(app):
     async def resource(
         node_id: UUID, capture_id: UUID, resource: str, request: Request
     ):
-        if resource not in ("flows", "traffic", "packets", "alerts", "insights"):
+        if resource not in ("flows", "traffic", "packets", "alerts", "insights", "events"):
             raise APIError(404, "NOT_FOUND", "未找到节点查询接口")
         fields = {"packets": ("source_ip", "destination_ip"), "flows": ("a_ip", "b_ip")}.get(resource, ())
         return await relay(node_id, request, f"/captures/{capture_id}/{resource}", fields=fields)

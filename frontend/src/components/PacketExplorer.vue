@@ -51,6 +51,7 @@ const props = withDefaults(
     rangeRevision?: number;
     scopeIp?: string;
     scopeIpSide?: string;
+    scopePort?: number | null;
   }>(),
   { apiPrefix: "" },
 );
@@ -498,13 +499,13 @@ async function apply(reset = false) {
   await load();
 }
 watch(
-  () => [props.capture.capture_id, props.apiPrefix, props.flowId, props.scopeIp] as const,
-  ([captureId, prefix, value, ip], previous) => {
+  () => [props.capture.capture_id, props.apiPrefix, props.flowId, props.scopeIp, props.scopePort, props.scopeIpSide] as const,
+  ([captureId, prefix, value, ip, port, side], previous) => {
     if (
       previous &&
       captureId === previous[0] &&
       prefix === previous[1] &&
-      value === previous[2] && ip === previous[3]
+      value === previous[2] && ip === previous[3] && port === previous[4] && side === previous[5]
     )
       return;
     if (!previous || captureId !== previous[0] || prefix !== previous[1]) {
@@ -524,6 +525,7 @@ watch(
       });
     }
     if (ip || previous?.[3]) filters.ip = ip || "";
+    if (port != null || previous?.[4] != null) filters.port = port == null ? "" : String(port);
     filters.flow_id = value == null ? "" : String(value);
     void apply();
   },

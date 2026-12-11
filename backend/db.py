@@ -226,6 +226,41 @@ CREATE TABLE IF NOT EXISTS address_book (
 );
 CREATE TRIGGER IF NOT EXISTS address_book_node_deleted AFTER DELETE ON nodes
 BEGIN DELETE FROM address_book WHERE node_scope=OLD.id; END;
+CREATE TABLE IF NOT EXISTS detection_rules (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, metric TEXT NOT NULL, threshold INTEGER NOT NULL,
+    window_seconds INTEGER NOT NULL, severity TEXT NOT NULL, enabled INTEGER NOT NULL,
+    revision INTEGER NOT NULL, updated_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS detection_rules_enabled ON detection_rules(id) WHERE enabled=1;
+CREATE TABLE IF NOT EXISTS detection_queue (
+    capture_id TEXT PRIMARY KEY REFERENCES captures(id) ON DELETE CASCADE,
+    due_at REAL NOT NULL, attempts INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS detection_queue_due ON detection_queue(due_at,capture_id);
+CREATE TABLE IF NOT EXISTS detection_runtime (
+    id INTEGER PRIMARY KEY CHECK(id=1), skipped INTEGER NOT NULL DEFAULT 0,
+    failed INTEGER NOT NULL DEFAULT 0
+);
+INSERT OR IGNORE INTO detection_runtime(id) VALUES (1);
+CREATE TABLE IF NOT EXISTS detection_events (
+    id TEXT PRIMARY KEY, scope_id TEXT NOT NULL, kind TEXT NOT NULL,
+    rule_id TEXT NOT NULL, rule_name TEXT NOT NULL, rule_revision INTEGER NOT NULL, metric TEXT NOT NULL,
+    threshold INTEGER NOT NULL, severity TEXT NOT NULL, source_ip TEXT NOT NULL, peer_ip TEXT, port INTEGER,
+    period_end INTEGER NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER NOT NULL,
+    peak INTEGER NOT NULL, matched_windows INTEGER NOT NULL, partial INTEGER NOT NULL,
+    first_seen_at REAL NOT NULL, protected_until REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS detection_events_scope_end ON detection_events(scope_id,kind,ended_at);
+CREATE INDEX IF NOT EXISTS detection_events_age ON detection_events(first_seen_at,id);
+CREATE TABLE IF NOT EXISTS detection_hits (
+    event_id TEXT NOT NULL REFERENCES detection_events(id) ON DELETE CASCADE,
+    window_start INTEGER NOT NULL, observed INTEGER NOT NULL, partial INTEGER NOT NULL,
+    PRIMARY KEY(event_id,window_start)
+);
+CREATE TRIGGER IF NOT EXISTS detection_remove_capture AFTER DELETE ON captures
+BEGIN DELETE FROM detection_events WHERE kind='capture' AND scope_id=OLD.id; END;
+CREATE TRIGGER IF NOT EXISTS detection_remove_monitor AFTER DELETE ON monitor_jobs
+BEGIN DELETE FROM detection_events WHERE kind='monitor' AND scope_id=OLD.id; END;
 """
 
 STORAGE_INDEXES = """
@@ -505,7 +540,7 @@ class Database:
                     CREATE INDEX IF NOT EXISTS monitor_segments_retention_{bit}
                     ON monitor_segments(closed_at,id) WHERE (retention_mask & {bit})=0
                 """)
-            connection.execute("PRAGMA user_version = 9")
+            connection.execute("PRAGMA user_version = 10")
 
     def recover_interrupted(self):
         with self.connect() as connection:

@@ -86,10 +86,12 @@ class ImportService:
 
     def analyze_saved(self, capture_id: str, raw_path: str, local_ips: list[str], phases=None):
         from .monitor import publish_segment
+        from .detection import protect_new_capture
         from .pcap import interface_statistics
         from .storage import protect_alerts, publish_rollups
 
         storage = getattr(self.database, "storage", None)
+        detector = getattr(self.database, "detector", None)
         if phases is None:
             phases = {}
         try:
@@ -189,10 +191,15 @@ class ImportService:
                     publish_segment(connection, capture_id)
                     if storage:
                         storage.register_asset(connection, capture_id, size=raw_size, policy=policy)
+                    if detector:
+                        protect_new_capture(connection, capture_id, policy.full_hours)
+                        detector.enqueue(connection, capture_id)
                     phases["aggregate"] += time.monotonic() - started
                     started = time.monotonic()
                     connection.commit()
                     phases["commit"] = time.monotonic() - started
+                if detector:
+                    detector.wake.set()
                 return analysis.total_packets, analysis.total_bytes
         except Exception as error:
             if isinstance(error, AnalysisError):

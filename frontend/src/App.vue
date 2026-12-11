@@ -19,6 +19,9 @@ import PacketExplorer from "./components/PacketExplorer.vue";
 import IpExplorer from "./components/IpExplorer.vue";
 import IpLabel from "./components/IpLabel.vue";
 import AddressBookEditor from "./components/AddressBookEditor.vue";
+import DetectionRules from "./components/DetectionRules.vue";
+import DetectionEvents from "./components/DetectionEvents.vue";
+import type { DetectionEvent } from "./detection-ui";
 import NodeManager from "./components/NodeManager.vue";
 import RuleManager from "./components/RuleManager.vue";
 import CaptureAlerts from "./components/CaptureAlerts.vue";
@@ -51,12 +54,13 @@ import {
 const view = ref<
   "analysis" | "history" | "tasks" | "nodes" | "rules" | "monitor" | "storage"
 >("analysis");
-const analysisTab = ref<"overview" | "packets" | "alerts" | "insights" | "ips">(
+const analysisTab = ref<"overview" | "packets" | "alerts" | "insights" | "ips" | "events">(
   "overview",
 );
 const ipOpened = ref(false);
 const ipDrill = ref("");
 const ipDrillSide = ref<"remote" | "source" | "destination" | "any">("any");
+const eventDrill = ref<DetectionEvent | null>(null);
 const addressEditor = ref<string | null>(null);
 const nodes = ref<NodeInfo[]>([]),
   sourceNodeId = ref("");
@@ -211,8 +215,10 @@ function openIps() {
   ipOpened.value = true;
   analysisTab.value = "ips";
   ipDrill.value = "";
+  eventDrill.value = null;
 }
 function drillIp(ip: string, target: "overview" | "packets", side: typeof ipDrillSide.value) {
+  eventDrill.value = null;
   ipDrill.value = ip;
   ipDrillSide.value = side;
   packetFlowId.value = null;
@@ -221,6 +227,20 @@ function drillIp(ip: string, target: "overview" | "packets", side: typeof ipDril
     Object.assign(filters, { ip, port: "", protocol: "", direction: "" });
     void applyFilters();
   }
+}
+function showEvidence(event: DetectionEvent) {
+  eventDrill.value = event;
+  ipDrill.value = event.source_ip;
+  ipDrillSide.value = "any";
+  const { start, end } = event.evidence;
+  Object.assign(range, { start: localInput(start), end: localInput(end) });
+  void commitSelection({ start, end });
+  showPackets();
+}
+function returnEvents() {
+  eventDrill.value = null;
+  ipDrill.value = "";
+  analysisTab.value = "events";
 }
 function addressSaved() {
   scopeTick.value++;
@@ -560,6 +580,7 @@ async function selectCapture(
   ipOpened.value = false;
   ipDrill.value = "";
   ipDrillSide.value = "any";
+  eventDrill.value = null;
   addressEditor.value = null;
   packetFlowId.value = null;
   view.value = "analysis";
@@ -982,7 +1003,7 @@ onUnmounted(() => {
             ></span
           >
         </div>
-        <div class="version">网络观测工作空间 <span>v0.7.2</span></div>
+        <div class="version">网络观测工作空间 <span>v0.7.3</span></div>
       </div>
     </aside>
 
@@ -1400,6 +1421,8 @@ onUnmounted(() => {
                   number(capture.alert_count || 0)
                 }}</span>
               </button>
+              <button role="tab" :aria-selected="analysisTab === 'events'" :class="{ active: analysisTab === 'events' }"
+                @click="returnEvents"><Icon name="search" :size="16" />异常事件</button>
             </div>
               <section
                 class="panel traffic-panel"
@@ -1551,7 +1574,9 @@ onUnmounted(() => {
               </section>
 
             <p v-if="ipDrill && (analysisTab === 'overview' || analysisTab === 'packets')" class="notice">
-              IP {{ ipDrill }} <button class="text-button" @click="openIps">返回 IP 列表</button>
+              IP {{ ipDrill }}
+              <button v-if="eventDrill" class="text-button" @click="returnEvents">返回异常事件</button>
+              <button v-else class="text-button" @click="openIps">返回 IP 列表</button>
             </p>
             <IpExplorer v-if="ipOpened" v-show="analysisTab === 'ips'" :key="sourceNodeId + capture.capture_id"
               :root="scoped(analysisRoot())" :scope="analysisRange" :active="analysisTab === 'ips'"
@@ -1718,6 +1743,7 @@ onUnmounted(() => {
               :flow-id="packetFlowId"
               :scope-ip="ipDrill"
               :scope-ip-side="ipDrillSide"
+              :scope-port="eventDrill?.port ?? null"
               :api-prefix="apiPrefix"
               :query-base="monitorQueryBase"
               :scope-range="analysisRange"
@@ -1748,6 +1774,9 @@ onUnmounted(() => {
               @manage-rules="view = 'rules'"
               @evaluated="capture.alert_count = $event"
             />
+            <DetectionEvents v-else-if="analysisTab === 'events'" :key="sourceNodeId + capture.capture_id"
+              :root="scoped(analysisRoot())" :scope="analysisRange" :tick="scopeTick" :revision="rangeRevision"
+              @evidence="showEvidence" @rules="view = 'rules'" />
           </template>
         </template>
 
@@ -1956,12 +1985,10 @@ onUnmounted(() => {
           :key="apiPrefix"
           :api-prefix="apiPrefix"
         />
-        <RuleManager
-          v-else
-          :key="apiPrefix"
-          :api-prefix="apiPrefix"
-          :source-name="sourceName"
-        />
+        <template v-else>
+          <RuleManager :key="'threshold' + apiPrefix" :api-prefix="apiPrefix" :source-name="sourceName" />
+          <DetectionRules :key="'detection' + apiPrefix" :api-prefix="apiPrefix" />
+        </template>
         <footer class="page-footer">
           <span><Icon name="pulse" :size="15" />流量观测台</span
           ><span>离线解析 · 历史留存 · 按需回溯</span>

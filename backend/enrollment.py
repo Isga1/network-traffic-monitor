@@ -164,7 +164,7 @@ def create_enrollment_router(app):
         return {
             "node_id": node_id,
             "agent_token": agent_token,
-            "version": "0.7.2",
+            "version": "0.7.3",
             "transport": row["transport"],
         }
 

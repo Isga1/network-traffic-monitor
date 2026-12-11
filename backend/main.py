@@ -32,6 +32,7 @@ from .packet_api import create_packet_router, packet_boundary
 from .flow_queries import flow_page, window_flows
 from .ip_book import annotate_page, create_book_router
 from .ip_analysis import create_ip_router
+from .detection import Detector, create_detection_router
 from .query_order import FLOW_SORT, HISTORY_SORT, order_sql, sort_echo
 from .alerts import create_alert_router
 from .auth import AgentAuthorization, SameOriginWrites
@@ -168,6 +169,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     (settings.agent_token, time.time()),
                 )
         application.state.storage = StorageManager(settings, database)
+        database.detector = Detector(database)
         application.state.storage.recover()
         recover_removals(settings, database)
         recover_orphan_files(settings, database)
@@ -255,11 +257,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await application.state.links.close()
                 await application.state.gateway.close()
             application.state.imports.close()
+            await asyncio.to_thread(database.detector.close)
             application.state.storage.close()
 
     app = FastAPI(
         title="流量观测台" if settings.mode == "panel" else "流量采集 Agent",
-        version="0.7.2",
+        version="0.7.3",
         lifespan=lifespan,
         description="离线与远程采集、多节点查询、协议与字节双向定位、协议分布、批次清理和秒级阈值告警。",
     )
@@ -789,6 +792,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(create_alert_router(database, completed_capture))
     app.include_router(create_workspace_router(app))
     app.include_router(create_ip_router(app, completed_capture))
+    app.include_router(create_detection_router(app))
     app.include_router(create_enrollment_router(app))
     if settings.mode == "agent":
         app.include_router(create_capture_router(app))
