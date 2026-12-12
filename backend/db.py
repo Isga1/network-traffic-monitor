@@ -152,6 +152,15 @@ CREATE TABLE IF NOT EXISTS capture_insights (
 CREATE TABLE IF NOT EXISTS storage_policy (
     id INTEGER PRIMARY KEY CHECK(id=1), configuration TEXT NOT NULL, updated_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS storage_l2_ledger (
+    id INTEGER PRIMARY KEY CHECK(id=1),
+    used_bytes INTEGER CHECK(used_bytes>=0),
+    schema_version INTEGER NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 0,
+    aggregate_revision INTEGER NOT NULL DEFAULT 0,
+    measured_at REAL,
+    exact INTEGER NOT NULL CHECK(exact IN (0,1))
+);
 CREATE TABLE IF NOT EXISTS storage_maintenance_tasks (
     id TEXT PRIMARY KEY,
     state TEXT NOT NULL CHECK(state IN ('queued','running','completed','failed','interrupted')),
@@ -570,7 +579,10 @@ class Database:
             connection.execute("SAVEPOINT packet_flow_index")
             connection.execute("DROP INDEX IF EXISTS packets_capture_flow")
             connection.execute("CREATE INDEX IF NOT EXISTS packets_flow_capture ON packets(flow_id,capture_id,packet_id)")
-            connection.execute("PRAGMA user_version = 13")
+            from .storage_capacity import install_accounting
+
+            install_accounting(connection)
+            connection.execute("PRAGMA user_version = 14")
             connection.execute("RELEASE packet_flow_index")
 
     def recover_interrupted(self):

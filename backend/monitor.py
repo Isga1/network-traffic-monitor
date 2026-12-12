@@ -404,7 +404,7 @@ class MonitorService:
             started = time.monotonic()
             with self.database.connect() as connection:
                 capture = connection.execute(
-                    "SELECT monitor_id,raw_path,local_ips FROM captures WHERE id=?", (capture_id,)
+                    "SELECT monitor_id,raw_path,local_ips,segment_index FROM captures WHERE id=?", (capture_id,)
                 ).fetchone()
             phases = {"receive": receive, "queued": started - queued_at}
             result = self.imports.analyze_saved(
@@ -423,7 +423,7 @@ class MonitorService:
                 )
                 control["stop"].set()
             if result is not None:
-                self.storage.performance.segment(capture["monitor_id"], phases, *result)
+                self.storage.performance.segment(capture["monitor_id"], phases, *result, sequence=capture["segment_index"])
 
         def finished(future):
             try:

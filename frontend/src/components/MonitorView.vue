@@ -21,6 +21,9 @@ interface Timing {
   latest_ms: number;
   average_ms: number;
   p95_ms: number;
+  p99_ms?: number;
+  max_ms?: number;
+  over_period?: number;
 }
 interface Job {
   data_version?: number;
@@ -31,6 +34,15 @@ interface Job {
     stages: Record<string, Timing>;
     background: Record<string, Timing>;
     segments: number;
+    segment_seconds?: number;
+    processing?: Timing | null;
+    slow_operations?: {
+      at: string;
+      scope: "segment" | "background";
+      stage: string;
+      duration_ms: number;
+      sequence: number | null;
+    }[];
     packets_per_second: number | null;
     bytes_per_second: number | null;
   };
@@ -99,6 +111,12 @@ const active = computed(() =>
     ["queued", "running", "paused", "stopping"].includes(j.status),
   ),
 );
+const timings = computed(() => {
+  const performance = job.value?.performance;
+  const rows: Record<string, Timing> = {};
+  if (performance?.processing) rows.processing = performance.processing;
+  return Object.assign(rows, performance?.stages, performance?.background);
+});
 const states: Record<string, string> = {
   queued: "等待启动",
   running: "持续采集中",
@@ -125,6 +143,11 @@ const reasons: Record<string, string> = {
 const stageNames: Record<string, string> = {
   receive: "文件接收", queued: "排队", decode: "解码", stage: "暂存",
   capacity: "容量检查", prepare: "发布准备", lock_wait: "写锁等待",
+  capacity_precheck: "容量预检", capacity_pages: "页面计数",
+  capacity_reclaim_wait: "回收等待", capacity_dbstat: "入库 dbstat 扫描",
+  capacity_quota: "事务内硬配额校验", l2_delete: "后台 L2 批次删除",
+  l2_calibration: "L2 账本校准", l3_sample: "后台 L3 统计",
+  processing: "分段解析与发布",
   insert: "入库", aggregate: "聚合与告警", commit: "提交",
   compress: "后台压缩", truncate: "后台截断", maintenance: "存储维护",
 };
@@ -519,22 +542,43 @@ onUnmounted(() => {
           平均处理速度 {{ job.performance.packets_per_second.toLocaleString() }} 包/秒
           · {{ bytes(job.performance.bytes_per_second ?? 0) }}/秒
         </p>
+        <p v-if="job.performance.segment_seconds" class="muted">
+          轮转周期 {{ job.performance.segment_seconds }} 秒
+          · 解析与发布超周期 {{ job.performance.processing?.over_period ?? 0 }} 段
+          · 容量检查包含预检、页面计数、回收等待、入库扫描和配额校验
+        </p>
         <div class="table-wrap">
           <table aria-label="阶段耗时">
             <thead>
-              <tr><th>阶段</th><th>样本</th><th>最近 (ms)</th><th>平均 (ms)</th><th>P95 (ms)</th></tr>
+              <tr>
+                <th>阶段</th><th>样本</th><th>最近 (ms)</th><th>平均 (ms)</th>
+                <th>P95 (ms)</th><th>P99 (ms)</th><th>Max (ms)</th><th>超周期次数</th>
+              </tr>
             </thead>
             <tbody>
-              <tr v-for="(timing, stage) in { ...job.performance.stages, ...job.performance.background }" :key="stage">
+              <tr v-for="(timing, stage) in timings" :key="stage">
                 <td>{{ stageNames[stage] ?? stage }}</td>
                 <td>{{ timing.samples }}</td>
                 <td>{{ timing.latest_ms }}</td>
                 <td>{{ timing.average_ms }}</td>
                 <td>{{ timing.p95_ms }}</td>
+                <td>{{ timing.p99_ms ?? "—" }}</td>
+                <td>{{ timing.max_ms ?? "—" }}</td>
+                <td>{{ timing.over_period ?? "—" }}</td>
               </tr>
             </tbody>
           </table>
         </div>
+        <template v-if="job.performance.slow_operations?.length">
+          <h3>最近超周期操作</h3>
+          <ul class="iteration-events">
+            <li v-for="(operation, index) in job.performance.slow_operations" :key="index">
+              {{ date(operation.at) }} ·
+              {{ operation.scope === "background" ? "节点后台" : "分段 " + operation.sequence }} ·
+              {{ stageNames[operation.stage] ?? operation.stage }} · {{ operation.duration_ms }} ms
+            </li>
+          </ul>
+        </template>
       </details>
       <h3>最近分段</h3>
       <div class="table-wrap">

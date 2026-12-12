@@ -32,6 +32,8 @@ interface Status {
     state: "fresh" | "stale" | "refreshing" | "failed";
     stale: boolean;
     measured_at: string | null;
+    metadata_at?: string | null;
+    metadata_exact?: boolean | null;
     attempted_at: string | null;
     error: { message: string } | null;
   };
@@ -254,6 +256,10 @@ onUnmounted(() => {
         <template v-else-if="status.capacity.state === 'failed' && status.capacity.attempted_at">
           · 上次尝试 {{ date(status.capacity.attempted_at) }}
         </template>
+        <template v-if="status.capacity.metadata_at">
+          · L2 {{ status.capacity.metadata_exact ? "精确页数" : "保守上界" }}
+          {{ date(status.capacity.metadata_at) }}
+        </template>
         <template v-if="status.capacity.error"> · {{ status.capacity.error.message }}</template>
       </p>
       <p class="muted">
@@ -265,6 +271,9 @@ onUnmounted(() => {
           >当前 SQLite 以整库活跃页面作为 L2／L3
           的保守上界，两项不可相加，原包另计。</template
         >
+        <template v-if="status.usage.metadata_accounting === 'l2_allocation_upper_bound'">
+          当前 SQLite 以校准时的整库活跃页加后续 L2 页变化作为保守上界，L3 显示整库上界，两项不可相加。
+        </template>
         磁盘剩余低于 15% 或 1 GiB
         时进入紧急清理。清理后仍有压力则暂停持续采集，恢复条件满足后手动恢复。
       </p>

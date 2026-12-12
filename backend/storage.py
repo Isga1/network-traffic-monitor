@@ -17,7 +17,10 @@ from .http_utils import APIError, utc
 from .insights import ensure_saved_insights
 from .pcap import compress_capture, truncate_capture
 from .performance import Performance
-from .storage_capacity import AGGREGATE_TABLES, CapacitySnapshot, active_page_bytes, dbstat_missing, table_bytes
+from .storage_capacity import (
+    AGGREGATE_TABLES, CapacitySnapshot, accounting, active_page_bytes, dbstat_missing,
+    ledger_bytes, set_balance, table_bytes, version,
+)
 
 logger = logging.getLogger(__name__)
 GIB = 1024**3
@@ -134,8 +137,9 @@ class StorageManager:
         self.maintenance_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="storage-maintenance")
         self.maintenance_task = None
         self.metadata_lock = threading.Lock()
-        self.metadata_reclaim = threading.Condition(self.metadata_lock)
-        self.metadata_reclaiming = False
+        self.metadata_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="storage-l2")
+        self.metadata_task = None
+        self.retirement_lock = threading.Lock()
         self.capacity_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="storage-capacity")
         self.capacity_task = None
         self.capacity_snapshot = None
@@ -145,7 +149,7 @@ class StorageManager:
         self.capacity_error = None
         self.capacity_attempt = None
         self.next_reconcile = 0
-        self.performance = Performance()
+        self.performance = Performance(settings.monitor_segment_seconds)
         self.closed = False
         self.last_cleanup = None
         self.last_error = None
@@ -231,6 +235,7 @@ class StorageManager:
                 )
             connection.commit()
             self.settings.raw_quota_bytes = body.raw_quota_bytes
+        self._invalidate_capacity()
         self.request_maintenance()
         return self.status()
 
@@ -374,52 +379,105 @@ class StorageManager:
         if connection is None:
             with self.database.read() as current:
                 return self.metadata_fits(limit, current)
+        used = ledger_bytes(connection)
+        if used is not None:
+            return used <= limit
         return active_page_bytes(connection) <= limit or self.metadata_size(connection) <= limit
 
+    def _calibrate(self, source):
+        # Never walk a B-tree while holding SQLite's writer or the scheduling mutex.
+        started = time.monotonic()
+        with self.database.read() as reader:
+            row = accounting(reader)
+            if row["balance"] is not None:
+                self.performance.count(source, "reuse")
+                return row["balance"]
+            token = version(row)[:2]
+            measured_at = time.time()
+            if self.dbstat_available:
+                self.performance.count(source, "l2_scans")
+                used = self.metadata_size(reader)
+            else:
+                used = active_page_bytes(reader)
+        self.performance.record("l2_calibration", started)
+        with self.database.connect() as writer:
+            writer.execute("BEGIN IMMEDIATE")
+            current = accounting(writer)
+            if token != version(current)[:2]:
+                self.performance.count(source, "discarded")
+                return None
+            set_balance(writer, used, self.dbstat_available, measured_at)
+        return used
+
+    def _request_calibration(self, source):
+        with self.metadata_lock:
+            if self.closed:
+                return None
+            if not self.metadata_task or self.metadata_task.done():
+                self.metadata_task = self.metadata_executor.submit(self._calibrate, source)
+            else:
+                self.performance.count(source, "joined")
+            return self.metadata_task
+
+    def _balance(self, source):
+        with self.database.read() as reader:
+            used = ledger_bytes(reader)
+        if used is None:
+            future = self._request_calibration(source)
+            if future:
+                future.result()
+            # A publication may have superseded a measurement or a previous waiter.
+            with self.database.read() as reader:
+                used = ledger_bytes(reader)
+        else:
+            self.performance.count(source, "reuse")
+        return used
+
     def recovery_metadata_fits(self, limit):
-        with self.database.read() as connection:
-            if active_page_bytes(connection) <= limit:
+        with self.database.read() as reader:
+            used = ledger_bytes(reader)
+            if used is not None:
+                return used <= limit
+            if active_page_bytes(reader) <= limit:
                 return True
-        # Recovery is advisory. Publication still checks the actual quota in
-        # its write transaction. Share the snapshot with the storage page so
-        # pressure retries do not repeatedly walk the metadata B-trees.
-        snapshot, state = self._capacity_state()
-        return snapshot is not None and not state["stale"] and snapshot.metadata_bytes <= limit
+        self._request_calibration("recovery")
+        return False
 
     def prepare_metadata(self, stage_bytes):
         reserve = stage_bytes * 2
-        with self.database.read() as connection:
-            quota = self.policy(connection).metadata_quota_bytes
-            if reserve >= quota or active_page_bytes(connection) <= quota - reserve:
+        with self.database.read() as reader:
+            quota = self.policy(reader).metadata_quota_bytes
+            if reserve >= quota or active_page_bytes(reader) <= quota - reserve:
                 return
         self.expire_metadata(reserve)
 
     def check_metadata(self, connection, quota=None):
         if quota is None:
             quota = self.policy(connection).metadata_quota_bytes
-        # Whole-database allocation is a cheap conservative bound. Only walk
-        # dbstat when that bound cannot prove the transaction fits.
         if not self.metadata_fits(quota, connection):
             from .core.analyzer import AnalysisError
-
-            raise AnalysisError(
-                "METADATA_QUOTA_EXCEEDED",
-                "逐包元数据容量不足，请调整配额或清理历史数据后重试",
-            )
+            raise AnalysisError("METADATA_QUOTA_EXCEEDED", "逐包元数据容量不足，请调整配额或清理历史数据后重试")
 
     def _refresh_capacity(self, generation):
         timing = AnalysisTiming()
-        measured_at = time.time()
         try:
+            with timing.measure("l2"):
+                self._balance("page")
             with self.database.read() as connection:
-                with timing.measure("l2"):
-                    if self.dbstat_available:
-                        metadata = self.metadata_size(connection)
-                    else:
-                        metadata = active_page_bytes(connection)
+                row = accounting(connection)
+                if row["balance"] is None:
+                    return  # Invalidated during calibration. Keep the last good snapshot stale.
+                measured_at = time.time()
                 with timing.measure("l3"):
-                    aggregate = table_bytes(connection, AGGREGATE_TABLES) if self.dbstat_available else metadata
-            snapshot = CapacitySnapshot(metadata, aggregate, measured_at, timing.durations["l2"], timing.durations["l3"])
+                    started = time.monotonic()
+                    if self.dbstat_available:
+                        self.performance.count("page", "l3_scans")
+                        aggregate = self.metadata_size(connection, AGGREGATE_TABLES)
+                    else:
+                        aggregate = active_page_bytes(connection)
+                    self.performance.record("l3_sample", started)
+            snapshot = CapacitySnapshot(row["balance"], aggregate, measured_at, timing.durations["l2"],
+                                        timing.durations["l3"], version(row), row["measured_at"], bool(row["exact"]))
         except Exception as error:
             logger.warning("Storage capacity sample failed", exc_info=True)
             if isinstance(error, APIError):
@@ -439,14 +497,17 @@ class StorageManager:
                 self.capacity_retry_at = 0
 
     def _capacity_state(self, timing=None):
+        with self.database.read() as reader:
+            token = version(accounting(reader))
         started = time.perf_counter()
         with self.metadata_lock:
             if timing is not None:
                 timing.durations["metadata_lock"] = (time.perf_counter() - started) * 1000
             snapshot, now = self.capacity_snapshot, time.monotonic()
-            stale = snapshot is None or now >= self.capacity_due
+            stale = snapshot is None or snapshot.version != token or self.capacity_due == 0
+            due = snapshot is None or now >= self.capacity_due
             refreshing = self.capacity_task is not None and not self.capacity_task.done()
-            if stale and not refreshing and not self.closed and now >= self.capacity_retry_at:
+            if stale and due and not refreshing and not self.closed and now >= self.capacity_retry_at:
                 self.capacity_attempt = time.time()
                 self.capacity_task = self.capacity_executor.submit(self._refresh_capacity, self.capacity_generation)
                 refreshing = True
@@ -455,6 +516,10 @@ class StorageManager:
         return snapshot, {
             "state": state,
             "stale": stale,
+            "metadata_at": utc(snapshot.metadata_at) if snapshot else None,
+            "metadata_exact": snapshot.exact if snapshot else None,
+            "version": snapshot.version if snapshot else None,
+            "current_version": token,
             "measured_at": utc(snapshot.measured_at) if snapshot else None,
             "attempted_at": utc(attempt),
             "error": error,
@@ -489,7 +554,7 @@ class StorageManager:
             "usage": {
                 **usage,
                 "metadata_bytes": metadata_bytes,
-                "metadata_accounting": "table_pages" if self.dbstat_available else "database_active_page_upper_bound",
+                "metadata_accounting": "table_pages" if self.dbstat_available else "l2_allocation_upper_bound",
                 "aggregate_bytes": aggregate_bytes,
                 "protected_bytes": assets.pop("protected_bytes"),
                 "database_bytes": database_bytes,
@@ -1050,70 +1115,64 @@ class StorageManager:
             self.schedule(row["capture_id"])
 
     def expire_metadata(self, reserve_bytes=0):
-        # Only one pass can select and evict L2 records. Waiters release the
-        # metadata mutex, and neither the page scan nor deletion holds it.
-        with self.metadata_reclaim:
-            self.metadata_reclaim.wait_for(lambda: not self.metadata_reclaiming)
-            self.metadata_reclaiming = True
-        try:
+        # A timer is an opportunity to expire data, not a request for a full scan.
+        with self.retirement_lock:
             fits = self._expire_packet_metadata(reserve_bytes)
-        finally:
-            with self.metadata_reclaim:
-                self.metadata_reclaiming = False
-                self.metadata_reclaim.notify_all()
         if not reserve_bytes:
             self._expire_rollups()
         return fits
 
-    def _metadata_used_for_limit(self, connection, limit):
-        upper = active_page_bytes(connection)
-        return self.metadata_size(connection) if upper > limit else upper
-
     def _expire_packet_metadata(self, reserve_bytes):
         now = time.time()
-        with self.database.read() as connection:
-            policy = self.policy(connection)
+        with self.database.read() as reader:
+            policy = self.policy(reader)
             cutoff = now - policy.metadata_days * 86400
             limit = policy.metadata_quota_bytes - reserve_bytes
             if limit <= 0:
                 return False
-            policy_at = connection.execute("SELECT updated_at FROM storage_policy WHERE id=1").fetchone()[0]
-            used = self._metadata_used_for_limit(connection, limit)
-            pressure = used > limit
-            if reserve_bytes and not pressure:
-                return True
-            captures = connection.execute(
-                """SELECT id,COALESCE(completed_at,created_at) AS expiry_base FROM captures
-                   WHERE status='completed' AND metadata_available=1
-                   AND COALESCE(completed_at,created_at)<=?
-                   ORDER BY COALESCE(completed_at,created_at),id LIMIT 32""",
-                (now if pressure else cutoff,),
-            ).fetchall()
-        removed = freed = 0
+            policy_at = reader.execute("SELECT updated_at FROM storage_policy WHERE id=1").fetchone()[0]
+            used = ledger_bytes(reader)
+            if used is None and active_page_bytes(reader) <= limit:
+                used = 0  # Sufficient for the threshold comparison only.
+        if used is None:
+            used = self._balance("precheck" if reserve_bytes else "maintenance")
+        pressure = used is not None and used > limit
+        if reserve_bytes and not pressure:
+            return used is not None
+        with self.database.read() as reader:
+            candidates = reader.execute("""
+                SELECT id,COALESCE(completed_at,created_at) AS expiry_base FROM captures
+                WHERE status='completed' AND metadata_available=1 AND packet_index_status!='indexing'
+                    AND COALESCE(completed_at,created_at)<=?
+                ORDER BY COALESCE(completed_at,created_at),id LIMIT 32
+            """, (now if pressure else cutoff,)).fetchall()
         changed = False
-        for capture in captures:
-            if capture["expiry_base"] > cutoff and not pressure:
+        removed = freed = 0
+        for capture in candidates:
+            expired = capture["expiry_base"] <= cutoff
+            if not expired and not pressure:
                 break
-            reclaimed = self._retire_packet_metadata(
-                capture["id"], policy_at, now if pressure else cutoff,
-                "metadata_retention" if capture["expiry_base"] <= cutoff else "metadata_quota", pressure,
+            started = time.monotonic()
+            amount = self._retire_packet_metadata(
+                capture["id"], policy_at, cutoff if expired else now,
+                "metadata_retention" if expired else "metadata_quota", pressure,
             )
-            if reclaimed is None:
+            if amount is None:
                 continue
+            self.performance.record("l2_delete", started)
             changed = True
             if pressure:
                 removed += 1
-                freed += reclaimed
-                # Allocation deltas choose a recheck point. They are only a
-                # scheduling hint because other layers can also allocate pages.
+                freed += amount
                 if removed >= 8 or freed >= used - limit:
-                    with self.database.read() as connection:
-                        used = self._metadata_used_for_limit(connection, limit)
+                    used = self._balance("recheck")
+                    if used is None:
+                        break
                     pressure = used > limit
                     removed = freed = 0
-        if changed:
-            self._invalidate_capacity()
-        return self.metadata_fits(limit) if pressure and removed else not pressure
+        if pressure and removed:
+            used = self._balance("recheck")
+        return used is not None and used <= limit
 
     def _retire_packet_metadata(self, capture_id, policy_at, cutoff, reason, count_pages):
         with self.database.raw_lock:
@@ -1194,5 +1253,6 @@ class StorageManager:
         with self.inflight_lock, self.metadata_lock:
             self.closed = True
         self.maintenance_executor.shutdown(wait=True)
-        self.executor.shutdown(wait=True)
         self.capacity_executor.shutdown(wait=True)
+        self.metadata_executor.shutdown(wait=True)
+        self.executor.shutdown(wait=True)
