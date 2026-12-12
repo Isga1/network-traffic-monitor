@@ -106,7 +106,7 @@ def seed_size(target, size, template):
 
 
 def replay_segment(c, columns, sample_size, job, run, sequence, begin, finish, n, ips):
-    from backend.insights import save_insights
+    from backend.insights import aggregate_packets, save_insights
     from backend.monitor import publish_segment
     from backend.storage import publish_rollups
 
@@ -177,7 +177,7 @@ def replay_segment(c, columns, sample_size, job, run, sequence, begin, finish, n
                    capture_run_id,coverage_start,coverage_end,coverage_source)
                  VALUES (?,?,?,?,?,'analyzing',?,?,?,?,'file_birthtime')""",
               (cid, job, sequence, cid, cid, finish, run, begin, finish))
-    save_insights(c, cid)
+    save_insights(c, cid, aggregate_packets(c, cid))
     publish_rollups(c, cid)
     publish_segment(c, cid)
 
