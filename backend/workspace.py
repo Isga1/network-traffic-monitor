@@ -1,38 +1,38 @@
 """Cross-segment queries keep physical capture and packet identities intact."""
 
 import json
-import math
 import time
 from collections import Counter
 from contextlib import nullcontext
+from copy import deepcopy
 from uuid import UUID
 
 from fastapi import APIRouter, Query, Request
 
-from .http_utils import APIError, ip_condition, utc
-from .flow_queries import flow_page, window_flows
+from .analysis_query import AnalysisCache, AnalysisTiming, run_analysis
+from .http_utils import APIError, utc
 from .ip_book import annotate_page
 from .query_order import FLOW_SORT, PACKET_SORT, order_sql, sort_echo
-from .insights import (
-    aggregate_packets,
-    exclusive_distribution,
-    protocol_hierarchy,
-    CATEGORY_ORDER,
-)
-from .packet_api import packet_boundary, packet_summary
+from .insights import exclusive_distribution, protocol_hierarchy, CATEGORY_ORDER
+from .packet_api import packet_boundary
 from .monitor_coverage import traffic_window
+from .monitor_stats import Window, epoch, whole_capture
+
+
+def metadata_ready(row):
+    return bool(row["metadata_available"]) and row["packet_index_status"] == "ready"
 
 
 class MonitorScope:
-    def __init__(self, db, job_id, start=None, end=None, connection=None):
+    def __init__(self, db, job_id, start=None, end=None, connection=None, timing=None):
         self.db, self.job_id = db, str(job_id)
+        self.timing = timing or AnalysisTiming()
+        self.c = connection
         self.low, self.high = packet_boundary(start), packet_boundary(end)
         if self.low is not None and self.high is not None and self.low >= self.high:
             raise APIError(422, "INVALID_TIME_RANGE", "开始时间必须早于结束时间")
-        with (nullcontext(connection) if connection else db.read()) as c:
-            self.job = c.execute(
-                "SELECT * FROM monitor_jobs WHERE id=?", (self.job_id,)
-            ).fetchone()
+        with self.timing.measure("segments"), self.reader() as c:
+            self.job = c.execute("SELECT * FROM monitor_jobs WHERE id=?", (self.job_id,)).fetchone()
             if not self.job:
                 raise APIError(404, "MONITOR_NOT_FOUND", "未找到持续任务")
             filters = ["s.monitor_id=?", "s.status='completed'"]
@@ -43,248 +43,156 @@ class MonitorScope:
             ):
                 if boundary is not None:
                     filters.append(f"{expression}{operator}?")
-                    args.append(boundary[0] if operator == ">=" else boundary[0] + boundary[1] / 1e9)
+                    args.append(epoch(boundary))
             self.segments = c.execute(
-                """SELECT s.*,c.raw_path,c.raw_layer,c.raw_snaplen,c.metadata_available,c.packet_index_status,
-                    c.local_ips,c.completed_at,(SELECT GROUP_CONCAT(interval_seconds) FROM monitor_statistics m
-                    WHERE m.segment_id=s.id) AS grains
+                """SELECT s.id,s.sequence,s.capture_id,s.coverage_start,s.coverage_end,s.start_time,s.end_time,
+                    s.packet_count,s.byte_count,c.raw_path,c.raw_layer,c.metadata_available,c.packet_index_status,
+                    c.total_packet_count,c.analyzed_packet_count,c.local_ips,
+                    (SELECT GROUP_CONCAT(interval_seconds) FROM monitor_statistics m WHERE m.segment_id=s.id) AS grains
                    FROM monitor_segments s LEFT JOIN captures c ON c.id=s.capture_id WHERE """
-                + " AND ".join(filters) + " ORDER BY s.sequence",
+                + " AND ".join(filters),
                 args,
             ).fetchall()
+        self.retention_version = Window.revision(tuple(
+            (s["id"], s["capture_id"], s["grains"], metadata_ready(s)) for s in self.segments
+        ))
 
-    def packet_where(self, filters=None):
-        filters = filters or {}
-        capture_filters = ["monitor_id=?", "status='completed'", "metadata_available=1", "packet_index_status='ready'"]
-        args = [self.job_id]
-        if self.low is not None:
-            capture_filters.append("end_time>=?")
-            args.append(self.low[0])
-        if self.high is not None:
-            capture_filters.append("start_time<?")
-            args.append(self.high[0] + 1)
-        where = ["capture_id IN (SELECT id FROM captures WHERE " + " AND ".join(capture_filters) + ")"]
-        for boundary, comparison in ((self.low, ">="), (self.high, "<")):
-            if boundary is not None:
-                where.append(f"(time_seconds,time_nanoseconds) {comparison} (?,?)")
-                args.extend(boundary)
-        for key in ("ip", "port", "protocol", "direction", "flow_id"):
-            value = filters.get(key)
-            if value is None or value == "":
-                continue
-            if key == "ip":
-                clause, values = ip_condition(value, filters.get("ip_side", "any"), json.loads(self.job["local_ips"]))
-                where.append(clause)
-                args.extend(values)
-            elif key == "port":
-                try:
-                    value = int(value)
-                except ValueError:
-                    raise APIError(422, "INVALID_PARAMETER", "端口必须为整数")
-                if not 0 <= value <= 65535:
-                    raise APIError(422, "INVALID_PARAMETER", "端口超出范围")
-                where.append("(source_port=? OR destination_port=?)")
-                args.extend((value, value))
-            elif key == "protocol":
-                where.append(
-                    "(instr(':'||protocols||':',':'||?||':')>0 OR lower(protocol)=?)"
-                )
-                args.extend((value.lower(), value.lower()))
-            elif key == "direction":
-                if value not in ("inbound", "outbound", "unknown"):
-                    raise APIError(422, "INVALID_PARAMETER", "方向无效")
-                where.append("direction=?")
-                args.append(value)
-            else:
-                try:
-                    flow_id = int(value)
-                except ValueError:
-                    raise APIError(422, "INVALID_PARAMETER", "会话 ID 无效")
-                with self.db.connect() as c:
-                    f = c.execute(
-                        "SELECT f.* FROM flows f JOIN captures c ON c.id=f.capture_id WHERE f.id=? AND c.monitor_id=?",
-                        (flow_id, self.job_id),
-                    ).fetchone()
-                if not f:
-                    raise APIError(404, "FLOW_NOT_FOUND", "该监控任务未找到会话")
-                where.append(
-                    "transport_protocol=? AND ((source_ip=? AND source_port=? AND destination_ip=? AND destination_port=?) OR (destination_ip=? AND destination_port=? AND source_ip=? AND source_port=?))"
-                )
-                args.extend(
-                    (
-                        f["protocol"],
-                        f["a_ip"],
-                        f["a_port"],
-                        f["b_ip"],
-                        f["b_port"],
-                        f["a_ip"],
-                        f["a_port"],
-                        f["b_ip"],
-                        f["b_port"],
-                    )
-                )
-        return " AND ".join(where), args
+    def reader(self):
+        return nullcontext(self.c) if self.c is not None else self.db.read()
 
-    def coverage(self):
-        layers = Counter()
-        unavailable = []
-        grains = {
-            s["id"]: [int(grain) for grain in s["grains"].split(",")]
-            for s in self.segments
-            if s["grains"]
-        }
-        partial = any(
-            not s["metadata_available"] or s["packet_index_status"] != "ready"
-            for s in self.segments
-        )
-        uncertain = partial and any(
-            boundary and (boundary[0] % min(values) or boundary[1])
-            for values in grains.values()
-            for boundary in (self.low, self.high)
-        )
-        for s in self.segments:
-            layer = s["raw_layer"] if s["raw_path"] else "none"
-            layers[layer] += 1
-            for kind, missing in (
-                ("raw", not s["raw_path"]),
-                (
-                    "metadata",
-                    not s["metadata_available"] or s["packet_index_status"] != "ready",
-                ),
-                ("aggregate", s["id"] not in grains),
+    def expired_source(self, segment, grains):
+        """An expired slice can use buckets only if they represent every frame."""
+        if not grains:
+            return None
+        if not segment["packet_count"] or whole_capture(segment, self.low, self.high):
+            return 0   # Persisted full-segment frame totals.
+        grain = min(grains)
+        if segment["total_packet_count"] is not None and segment["analyzed_packet_count"] == segment["total_packet_count"]:
+            bounds = ((self.low, segment["start_time"], ">"), (self.high, segment["end_time"], "<="))
+            if all(
+                bound is None or (epoch(bound) < edge if side == ">" else epoch(bound) > edge)
+                or (bound[1] == 0 and bound[0] % grain == 0)
+                for bound, edge, side in bounds
             ):
+                return grain
+        return None
+
+    def coverage(self, detail=False):
+        with self.timing.measure("coverage"):
+            return self._coverage(detail)
+
+    def _coverage(self, detail):
+        layers = Counter()
+        resolutions = set()
+        unavailable, unavailable_count, expired = [], 0, {}
+        first = last = None
+        incomplete = uncertain = False
+        segments = sorted(self.segments, key=lambda s: s["sequence"]) if detail else self.segments
+        for segment in segments:
+            layer = segment["raw_layer"] if segment["raw_path"] else "none"
+            layers[layer] += 1
+            grains = tuple(map(int, segment["grains"].split(","))) if segment["grains"] else ()
+            resolutions.update(grains)
+            missing_metadata = not metadata_ready(segment)
+            if missing_metadata:
+                source = expired[segment["id"]] = self.expired_source(segment, grains)
+                incomplete |= source is None
+                uncertain |= source is None and bool(grains)
+            low = segment["coverage_start"] if segment["coverage_start"] is not None else segment["start_time"]
+            high = segment["coverage_end"] if segment["coverage_end"] is not None else segment["end_time"]
+            if low is not None:
+                first = low if first is None else min(first, low)
+            if high is not None:
+                last = high if last is None else max(last, high)
+            for kind, missing in (("raw", not segment["raw_path"]), ("metadata", missing_metadata), ("aggregate", not grains)):
                 if missing:
-                    unavailable.append(
-                        {
-                            "start": utc(
-                                s["coverage_start"]
-                                if s["coverage_start"] is not None
-                                else s["start_time"]
-                            ),
-                            "end": utc(
-                                s["coverage_end"]
-                                if s["coverage_end"] is not None
-                                else s["end_time"]
-                            ),
-                            "kind": kind,
-                            "reason": (
-                                "result_deleted"
-                                if not s["capture_id"]
-                                else "retention_or_cleanup"
-                            ),
-                        }
-                    )
-        with self.db.connect() as c:
+                    unavailable_count += 1
+                    if detail and len(unavailable) < 2000:
+                        unavailable.append({
+                            "start": utc(low), "end": utc(high), "kind": kind,
+                            "reason": "result_deleted" if not segment["capture_id"] else "retention_or_cleanup",
+                        })
+        low, high = epoch(self.low), epoch(self.high)
+        event_where = "monitor_id=? AND kind='gap'"
+        args = [self.job_id]
+        if low is not None:
+            event_where += " AND COALESCE(ended_at,?)>=?"
+            args.extend((time.time(), low))
+        if high is not None:
+            event_where += " AND started_at<?"
+            args.append(high)
+        with self.reader() as c:
+            gap_count = c.execute("SELECT COUNT(*) FROM monitor_events WHERE " + event_where, args).fetchone()[0]
             events = c.execute(
-                "SELECT * FROM monitor_events WHERE monitor_id=? AND kind='gap' AND (? IS NULL OR COALESCE(ended_at,?)>=?) AND (? IS NULL OR started_at<?) ORDER BY started_at LIMIT 201",
-                (
-                    self.job_id,
-                    self.low[0] if self.low else None,
-                    time.time(),
-                    self.low[0] if self.low else None,
-                    self.high[0] if self.high else None,
-                    self.high[0] if self.high else None,
-                ),
-            ).fetchall()
+                "SELECT * FROM monitor_events WHERE " + event_where + " ORDER BY started_at,id LIMIT 200", args,
+            ).fetchall() if detail and gap_count else ()
+        self.expired, self.first, self.last = expired, first, last
         return {
             "layers": dict(layers),
-            "aggregate_resolutions": sorted(
-                {v for values in grains.values() for v in values}
-            ),
-            "totals_available": not uncertain
-            and not any(
-                not s["metadata_available"] and s["id"] not in grains
-                for s in self.segments
-            ),
-            "totals_from_aggregates": any(
-                not s["metadata_available"] for s in self.segments
-            ),
-            "aggregate_boundary_uncertain": bool(uncertain),
-            "unavailable_ranges": unavailable[:2000],
-            "unavailable_count": len(unavailable),
-            "ranges_truncated": len(unavailable) > 2000,
-            "gaps": [
-                {
-                    **dict(e),
-                    "started_at": utc(e["started_at"]),
-                    "ended_at": utc(e["ended_at"]),
-                }
-                for e in events[:200]
-            ],
-            "gaps_truncated": len(events) > 200,
+            "aggregate_resolutions": sorted(resolutions),
+            "totals_available": not incomplete,
+            "totals_from_aggregates": any(source is not None for source in expired.values()),
+            "aggregate_boundary_uncertain": uncertain,
+            "unavailable_ranges": unavailable,
+            "unavailable_count": unavailable_count,
+            "ranges_truncated": unavailable_count > 2000,
+            "gap_count": gap_count,
+            "gaps": [dict(e, started_at=utc(e["started_at"]), ended_at=utc(e["ended_at"])) for e in events],
+            "gaps_truncated": gap_count > 200,
+            "detail_included": detail,
             "pending": self.job["status"] in ("queued", "running", "stopping"),
             "latest_analyzed_at": utc(self.job["latest_analyzed_at"]),
             "semantics": "closed_and_analyzed_segments_only",
-            "partial_metadata": any(
-                not s["metadata_available"] or s["packet_index_status"] != "ready"
-                for s in self.segments
-            ),
+            "partial_metadata": bool(expired),
         }
 
-    def summary(self):
-        where, args = self.packet_where()
-        coverage = self.coverage()
-        with self.db.connect() as c:
-            row = c.execute(
-                f"SELECT COUNT(*) AS packets,COALESCE(SUM(frame_length),0) AS bytes,COUNT(flow_id) AS analyzed,COALESCE(SUM(CASE WHEN flow_id IS NOT NULL THEN frame_length ELSE 0 END),0) AS analyzed_bytes,MIN(time_seconds) AS first,MAX(time_seconds) AS last FROM packets WHERE {where}",
-                args,
-            ).fetchone()
-            packet_count, byte_count = row["packets"], row["bytes"]
-            if coverage["partial_metadata"]:
-                fallback = c.execute(
-                    "WITH grain AS (SELECT segment_id,MIN(interval_seconds) AS seconds FROM monitor_buckets WHERE monitor_id=? GROUP BY segment_id) SELECT COALESCE(SUM(b.packet_count),0),COALESCE(SUM(b.byte_count),0) FROM monitor_buckets b JOIN grain g ON g.segment_id=b.segment_id AND g.seconds=b.interval_seconds WHERE b.monitor_id=? AND (? IS NULL OR b.bucket_start>=?) AND (? IS NULL OR b.bucket_start<?)",
-                    (
-                        self.job_id,
-                        self.job_id,
-                        self.low[0] if self.low else None,
-                        self.low[0] if self.low else None,
-                        self.high[0] if self.high else None,
-                        self.high[0] if self.high else None,
-                    ),
+    def expired_totals(self, c):
+        counts = [0, 0]
+        by_grain = {}
+        for s in self.segments:
+            source = self.expired.get(s["id"])
+            if source == 0:
+                counts[0] += s["packet_count"]
+                counts[1] += s["byte_count"]
+            elif source is not None:
+                by_grain.setdefault(source, []).append(s["id"])
+        with self.timing.measure("aggregate"):
+            for grain, ids in by_grain.items():
+                # Bucket starts are whole seconds. The resolved range contains
+                # complete buckets wherever packet observations are possible.
+                filters = ["segment_id IN (SELECT value FROM json_each(?))", "interval_seconds=?"]
+                args = [json.dumps(ids), grain]
+                for bound, op in ((self.low, ">="), (self.high, "<")):
+                    if bound is not None:
+                        filters.append(f"bucket_start{op}?")
+                        cutoff = bound[0] // grain * grain if op == ">=" else bound[0] + bool(bound[1])
+                        args.append(cutoff)
+                row = c.execute(
+                    "SELECT COALESCE(SUM(packet_count),0),COALESCE(SUM(byte_count),0) FROM monitor_buckets WHERE "
+                    + " AND ".join(filters), args,
                 ).fetchone()
-                packet_count, byte_count = fallback
-            flows = (
-                c.execute(
-                    f"SELECT COUNT(*) FROM (SELECT f.protocol,f.a_ip,f.a_port,f.b_ip,f.b_port FROM packets p JOIN flows f ON f.id=p.flow_id WHERE "
-                    + where.replace("capture_id", "p.capture_id")
-                    .replace("time_seconds", "p.time_seconds")
-                    .replace("time_nanoseconds", "p.time_nanoseconds")
-                    + " GROUP BY f.protocol,f.a_ip,f.a_port,f.b_ip,f.b_port)",
-                    args,
+                counts[0] += row[0]
+                counts[1] += row[1]
+        return counts
+
+    def summary(self, light=False):
+        coverage = self.coverage(detail=not light)
+        with self.reader() as c:
+            window = Window(self, c)
+            packet_count, byte_count, analyzed, analyzed_bytes = window.totals()
+            if self.expired:
+                expired_packets, expired_bytes = self.expired_totals(c)
+                packet_count += expired_packets
+                byte_count += expired_bytes
+            flows = window.flow_count(light)
+            with self.timing.measure("count"):
+                low, high = epoch(self.low), epoch(self.high)
+                alert_count = c.execute(
+                    "SELECT COUNT(*) FROM alerts a JOIN captures c ON c.id=a.capture_id "
+                    "WHERE c.monitor_id=? AND (? IS NULL OR a.window_end>?) AND (? IS NULL OR a.window_start<?)",
+                    (self.job_id, low, low, high, high),
                 ).fetchone()[0]
-                if row["analyzed"]
-                else 0
-            )
-            alert_count = c.execute(
-                "SELECT COUNT(*) FROM alerts a JOIN captures c ON c.id=a.capture_id WHERE c.monitor_id=? AND (? IS NULL OR a.window_end>?) AND (? IS NULL OR a.window_start<?)",
-                (
-                    self.job_id,
-                    self.low[0] if self.low else None,
-                    self.low[0] if self.low else None,
-                    self.high[0] if self.high else None,
-                    self.high[0] if self.high else None,
-                ),
-            ).fetchone()[0]
-        first = min(
-            (
-                (
-                    s["coverage_start"]
-                    if s["coverage_start"] is not None
-                    else s["start_time"]
-                )
-                for s in self.segments
-                if s["coverage_start"] is not None or s["start_time"] is not None
-            ),
-            default=None,
-        )
-        last = max(
-            (
-                s["coverage_end"] if s["coverage_end"] is not None else s["end_time"]
-                for s in self.segments
-                if s["coverage_end"] is not None or s["end_time"] is not None
-            ),
-            default=None,
-        )
+        partial = coverage["partial_metadata"]
         return {
             "capture_id": self.job_id,
             "import_id": self.job["request_id"],
@@ -292,12 +200,12 @@ class MonitorScope:
             "source_type": "monitor_session",
             "source_label": self.job["source_label"],
             "interface": self.job["interface"],
-            "local_ips": json.loads(self.job["local_ips"]),
+            "local_ips": window.local_ips,
             "file_size": 0,
             "raw_available": any(s["raw_path"] for s in self.segments),
             "raw_layer": "mixed",
             "raw_snaplen": None,
-            "metadata_available": not coverage["partial_metadata"],
+            "metadata_available": not partial,
             "packet_index_status": "ready",
             "packet_index_error": None,
             "status": "completed",
@@ -307,22 +215,15 @@ class MonitorScope:
             "monitor_id": self.job_id,
             "created_at": utc(self.job["created_at"]),
             "completed_at": utc(self.job["stopped_at"]),
-            "start_time": utc(first),
-            "end_time": utc(last),
+            "start_time": utc(self.first),
+            "end_time": utc(self.last),
             "total_packet_count": packet_count,
             "total_byte_count": byte_count,
-            "analyzed_packet_count": (
-                row["analyzed"] if not coverage["partial_metadata"] else 0
-            ),
-            "analyzed_byte_count": (
-                row["analyzed_bytes"] if not coverage["partial_metadata"] else 0
-            ),
-            "skipped_packet_count": (
-                packet_count - row["analyzed"]
-                if not coverage["partial_metadata"]
-                else 0
-            ),
-            "analysis_statistics_available": not coverage["partial_metadata"],
+            "totals_count_basis": "captured_frames" if coverage["totals_available"] else "known_captured_frames",
+            "analyzed_packet_count": analyzed if not partial else 0,
+            "analyzed_byte_count": analyzed_bytes if not partial else 0,
+            "skipped_packet_count": packet_count - analyzed if not partial else 0,
+            "analysis_statistics_available": not partial,
             "flow_count": flows,
             "alert_count": alert_count,
             "coverage": coverage,
@@ -334,52 +235,51 @@ class MonitorScope:
 def create_workspace_router(app):
     router = APIRouter(prefix="/api/v1", tags=["统一分析"])
     db = app.state.database
+    db.analysis_cache = AnalysisCache()
 
     def scope(job_id, start, end):
         return MonitorScope(db, job_id, start, end)
 
+    async def execute(request, job_id, start, end, build):
+        def query(cancelled, timing):
+            with db.read(cancelled) as c:
+                selected = MonitorScope(db, job_id, start, end, c, timing)
+                result = build(c, selected)
+            return timing.response(result)
+
+        return await run_analysis(request, query)
+
     @router.get("/analysis/monitors/{job_id}")
-    def summary(job_id: UUID, start: str | None = None, end: str | None = None):
-        return scope(job_id, start, end).summary()
+    async def summary(job_id: UUID, request: Request, start: str | None = None, end: str | None = None, light: bool = False):
+        return await execute(request, job_id, start, end, lambda c, selected: selected.summary(light))
 
     @router.get("/analysis/monitors/{job_id}/coverage")
-    def coverage(job_id: UUID, start: str | None = None, end: str | None = None):
-        return scope(job_id, start, end).coverage()
+    async def coverage(job_id: UUID, request: Request, start: str | None = None, end: str | None = None):
+        return await execute(request, job_id, start, end, lambda c, selected: selected.coverage(detail=True))
 
     @router.get("/analysis/monitors/{job_id}/packets")
-    def packets(
+    async def packets(
         job_id: UUID, request: Request, start: str | None = None, end: str | None = None,
         limit: int = Query(20, ge=1, le=200), offset: int = Query(0, ge=0),
         sort: str | None = Query(None, max_length=24), order: str = "asc",
     ):
         ordering = order_sql(PACKET_SORT, sort, order, "time_seconds,time_nanoseconds,capture_id,packet_id", "capture_id,packet_id")
-        with db.read() as c:
-            selected = MonitorScope(db, job_id, start, end, c)
-            where, args = selected.packet_where(request.query_params)
-            total = c.execute("SELECT COUNT(*) FROM packets WHERE " + where, args).fetchone()[0]
-            rows = c.execute(
-                f"SELECT * FROM packets WHERE {where} ORDER BY {ordering} LIMIT ? OFFSET ?",
-                [*args, limit, offset],
-            ).fetchall()
-            ids = {row["capture_id"] for row in rows}
-            captures = {
-                row["id"]: row for row in c.execute(
-                    "SELECT id,raw_path,raw_layer,raw_snaplen FROM captures WHERE id IN ("
-                    + ",".join("?" for _ in ids) + ")", tuple(ids),
-                )
-            }
-            page = {"items": [packet_summary(row, captures[row["capture_id"]]) for row in rows]}
+
+        def page(c, selected):
+            result = Window(selected, c).packet_page(
+                request.query_params, ordering, sort, order, limit, offset,
+            )
             if app.state.settings.mode == "panel":
-                annotate_page(c, page, ("source_ip", "destination_ip"), geoip=app.state.geoip)
-        return {
-            **page,
-            "total": total, "limit": limit, "offset": offset,
-            "coverage": selected.coverage(), "data_version": selected.job["data_version"],
-            **sort_echo(sort, order),
-        }
+                with selected.timing.measure("annotate"):
+                    result = annotate_page(c, deepcopy(result), ("source_ip", "destination_ip"), geoip=app.state.geoip)
+            return {
+                **result, "coverage": selected.coverage(), "data_version": selected.job["data_version"], **sort_echo(sort, order),
+            }
+
+        return await execute(request, job_id, start, end, page)
 
     @router.get("/analysis/monitors/{job_id}/flows")
-    def flows(
+    async def flows(
         job_id: UUID, request: Request, start: str | None = None, end: str | None = None,
         limit: int = Query(20, ge=1, le=200), offset: int = Query(0, ge=0),
         sort: str | None = Query(None, max_length=24), order: str = "asc",
@@ -387,117 +287,88 @@ def create_workspace_router(app):
         ordering = order_sql(FLOW_SORT, sort, order, "start_time,flow_id", "flow_id")
         filters = dict(request.query_params)
         direction = filters.pop("direction", None)
-        with db.read() as c:
-            selected = MonitorScope(db, job_id, start, end, c)
-            where, args = selected.packet_where(filters)
-            query = "SELECT * FROM (" + window_flows(where) + ")"
-            if direction:
-                if direction not in ("inbound", "outbound", "unknown"):
-                    raise APIError(422, "INVALID_PARAMETER", "方向无效")
-                query += " WHERE direction=?"
-                args.append(direction)
-            page = flow_page(c, query, args, ordering, limit, offset)
+
+        def page(c, selected):
+            result = Window(selected, c).flow_page(filters, ordering, direction, limit, offset)
             if app.state.settings.mode == "panel":
-                annotate_page(c, page, ("a_ip", "b_ip"), geoip=app.state.geoip)
-        return {
-            **page, **sort_echo(sort, order), "count_scope": "window",
-            "coverage": selected.coverage(), "data_version": selected.job["data_version"],
-        }
-
-    @router.get("/analysis/monitors/{job_id}/traffic")
-    def traffic(
-        job_id: UUID,
-        start: str | None = None,
-        end: str | None = None,
-        direction: str | None = None,
-        interval_seconds: int = Query(1),
-        limit: int = Query(3600, ge=1, le=10000),
-        offset: int = Query(0, ge=0),
-    ):
-        result = traffic_window(
-            db, job_id, start, end, interval_seconds, direction, limit, offset
-        )
-        result["coverage"] = scope(job_id, start, end).coverage()
-        return result
-
-    @router.get("/analysis/monitors/{job_id}/insights")
-    def insights(
-        job_id: UUID,
-        request: Request,
-        start: str | None = None,
-        end: str | None = None,
-        metric: str = "bytes",
-        top_n: int = Query(10, ge=1, le=50),
-    ):
-        selected = scope(job_id, start, end)
-        if metric not in ("packets", "bytes"):
-            raise APIError(422, "INVALID_PARAMETER", "统计指标须为 packets 或 bytes")
-        where, args = selected.packet_where(request.query_params)
-        coverage = selected.coverage()
-        retained = next(
-            (
-                s
-                for s in selected.segments
-                if s["metadata_available"] and s["packet_index_status"] == "ready"
-            ),
-            None,
-        )
-        if not retained and selected.segments:
-            raise APIError(
-                410,
-                "INSIGHTS_FILTER_UNAVAILABLE",
-                "该范围的包元数据已不可用；请查看仍保留的聚合粒度或其他时间范围",
-            )
-        with db.connect() as c:
-            result = (
-                aggregate_packets(c, retained["capture_id"], where, args)
-                if retained
-                else {
-                    "protocol_stacks": [],
-                    "remote_hosts": [],
-                    "remote_ports": [],
-                    "total_packet_count": 0,
-                    "total_byte_count": 0,
-                    "remote_packet_count": 0,
-                    "unassigned_packet_count": 0,
-                    "local_ips": json.loads(selected.job["local_ips"]),
-                    "byte_basis": "frame.len",
-                }
-            )
-        column = "packet_count" if metric == "packets" else "byte_count"
-        hosts = sorted(result["remote_hosts"], key=lambda x: (-x[column], x["name"]))[
-            :top_n
-        ]
-        ports = sorted(result["remote_ports"], key=lambda x: (-x[column], x["name"]))[
-            :top_n
-        ]
-
-        def remainder(all_rows, top):
+                with selected.timing.measure("annotate"):
+                    result = annotate_page(c, deepcopy(result), ("a_ip", "b_ip"), geoip=app.state.geoip)
             return {
-                k: sum(r[k] for r in all_rows) - sum(r[k] for r in top)
-                for k in ("packet_count", "byte_count")
+                **result, **sort_echo(sort, order), "count_scope": "window",
+                "coverage": selected.coverage(), "data_version": selected.job["data_version"],
             }
 
-        return {
-            **result,
-            "capture_id": str(job_id),
-            "capture_total_packet_count": result["total_packet_count"],
-            "capture_total_byte_count": result["total_byte_count"],
-            "distribution": exclusive_distribution(result["protocol_stacks"]),
-            "hierarchy": protocol_hierarchy(result["protocol_stacks"]),
-            "classification_order": CATEGORY_ORDER,
-            "classification_version": "p20-v1",
-            "distribution_exclusive": True,
-            "hierarchy_nonexclusive": True,
-            "filtered": True,
-            "metric": metric,
-            "top_n": top_n,
-            "remote_hosts": hosts,
-            "remote_ports": ports,
-            "remote_hosts_remainder": remainder(result["remote_hosts"], hosts),
-            "remote_ports_remainder": remainder(result["remote_ports"], ports),
-            "coverage": coverage,
-        }
+        return await execute(request, job_id, start, end, page)
+
+    @router.get("/analysis/monitors/{job_id}/traffic")
+    async def traffic(
+        job_id: UUID, request: Request, start: str | None = None, end: str | None = None,
+        direction: str | None = None, interval_seconds: int = Query(1),
+        limit: int = Query(3600, ge=1, le=10000), offset: int = Query(0, ge=0),
+    ):
+        def page(c, selected):
+            result = traffic_window(db, job_id, start, end, interval_seconds, direction, limit, offset,
+                                    connection=c, job=selected.job, timing=selected.timing)
+            return {**result, "coverage": selected.coverage(), "data_version": selected.job["data_version"]}
+
+        return await execute(request, job_id, start, end, page)
+
+    @router.get("/analysis/monitors/{job_id}/insights")
+    async def insights(
+        job_id: UUID, request: Request, start: str | None = None, end: str | None = None,
+        metric: str = "bytes", top_n: int = Query(10, ge=1, le=50),
+    ):
+        if metric not in ("packets", "bytes"):
+            raise APIError(422, "INVALID_PARAMETER", "统计指标须为 packets 或 bytes")
+
+        def page(c, selected):
+            retained = min((s for s in selected.segments if metadata_ready(s)), key=lambda row: row["sequence"], default=None)
+            if selected.segments and retained is None:
+                raise APIError(
+                    410, "INSIGHTS_FILTER_UNAVAILABLE",
+                    "该范围的包元数据已不可用；请查看仍保留的聚合粒度或其他时间范围",
+                )
+            window = Window(selected, c)
+            filters = request.query_params
+            compiled = window.filters(filters)
+            local_ips = json.loads((retained or selected.job)["local_ips"])
+            key = window.key("insights_page", window.filter_values(filters), tuple(local_ips), metric, top_n)
+            if (cached := window.cache.get(key, selected.timing)) is not None:
+                return {**cached, "coverage": selected.coverage()}
+            result = window.insight_rollups(filters, local_ips, compiled)
+            column = "packet_count" if metric == "packets" else "byte_count"
+            with selected.timing.measure("sort"):
+                hosts = sorted(result["remote_hosts"], key=lambda row: (-row[column], row["name"]))[:top_n]
+                ports = sorted(result["remote_ports"], key=lambda row: (-row[column], row["name"]))[:top_n]
+
+            def remainder(all_rows, top):
+                return {k: sum(r[k] for r in all_rows) - sum(r[k] for r in top) for k in ("packet_count", "byte_count")}
+
+            with selected.timing.measure("aggregate"):
+                response = {
+                    **result,
+                    "capture_id": str(job_id),
+                    "capture_total_packet_count": result["total_packet_count"],
+                    "capture_total_byte_count": result["total_byte_count"],
+                    "distribution": exclusive_distribution(result["protocol_stacks"]),
+                    "hierarchy": protocol_hierarchy(result["protocol_stacks"]),
+                    "classification_order": CATEGORY_ORDER,
+                    "classification_version": "p20-v1",
+                    "distribution_exclusive": True,
+                    "hierarchy_nonexclusive": True,
+                    "filtered": True,
+                    "metric": metric,
+                    "top_n": top_n,
+                    "remote_hosts": hosts,
+                    "remote_ports": ports,
+                    "remote_hosts_remainder": remainder(result["remote_hosts"], hosts),
+                    "remote_ports_remainder": remainder(result["remote_ports"], ports),
+                }
+                if retained is not None:
+                    response["population"] = "all_captured_frames"
+            return {**window.cache.put(key, response), "coverage": selected.coverage()}
+
+        return await execute(request, job_id, start, end, page)
 
     @router.get("/analysis/monitors/{job_id}/alerts")
     def alerts(

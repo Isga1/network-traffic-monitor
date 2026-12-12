@@ -5,6 +5,8 @@ from contextlib import contextmanager
 from uuid import uuid4
 
 from backend.monitor import publish_segment
+from backend.ip_analysis import IPQuery, aggregate_ips
+from backend.monitor_stats import Window
 from backend.workspace import MonitorScope
 from conftest import frame, import_file, write_pcap
 
@@ -254,3 +256,103 @@ def test_coarse_retention_never_claims_exact_zero_at_unaligned_boundaries(
     assert coverage["aggregate_resolutions"] == [60, 3600]
     assert not coverage["totals_available"] and coverage["aggregate_boundary_uncertain"]
     assert client.get(root).json()["total_packet_count"] == 4
+
+
+def test_whole_segment_rollups_and_fixed_window_cache(client, tmp_path, monkeypatch):
+    job, captures = session(client, tmp_path)
+    db = client.app.state.database
+    root = f"/api/v1/analysis/monitors/{job}"
+    params = {"start": "1970-01-01T00:01:39Z", "end": "1970-01-01T00:01:52Z"}
+    original = db.read
+    denied = {"packets"}
+
+    @contextmanager
+    def guarded_read(cancelled=None):
+        def check(action, table, *_):
+            return sqlite3.SQLITE_DENY if action == sqlite3.SQLITE_READ and table in denied else sqlite3.SQLITE_OK
+
+        with original(cancelled) as c:
+            c.set_authorizer(check)
+            yield c
+
+    monkeypatch.setattr(db, "read", guarded_read)
+    denied.add("flows")
+    light = client.get(root, params={**params, "light": "true"}).raise_for_status().json()
+    assert light["flow_count"] is None and not light["coverage"]["detail_included"]
+    denied.remove("flows")
+    summary = client.get(root, params=params).raise_for_status().json()
+    assert summary["total_packet_count"] == 4 and summary["flow_count"] == 1
+    insight = client.get(root + "/insights", params=params).raise_for_status().json()
+    assert insight["total_packet_count"] == 4
+    denied.add("flows")
+    flows = client.get(root + "/flows", params=params).raise_for_status()
+    assert flows.json()["items"][0]["packet_count"] == 4 and "cache;desc=" in flows.headers["Server-Timing"]
+    with db.connect() as c:
+        c.execute(
+            "INSERT INTO monitor_segments (id,monitor_id,sequence,source_path,status,closed_at,coverage_start,coverage_end) "
+            "VALUES (?,?,3,'later','completed',201,200,201)",
+            (str(uuid4()), job),
+        )
+    later = client.get(root + "/flows", params=params).raise_for_status()
+    assert "cache;desc=" in later.headers["Server-Timing"]
+    assert later.json()["data_version"] > flows.json()["data_version"]
+    light = client.get(root, params={**params, "light": "true"}).raise_for_status().json()
+    assert not light["coverage"]["detail_included"] and later.json()["items"] == flows.json()["items"]
+    with db.connect() as c:
+        c.execute("UPDATE captures SET metadata_available=0,packet_index_status='unavailable' WHERE id=?", (captures[0],))
+        c.execute("DELETE FROM packets WHERE capture_id=?", (captures[0],))
+        c.execute("DELETE FROM flows WHERE capture_id=?", (captures[0],))
+    denied.remove("flows")
+    retained = client.get(root + "/flows", params=params).raise_for_status().json()
+    assert retained["items"][0]["packet_count"] == 2 and retained["coverage"]["partial_metadata"]
+
+
+def test_ip_views_and_unclassified_frames_match_packet_reference(client, tmp_path):
+    job, ids = session(client, tmp_path)
+    root = f"/api/v1/analysis/monitors/{job}"
+    db = client.app.state.database
+    # Raw Ethernet frames without IP endpoints also contribute to frame totals.
+    arp = bytes.fromhex("ffffffffffff001122334455080600010800060400010011223344550a0000010000000000000a000002")
+    third = import_file(
+        client, write_pcap(tmp_path / "mixed.pcap", [(120, arp, 60), (121, frame(protocol="UDP"), None)]),
+        local_ips=("10.0.0.1",),
+    )["capture_id"]
+    ids.append(third)
+    with db.connect() as c:
+        c.execute("UPDATE captures SET monitor_id=?,segment_index=3 WHERE id=?", (job, third))
+        c.execute(
+            "INSERT INTO monitor_segments (id,monitor_id,sequence,capture_id,source_path,status,closed_at) "
+            "VALUES (?,?,3,?,?,'parsing',?)", (str(uuid4()), job, third, third, time.time()),
+        )
+        publish_segment(c, third)
+    for start in (None, "1970-01-01T00:01:40.000000001Z"):
+        for view in ("remote", "endpoints", "source", "destination"):
+            body = IPQuery(start=start, view=view, limit=10)
+            with db.read() as c:
+                where, args = "capture_id IN (?,?,?)", ids[:]
+                if start:
+                    where += " AND (time_seconds,time_nanoseconds)>=(100,1)"
+                reference = aggregate_ips(c, where, args, ["10.0.0.1"], body)
+            response = client.post(root + "/ips/query", json=body.model_dump()).raise_for_status()
+            result = response.json()
+            for field in ("items", "total", "window_packets", "unassigned_packets"):
+                assert result[field] == reference[field], (view, start, field)
+            assert all(f"{name};dur=" in response.headers["Server-Timing"] for name in ("segments", "coverage", "aggregate", "count", "sort", "serialize"))
+    exact = client.get(root).raise_for_status().json()
+    assert exact["total_packet_count"] == 6 and exact["analyzed_packet_count"] == 5
+    filtered = client.get(root + "/insights?protocol=arp").raise_for_status().json()
+    assert filtered["total_packet_count"] == 1 and filtered["unassigned_packet_count"] == 1
+    unfiltered = client.get(root + "/insights").raise_for_status().json()
+    assert unfiltered["remote_byte_count"] == sum(host["byte_count"] for host in unfiltered["remote_hosts"])
+
+
+def test_frame_length_rank_keeps_physical_ties_and_page_bounds(client, tmp_path):
+    job, ids = session(client, tmp_path)
+    with client.app.state.database.read() as c:
+        selected = MonitorScope(client.app.state.database, job, "1970-01-01T00:01:40.000000001Z", None, c)
+        window = Window(selected, c)
+        expected = c.execute(
+            "SELECT capture_id,packet_id FROM packets WHERE capture_id IN (?,?) AND time_seconds>100 "
+            "ORDER BY frame_length DESC,capture_id,packet_id LIMIT 2 OFFSET 1", ids,
+        ).fetchall()
+        assert window.frame_length_keys({ids[0]: 1, ids[1]: 2}, "desc", 2, 1) == expected

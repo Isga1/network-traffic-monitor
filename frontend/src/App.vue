@@ -14,7 +14,7 @@ import TrafficChart from "./components/TrafficChart.vue";
 import PageControls from "./components/PageControls.vue";
 import SortHeader from "./components/SortHeader.vue";
 import { checkedPage, nextSort, usePageSize, type Sort } from "./table-query";
-import { localInput, type AxisRange, type TimeRange } from "./analysis-time";
+import { localInput, trafficGrain, type AxisRange, type TimeRange } from "./analysis-time";
 import PacketExplorer from "./components/PacketExplorer.vue";
 import IpExplorer from "./components/IpExplorer.vue";
 import IpLabel from "./components/IpLabel.vue";
@@ -39,6 +39,7 @@ import {
   APIError,
   request,
   query,
+  querySignal,
   number,
   bytes,
   date,
@@ -161,6 +162,7 @@ function updateNodes(items: NodeInfo[]) {
     void switchSource("");
 }
 async function switchSource(nodeId: string) {
+  cancelAnalysis();
   const previousView = view.value;
   const generation = ++sourceGeneration,
     summary = ++summaryVersion;
@@ -420,20 +422,38 @@ function updateWindow() {
 }
 let scopeRequest = 0;
 let scopeDataVersion: number | undefined;
+let scopeController: AbortController | undefined;
+let flowController: AbortController | undefined;
+let trafficController: AbortController | undefined;
+
+function cancelAnalysis() {
+  scopeController?.abort();
+  flowController?.abort();
+  trafficController?.abort();
+}
+
+function monitorSummary(id = selectedId.value) {
+  return analysisRoot(id) + query({ ...timeParams(), light: "true" });
+}
+
 async function refreshScope(automatic = false, resetPage = false) {
   if (analysisKind.value !== "monitor" || !selectedId.value || captureLoading.value) return;
   if (automatic && (scopeRefreshState.value !== "idle" || fixedHistory.value || brushing.value ||
     flowLoading.value || trafficLoading.value)) return;
+  scopeController?.abort();
+  scopeController = new AbortController();
+  const { signal } = scopeController;
   const generation = ++scopeRequest;
   scopeRefreshState.value = automatic ? "automatic" : "manual";
   const id = selectedId.value,
     node = sourceNodeId.value;
-  const current = () => generation === scopeRequest && id === selectedId.value &&
+  const current = () => !signal.aborted && generation === scopeRequest && id === selectedId.value &&
     node === sourceNodeId.value && view.value === "analysis";
   try {
     if (automatic && capture.value?.data_version !== undefined) {
       const version = await request<{ data_version: number; status: string }>(
         scoped(`/monitor/jobs/${id}?light=true`, node),
+        { signal: querySignal(signal) },
       );
       if (!current()) return;
       if (version.data_version === scopeDataVersion) {
@@ -442,22 +462,20 @@ async function refreshScope(automatic = false, resetPage = false) {
       }
     }
     updateWindow();
-    const result = await request<Capture>(
-      scoped(analysisRoot() + query(timeParams()), node),
-    );
-    if (!current()) return;
-    capture.value = result;
-    if (!resetPage) scopeTick.value++;
-    await Promise.all([
-      loadFlows(resetPage ? 0 : flows.value.offset, automatic),
-      ...(resetPage && fixedHistory.value && traffic.value ? [] : [
-        loadTraffic(resetPage ? 0 : traffic.value?.offset || 0, automatic),
-      ]),
-    ]);
-    if (current()) {
-      scopeDataVersion = result.data_version;
-      scopeError.value = "";
-    }
+    if (resetPage) rangeRevision.value++;
+    else scopeTick.value++;
+    const work = [request<Capture>(scoped(monitorSummary(id), node), { signal: querySignal(signal) }).then((result) => {
+      if (current()) {
+        capture.value = result;
+        scopeDataVersion = result.data_version;
+      }
+    })];
+    if (analysisTab.value === "overview") work.push(loadFlows(resetPage ? 0 : flows.value.offset, automatic));
+    if (!(resetPage && chartRange.value && traffic.value))
+      work.push(loadTraffic(resetPage ? 0 : traffic.value?.offset || 0, automatic));
+    const results = await Promise.allSettled(work);
+    const failure = results.find((result) => result.status === "rejected");
+    if (current()) scopeError.value = failure?.status === "rejected" ? message(failure.reason) : "";
   } catch (reason) {
     if (current()) scopeError.value = message(reason);
   } finally {
@@ -477,6 +495,7 @@ const historySize = usePageSize("history", 10);
 const flowSort = ref<Sort | null>(null);
 const historySort = ref<Sort | null>(null);
 const traffic = ref<TrafficPage | null>(null);
+const unfilteredFlowCount = ref<{ key: string; total: number }>();
 const filters = reactive({ ip: "", port: "", protocol: "", direction: "" });
 const appliedFilters = reactive({
   ip: "",
@@ -579,11 +598,26 @@ async function run(action: () => Promise<unknown>) {
 function timeParams() {
   return { start: appliedRange.start, end: appliedRange.end };
 }
+function rangeKey() {
+  return JSON.stringify([sourceNodeId.value, selectedId.value, appliedRange.start, appliedRange.end]);
+}
+const shownFlowCount = computed(() =>
+  capture.value?.flow_count ?? (unfilteredFlowCount.value?.key === rangeKey() ? unfilteredFlowCount.value.total : null),
+);
+let loadedFlowRange = "";
+let loadedFlowTick = -1;
+
 async function loadFlows(offset = 0, automatic = false) {
   const id = selectedId.value,
     version = ++flowVersion;
   const nodeId = sourceNodeId.value;
   if (!id) return;
+  flowController?.abort();
+  flowController = new AbortController();
+  const { signal } = flowController;
+  const key = rangeKey();
+  const tick = scopeTick.value;
+  const filter = { ...appliedFilters };
   if (!automatic) flowLoading.value = true;
   try {
     const sort = flowSort.value;
@@ -592,9 +626,10 @@ async function loadFlows(offset = 0, automatic = false) {
     const windowed = analysisKind.value === "capture" && !!(time.start || time.end || side !== "any");
     const data = await checkedPage((pageOffset) => request<Page<Flow>>(
       scoped(
-        `${analysisRoot(id)}/flows${query({ ...appliedFilters, ...time, ip_side: side === "any" ? "" : side, windowed: windowed ? "true" : "", limit: flowSize.value, offset: pageOffset, ...sort })}`,
+        `${analysisRoot(id)}/flows${query({ ...filter, ...time, ip_side: side === "any" ? "" : side, windowed: windowed ? "true" : "", limit: flowSize.value, offset: pageOffset, ...sort })}`,
         nodeId,
       ),
+      { signal: querySignal(signal) },
     ), offset, sort);
     if (
       id === selectedId.value &&
@@ -606,41 +641,76 @@ async function loadFlows(offset = 0, automatic = false) {
         throw new Error("节点版本未提供选区会话计数，请更新 Agent。");
       }
       flows.value = data;
+      loadedFlowRange = key;
+      loadedFlowTick = tick;
+      if (analysisKind.value === "monitor" && !Object.values(filter).some(Boolean))
+        unfilteredFlowCount.value = { key, total: data.total };
     }
+  } catch (reason) {
+    if (!signal.aborted) throw reason;
   } finally {
     if (version === flowVersion) flowLoading.value = false;
   }
 }
-const trafficInterval = ref(1);
+const trafficGrainOverride = ref<number | null>(null);
+const trafficInterval = computed(() => traffic.value?.interval_seconds || 1);
 async function loadTraffic(offset = 0, automatic = false) {
   const id = selectedId.value,
     version = ++trafficVersion;
   const nodeId = sourceNodeId.value;
   if (!id) return;
+  trafficController?.abort();
+  trafficController = new AbortController();
+  const { signal } = trafficController;
+  const time = chartRange.value || (analysisKind.value === "monitor" ? timeParams() : undefined);
+  const grain = trafficGrainOverride.value ?? (time ? trafficGrain(time) : capture.value?.traffic_resolutions?.[0] || 1);
+  if (traffic.value?.interval_seconds !== grain) offset = 0;
   if (!automatic) trafficLoading.value = true;
   try {
     const data = await request<TrafficPage>(
       scoped(
-        `${analysisRoot(id)}/traffic${query({ ...(chartRange.value || (analysisKind.value === "monitor" ? timeParams() : {})), direction: trafficDirection.value, limit: 3600, offset, interval_seconds: trafficInterval.value })}`,
+        `${analysisRoot(id)}/traffic${query({ ...time, direction: trafficDirection.value, limit: 3600, offset, interval_seconds: grain })}`,
         nodeId,
       ),
+      { signal: querySignal(signal) },
     );
     if (
       id === selectedId.value &&
       nodeId === sourceNodeId.value &&
       version === trafficVersion
     )
-      traffic.value = data;
+      traffic.value = { ...data, interval_seconds: data.interval_seconds ?? grain };
+  } catch (reason) {
+    if (!signal.aborted) throw reason;
   } finally {
     if (version === trafficVersion) trafficLoading.value = false;
   }
 }
+watch([view, analysisTab], ([section, tab]) => {
+  if (section !== "analysis") {
+    cancelAnalysis();
+    return;
+  }
+  if (tab !== "overview") {
+    flowController?.abort();
+    return;
+  }
+  if (capture.value && !captureLoading.value && !flowLoading.value &&
+      (loadedFlowRange !== rangeKey() || loadedFlowTick !== scopeTick.value) &&
+      (analysisKind.value === "monitor" || capture.value.metadata_available !== false))
+    void run(() => loadFlows(flows.value.offset, true));
+});
 async function selectCapture(
   id: string,
   nodeId = sourceNodeId.value,
   kind?: "capture" | "monitor",
 ) {
   const version = ++summaryVersion;
+  cancelAnalysis();
+  scopeRequest++;
+  scopeRefreshState.value = "idle";
+  scopeController = new AbortController();
+  const { signal } = scopeController;
   scopeDataVersion = undefined;
   scopeError.value = "";
   loading.value = false;
@@ -661,6 +731,9 @@ async function selectCapture(
   capture.value = null;
   traffic.value = null;
   chartRange.value = null;
+  loadedFlowRange = "";
+  unfilteredFlowCount.value = undefined;
+  trafficGrainOverride.value = null;
   brushing.value = false;
   flowSort.value = null;
   flows.value = { items: [], total: 0, limit: 10, offset: 0 };
@@ -675,28 +748,28 @@ async function selectCapture(
   trafficDirection.value = "";
   captureLoading.value = true;
   await run(async () => {
+    const monitor = analysisKind.value === "monitor";
+    const windowQueries = monitor ? Promise.allSettled([loadFlows(), loadTraffic()]) : null;
     try {
       const data = await request<Capture>(
-        scoped(
-          analysisRoot(id) +
-            (analysisKind.value === "monitor" ? query(timeParams()) : ""),
-          nodeId,
-        ),
+        scoped(monitor ? monitorSummary(id) : analysisRoot(id), nodeId),
+        { signal: querySignal(signal) },
       );
-      if (version !== summaryVersion) return;
+      if (signal.aborted || version !== summaryVersion) return;
       capture.value = data;
-      trafficInterval.value = data.traffic_resolutions?.[0] || 1;
-      await Promise.all([
-        data.metadata_available === false && analysisKind.value !== "monitor"
-          ? Promise.resolve()
-          : loadFlows(),
-        data.traffic_resolutions?.length === 0
-          ? Promise.resolve()
-          : loadTraffic(),
-      ]);
-      if (version === summaryVersion) scopeDataVersion = data.data_version;
+      captureLoading.value = false;
+      if (monitor) {
+        scopeDataVersion = data.data_version;
+        const failure = (await windowQueries)?.find((result) => result.status === "rejected");
+        if (failure?.status === "rejected") throw failure.reason;
+      } else {
+        await Promise.all([
+          data.metadata_available === false ? Promise.resolve() : loadFlows(),
+          data.traffic_resolutions?.length === 0 ? Promise.resolve() : loadTraffic(),
+        ]);
+      }
     } catch (reason) {
-      if (version === summaryVersion) throw reason;
+      if (!signal.aborted && version === summaryVersion) throw reason;
     } finally {
       if (version === summaryVersion) captureLoading.value = false;
     }
@@ -742,11 +815,11 @@ async function commitSelection(selection: TimeRange) {
     windowPreset.value = "custom";
   }
   Object.assign(appliedRange, selection);
-  rangeRevision.value++;
+  if (analysisKind.value !== "monitor") rangeRevision.value++;
   await run(() =>
     analysisKind.value === "monitor"
       ? refreshScope(false, true)
-      : loadFlows(),
+      : analysisTab.value === "overview" ? loadFlows() : Promise.resolve(),
   );
 }
 function selectTimeline(selection: AxisRange) {
@@ -765,6 +838,7 @@ function panTimeline(viewport: AxisRange) {
 function interactTimeline(active: boolean) {
   brushing.value = active;
   if (active && scopeRefreshState.value === "automatic") {
+    cancelAnalysis();
     scopeRequest++;
     scopeRefreshState.value = "idle";
   }
@@ -776,7 +850,6 @@ async function changePreset() {
     return;
   }
   chartRange.value = null;
-  rangeRevision.value++;
   await refreshScope(false, true);
 }
 async function resumeLive() {
@@ -1021,6 +1094,7 @@ onMounted(async () => {
 });
 onUnmounted(() => {
   disposed = true;
+  cancelAnalysis();
   if (poll) clearInterval(poll);
   if (scopePoll) clearInterval(scopePoll);
 });
@@ -1140,7 +1214,7 @@ onUnmounted(() => {
             ></span
           >
         </div>
-        <div class="version">网络观测工作空间 <span>v0.7.6</span></div>
+        <div class="version">网络观测工作空间 <span>v0.7.7</span></div>
       </div>
     </aside>
 
@@ -1379,6 +1453,7 @@ onUnmounted(() => {
             <CoverageBanner
               v-if="capture.coverage"
               :coverage="capture.coverage"
+              :detail-path="analysisKind === 'monitor' ? scoped(analysisRoot() + '/coverage' + query(timeParams())) : undefined"
             />
             <section class="metrics" aria-label="批次摘要">
               <article class="metric-card">
@@ -1430,10 +1505,10 @@ onUnmounted(() => {
                 </div>
                 <div class="metric-value">
                   {{
-                    capture.analysis_statistics_available === false
-                      ? "仅保留 " + number(capture.flow_count)
-                      : number(capture.flow_count)
-                  }}<small>组</small>
+                    shownFlowCount == null ? "—" : capture.analysis_statistics_available === false
+                      ? "仅保留 " + number(shownFlowCount)
+                      : number(shownFlowCount)
+                  }}<small v-if="shownFlowCount != null">组</small>
                 </div>
                 <div class="metric-foot">
                   {{
@@ -1576,10 +1651,11 @@ onUnmounted(() => {
                   </div>
                   <div class="chart-controls">
                     <select
-                      v-model.number="trafficInterval"
+                      v-model="trafficGrainOverride"
                       aria-label="历史曲线粒度"
                       @change="run(() => loadTraffic())"
                     >
+                      <option :value="null">自动粒度</option>
                       <option :value="1">秒级</option>
                       <option :value="60">分钟级</option>
                       <option :value="3600">小时级</option>

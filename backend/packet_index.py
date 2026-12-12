@@ -1,12 +1,13 @@
 """Bounded-memory packet indexing, staged off the public database until commit."""
 import sqlite3
 import tempfile
+from collections import Counter
 from dataclasses import fields
 from operator import attrgetter
 from pathlib import Path
 
 from .core.analyzer import PacketRecord
-from .insights import aggregate_packets
+from .insights import MAX_FRAME_LENGTH_BINS, aggregate_packets
 
 PACKET_COLUMNS = [item.name for item in fields(PacketRecord)]
 PACKET_VALUES = attrgetter(*PACKET_COLUMNS)
@@ -24,9 +25,14 @@ class PacketStage:
         self.connection.execute("CREATE TABLE packets (" + ",".join(
             f"{name} {'INTEGER' if name in integer else 'TEXT'}" for name in PACKET_COLUMNS) + ")")
         self.buffer = []
+        self.frame_lengths = Counter()
 
     def append(self, packet: PacketRecord):
         self.buffer.append(PACKET_VALUES(packet))
+        if self.frame_lengths is not None:
+            self.frame_lengths[packet.frame_length] += 1
+            if len(self.frame_lengths) > MAX_FRAME_LENGTH_BINS:
+                self.frame_lengths = None
         if len(self.buffer) >= 500:
             self.flush()
 
@@ -43,7 +49,10 @@ class PacketStage:
 
     def insights(self, capture_id, local_ips):
         self.connection.row_factory = sqlite3.Row
-        return aggregate_packets(self.connection, capture_id, "1", (), local_ips)
+        result = aggregate_packets(self.connection, capture_id, "1", (), local_ips)
+        if self.frame_lengths is not None:
+            result["frame_lengths"] = sorted(self.frame_lengths.items())
+        return result
 
     def publish(self, connection, capture_id: str, flow_ids: list[tuple[int, int]]):
         connection.execute("ATTACH DATABASE ? AS packet_stage", (str(self.path),))

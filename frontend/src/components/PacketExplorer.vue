@@ -35,6 +35,7 @@ import {
   request,
   requestBytes,
   query,
+  querySignal,
   number,
   date,
   directions,
@@ -390,6 +391,8 @@ let version = 0,
   disposed = false;
 let retry: ReturnType<typeof setTimeout> | undefined;
 let controller: AbortController | undefined;
+let listController: AbortController | undefined;
+let listPending = false;
 const message = (reason: unknown) =>
   reason instanceof Error ? reason.message : "查询失败，请重试";
 function endpoint(value: string, port: number | null) {
@@ -497,6 +500,10 @@ async function choose(packet: PacketSummary) {
 }
 async function load(offset = 0, preserve = false) {
   const current = ++version;
+  listController?.abort();
+  listController = new AbortController();
+  const signal = querySignal(listController.signal);
+  listPending = true;
   if (retry) clearTimeout(retry);
   if (!preserve) {
     busy.value = true;
@@ -511,6 +518,7 @@ async function load(offset = 0, preserve = false) {
       ? { items: [], total: 0, limit: size.value, offset: 0 }
       : await checkedPage((pageOffset) => request<Page<PacketSummary>>(
         `${props.apiPrefix}${props.queryBase || "/captures/" + props.capture.capture_id}/packets${query({ ...applied, ...time, ip_side: applied.ip === props.scopeIp ? props.scopeIpSide : "", limit: size.value, offset: pageOffset, ...sort })}`,
+        { signal },
       ), offset, sort);
     if (current !== version || disposed) return;
     error.value = "";
@@ -560,7 +568,10 @@ async function load(offset = 0, preserve = false) {
       error.value = message(reason);
     }
   } finally {
-    if (current === version) busy.value = false;
+    if (current === version) {
+      busy.value = false;
+      listPending = false;
+    }
   }
 }
 async function sortPackets(key?: string) {
@@ -644,6 +655,7 @@ onMounted(() => void loadColorSettings());
 onUnmounted(() => {
   disposed = true;
   version++;
+  listController?.abort();
   resetSelection();
   resetExportSelection();
   if (retry) clearTimeout(retry);
@@ -655,7 +667,7 @@ watch(
       resetExportSelection();
       void load(0, true);
     }
-    else if (!busy.value) void load(packets.value.offset, true);
+    else if (!listPending) void load(packets.value.offset, true);
   },
 );
 </script>

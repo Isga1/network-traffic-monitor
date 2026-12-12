@@ -9,6 +9,7 @@ from .models import Direction
 from .packet_api import packet_boundary
 
 CATEGORY_ORDER = ('DNS', 'HTTP', 'QUIC', 'TLS', 'TCP', 'UDP', 'ICMP', 'ARP', 'OTHER', 'UNKNOWN')
+MAX_FRAME_LENGTH_BINS = 4096
 
 
 def classify_stack(protocols):
@@ -64,11 +65,22 @@ def aggregate_packets(connection, capture_id, where='capture_id=?', parameters=N
 def save_insights(connection, capture_id, summary=None):
     if summary is None:
         summary = aggregate_packets(connection, capture_id)
+        lengths = frame_length_counts(connection, capture_id)
+        if lengths is not None:
+            summary['frame_lengths'] = lengths
     capture = connection.execute('SELECT total_packet_count,total_byte_count FROM captures WHERE id=?', (capture_id,)).fetchone()
     if (summary['total_packet_count'], summary['total_byte_count']) != tuple(capture):
         raise ValueError('Packet index and capture totals differ; refusing incomplete distribution')
     connection.execute('INSERT OR REPLACE INTO capture_insights VALUES (?,?)', (capture_id, json.dumps(summary, ensure_ascii=False)))
     return summary
+
+
+def frame_length_counts(connection, capture_id):
+    rows = connection.execute(
+        "SELECT frame_length,COUNT(*) FROM packets WHERE capture_id=? GROUP BY frame_length LIMIT ?",
+        (capture_id, MAX_FRAME_LENGTH_BINS + 1),
+    ).fetchall()
+    return [tuple(row) for row in rows] if len(rows) <= MAX_FRAME_LENGTH_BINS else None
 
 
 def ensure_saved_insights(connection, capture_id):
@@ -135,6 +147,7 @@ def create_insights_router(database, completed_capture):
                     raise APIError(409 if capture['packet_index_status'] in ('pending','indexing') else 410,
                                    'INSIGHTS_UNAVAILABLE', '该历史批次尚无协议分布；需要原包及完整逐包索引才能补建')
                 result = json.loads(saved['summary_json'])
+                result.pop('frame_lengths', None)
         column = 'packet_count' if metric == 'packets' else 'byte_count'
         hierarchy = protocol_hierarchy(result['protocol_stacks'])
         top_hosts = sorted(result['remote_hosts'], key=lambda row: (-row[column], row['name']))[:top_n]

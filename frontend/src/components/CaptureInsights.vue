@@ -7,6 +7,7 @@ import {
   bytes,
   number,
   query,
+  querySignal,
   request,
   directions,
   type CaptureInsights,
@@ -26,7 +27,7 @@ const props = withDefaults(
 );
 watch(() => [props.refreshTick, props.rangeRevision], ([, revision], [, before]) => {
   if (revision !== before) void load(true);
-  else if (props.queryBase && !busy.value) void load(true);
+  else if (props.queryBase && !pending) void load(true);
 });
 const data = ref<CaptureInsights | null>(null),
   busy = ref(false),
@@ -46,11 +47,13 @@ const filters = reactive({
   applied = reactive({ ...filters });
 let generation = 0,
   disposed = false,
+  pending = false,
   controller: AbortController | undefined;
 async function load(preserve = false) {
   const version = ++generation;
   controller?.abort();
   controller = new AbortController();
+  pending = true;
   if (!preserve) {
     busy.value = true;
     error.value = "";
@@ -64,10 +67,7 @@ async function load(preserve = false) {
     const result = await request<CaptureInsights>(
       `${props.apiPrefix}${props.queryBase || "/captures/" + props.captureId}/insights${query({ ...applied, ...time, metric: metric.value, top_n: topN.value })}`,
       {
-        signal: AbortSignal.any([
-          controller.signal,
-          AbortSignal.timeout(30000),
-        ]),
+        signal: querySignal(controller.signal),
       },
     );
     if (version === generation && !disposed) {
@@ -78,7 +78,10 @@ async function load(preserve = false) {
     if (version === generation && !disposed)
       error.value = reason instanceof Error ? reason.message : "统计查询失败";
   } finally {
-    if (version === generation && !disposed) busy.value = false;
+    if (version === generation && !disposed) {
+      busy.value = false;
+      pending = false;
+    }
   }
 }
 function apply(reset = false) {

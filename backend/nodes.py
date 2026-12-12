@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 
 import httpx
 from fastapi import APIRouter, Request, Response, Query
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl
 
 from .http_utils import APIError, utc
@@ -21,6 +22,7 @@ from .detection import DetectionRule, EvaluationRange
 from .exports import PacketSelection
 from .removal import BatchRemoval, CaptureSelection
 from .link import allowed
+from .analysis_query import monitor_query, relay_analysis
 
 
 class NodeBody(BaseModel):
@@ -305,7 +307,8 @@ def create_node_router(app):
 
     async def relay(node_id, request, suffix, method="GET", supplied_body=None, fields=()):
         node = app.state.gateway.get(node_id)
-        timed_list = method == "GET" and suffix in ("/captures", "/history", "/monitor/jobs")
+        analysis = monitor_query(method, suffix)
+        timed = analysis or (method == "GET" and suffix in ("/captures", "/history", "/monitor/jobs"))
         probe_ms = None
         if (
             not node["health_json"]
@@ -325,14 +328,21 @@ def create_node_router(app):
                 422, "INVALID_PARAMETER", "请求体必须是有效的 JSON"
             ) from error
         started = time.perf_counter()
-        response = await app.state.gateway.request(
+        operation = app.state.gateway.request(
             node, method, suffix, params=request.query_params.multi_items(), body=body
         )
+        response = await relay_analysis(request, operation) if analysis else await operation
         rpc_ms = (time.perf_counter() - started) * 1000
+        metrics = []
+        if timed:
+            if agent_timings := response.headers.get("server-timing"):
+                metrics.append(agent_timings)
+            metrics.append(f"agent_rpc;dur={rpc_ms:.3f}")
+            if probe_ms is not None:
+                metrics.append(f"agent_probe;dur={probe_ms:.3f}")
         if fields and response.is_success:
-            from fastapi.responses import JSONResponse
-
             try:
+                started = time.perf_counter()
                 page = response.json()
                 if isinstance(page, dict) and isinstance(page.get("items"), list):
                     def annotate_results():
@@ -343,7 +353,13 @@ def create_node_router(app):
                             annotate_page(connection, page, fields, node_id, app.state.geoip)
 
                     await asyncio.to_thread(annotate_results)
-                    return JSONResponse(page)
+                    annotated = time.perf_counter()
+                    result = JSONResponse(page)
+                    if timed:
+                        metrics.extend((f"panel_annotate;dur={(annotated - started) * 1000:.3f}",
+                                        f"panel_serialize;dur={(time.perf_counter() - annotated) * 1000:.3f}"))
+                        result.headers["Server-Timing"] = ", ".join(metrics)
+                    return result
             except (ValueError, TypeError, AttributeError):
                 raise APIError(502, "INVALID_AGENT_RESPONSE", "节点返回的查询结果格式有误") from None
         headers = {
@@ -359,12 +375,7 @@ def create_node_router(app):
                 "x-captured-length",
             )
         }
-        if timed_list:
-            metrics = [f"agent_rpc;dur={rpc_ms:.3f}"]
-            if agent_timings := response.headers.get("server-timing"):
-                metrics.insert(0, agent_timings)
-            if probe_ms is not None:
-                metrics.append(f"agent_probe;dur={probe_ms:.3f}")
+        if metrics:
             headers["Server-Timing"] = ", ".join(metrics)
         return Response(
             content=response.content, status_code=response.status_code, headers=headers

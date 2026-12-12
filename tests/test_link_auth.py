@@ -121,6 +121,39 @@ def test_rpc_correlates_concurrent_binary_timeout_disconnect_and_whitelist():
         decode_response(b"\x00\x00\xff\xffbad")
 
 
+def test_wss_disconnected_analysis_releases_agent_work():
+    async def run():
+        started, stopped = asyncio.Event(), asyncio.Event()
+
+        async def handle(_):
+            started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                stopped.set()
+
+        async def outbound(data):
+            await agent.incoming(data)
+
+        async def inbound(data):
+            await panel.incoming(data)
+
+        panel = RPCPeer(outbound, outbound, handle)
+        agent = RPCPeer(inbound, inbound, handle)
+        panel.cancel_supported = True
+        request = asyncio.create_task(panel.request("POST", f"/analysis/monitors/{uuid4()}/ips/query"))
+        await asyncio.wait_for(started.wait(), 1)
+        request.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+        await asyncio.wait_for(stopped.wait(), 1)
+        await panel.close()
+        await agent.close()
+        assert not panel.pending and not agent.analysis_tasks
+
+    asyncio.run(run())
+
+
 def test_wss_machine_auth_origin_and_admin_boundary(client):
     job = str(uuid4())
     token = "machine-only-credential-1234567890"

@@ -1,17 +1,20 @@
 """Endpoint statistics for packet windows with explicit attribution."""
 
 import json
+from copy import deepcopy
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
+from .analysis_query import run_analysis
 from .http_utils import APIError, utc
 from .ip_book import Trust, annotate_page, exact_ip, trust_filter
 from .packet_api import packet_boundary
 from .query_order import order_sql, sort_echo
-from .workspace import MonitorScope
+from .monitor_stats import Window, captures_in
+from .workspace import MonitorScope, metadata_ready
 
 
 class AddressFilter(BaseModel):
@@ -127,6 +130,205 @@ def aggregate_ips(connection, where, values, local_ips, body):
     }
 
 
+def ip_filters(body):
+    filters, args = ["ip IS NOT NULL"], []
+    if body.ip:
+        filters.append("ip=?")
+        args.append(exact_ip(body.ip))
+    if body.address_filter:
+        addresses = sorted({exact_ip(ip) for ip in body.address_filter.addresses})
+        if addresses:
+            operator = "IN" if body.address_filter.mode == "include" else "NOT IN"
+            filters.append(f"ip {operator} ({','.join('?' for _ in addresses)})")
+            args.extend(addresses)
+        elif body.address_filter.mode == "include":
+            filters.append("0")
+    return filters, args
+
+
+def packet_ip_groups(window, ids, only_unclassified=False):
+    fields = "flow_id,source_ip,destination_ip,time_seconds,time_nanoseconds,frame_length,direction"
+    if only_unclassified:
+        where, args = captures_in(ids)
+        source = f"SELECT {fields} FROM packets WHERE {where} AND flow_id IS NULL"
+    else:
+        source, args = window.packet_sources(ids, columns=fields)
+    return f"""
+        SELECT flow_id,source_ip,destination_ip,MIN(time_seconds+time_nanoseconds/1e9) AS first_seen,
+            MAX(time_seconds+time_nanoseconds/1e9) AS last_seen,COUNT(*) AS packet_count,SUM(frame_length) AS byte_count,
+            SUM(direction='inbound') AS inbound_packets,SUM(direction='outbound') AS outbound_packets,
+            SUM(CASE WHEN direction='inbound' THEN frame_length ELSE 0 END) AS inbound_bytes,
+            SUM(CASE WHEN direction='outbound' THEN frame_length ELSE 0 END) AS outbound_bytes,
+            SUM(direction='unknown') AS unknown_packets,1 AS exact_seen
+        FROM ({source}) GROUP BY flow_id,source_ip,destination_ip
+    """, args
+
+
+def ip_window_groups(window, view, deferred_times):
+    c, timing = window.c, window.timing
+    bidirectional = view in ("remote", "endpoints")
+    use_flows = bidirectional or deferred_times
+    partial = window.edges if use_flows else list(window.captures)
+    if use_flows and window.whole:
+        where, args = captures_in(window.whole)
+        locals_unchanged = all(window.captures[cid]["local_ips"] == window.scope.job["local_ips"] for cid in window.whole)
+        locals_sql = "?" if locals_unchanged else "c.local_ips"
+        source = f"(SELECT * FROM flows WHERE {where}) f"
+        if not locals_unchanged:
+            source += " JOIN captures c ON c.id=f.capture_id"
+        arguments = [window.scope.job["local_ips"]] * 2 + args if locals_unchanged else args
+        if bidirectional:
+            project = """
+                SELECT id AS flow_id,a_ip AS source_ip,b_ip AS destination_ip,start_time AS first_seen,end_time AS last_seen,
+                    a_to_b_packets+b_to_a_packets AS packet_count,a_to_b_bytes+b_to_a_bytes AS byte_count,
+                    CASE WHEN a_local=b_local THEN 0 WHEN a_local THEN b_to_a_packets ELSE a_to_b_packets END AS inbound_packets,
+                    CASE WHEN a_local=b_local THEN 0 WHEN a_local THEN a_to_b_packets ELSE b_to_a_packets END AS outbound_packets,
+                    CASE WHEN a_local=b_local THEN 0 WHEN a_local THEN b_to_a_bytes ELSE a_to_b_bytes END AS inbound_bytes,
+                    CASE WHEN a_local=b_local THEN 0 WHEN a_local THEN a_to_b_bytes ELSE b_to_a_bytes END AS outbound_bytes,
+                    CASE WHEN a_local=b_local THEN a_to_b_packets+b_to_a_packets ELSE 0 END AS unknown_packets,1 AS exact_seen
+                FROM records"""
+        else:
+            project = """, oriented AS (
+                    SELECT id AS flow_id,a_ip AS source_ip,b_ip AS destination_ip,start_time AS first_seen,end_time AS last_seen,
+                        a_to_b_packets AS packet_count,a_to_b_bytes AS byte_count,a_local AS src_local,b_local AS dst_local,
+                        b_to_a_packets=0 AS exact_seen FROM records WHERE a_to_b_packets>0
+                    UNION ALL
+                    SELECT id,b_ip,a_ip,start_time,end_time,b_to_a_packets,b_to_a_bytes,b_local,a_local,
+                        a_to_b_packets=0 FROM records WHERE b_to_a_packets>0
+                )
+                SELECT flow_id,source_ip,destination_ip,first_seen,last_seen,packet_count,byte_count,
+                    CASE WHEN src_local=0 AND dst_local=1 THEN packet_count ELSE 0 END AS inbound_packets,
+                    CASE WHEN src_local=1 AND dst_local=0 THEN packet_count ELSE 0 END AS outbound_packets,
+                    CASE WHEN src_local=0 AND dst_local=1 THEN byte_count ELSE 0 END AS inbound_bytes,
+                    CASE WHEN src_local=1 AND dst_local=0 THEN byte_count ELSE 0 END AS outbound_bytes,
+                    CASE WHEN src_local=dst_local THEN packet_count ELSE 0 END AS unknown_packets,exact_seen
+                FROM oriented"""
+        with timing.measure("aggregate"):
+            c.execute(f"""CREATE TEMP TABLE ip_groups AS
+                WITH records AS MATERIALIZED (
+                    SELECT f.*,(f.a_ip IN (SELECT value FROM json_each({locals_sql}))) AS a_local,
+                        (f.b_ip IN (SELECT value FROM json_each({locals_sql}))) AS b_local
+                    FROM {source}
+                )
+                {project}""", arguments)
+        with timing.measure("scan"):
+            # Non-transport frames are absent from flows. The flow index
+            # restricts this query to the NULL slice of each complete capture.
+            unclassified = [cid for cid in window.whole
+                            if window.captures[cid]["total_packet_count"] != window.captures[cid]["analyzed_packet_count"]]
+            if unclassified:
+                sql, values = packet_ip_groups(window, unclassified, only_unclassified=True)
+                c.execute("INSERT INTO ip_groups " + sql, values)
+            if partial:
+                sql, values = packet_ip_groups(window, partial)
+                c.execute("INSERT INTO ip_groups " + sql, values)
+    else:
+        with timing.measure("scan"):
+            for offset in range(0, max(1, len(partial)), 64):
+                sql, values = packet_ip_groups(window, partial[offset:offset + 64])
+                command = "INSERT INTO ip_groups " if offset else "CREATE TEMP TABLE ip_groups AS "
+                c.execute(command + sql, values)
+
+
+def endpoint_time(c, endpoint, ip, first):
+    stamp, order, extreme = ("first_seen", "ASC", "MIN") if first else ("last_seen", "DESC", "MAX")
+    best = None
+    # Flow extrema bound either endpoint direction. Probe only the flows
+    # whose bounds can still affect the returned row.
+    for flow, bound, exact in c.execute(f"""
+        SELECT flow_id,{stamp},exact_seen FROM ip_attributed WHERE ip=? ORDER BY {stamp} {order}
+    """, (ip,)):
+        if best is not None and (bound >= best if first else bound <= best):
+            break
+        value = bound if exact else c.execute(f"""
+            SELECT {extreme}(time_seconds+time_nanoseconds/1e9) FROM packets
+            WHERE capture_id=(SELECT capture_id FROM flows WHERE id=?) AND flow_id=? AND {endpoint}=?
+        """, (flow, flow, ip)).fetchone()[0]
+        if value is not None and (best is None or (value < best if first else value > best)):
+            best = value
+    return utc(best)
+
+
+def monitor_ip_page(window, body):
+    c, timing, cache = window.c, window.timing, window.cache
+    filters, args = ip_filters(body)
+    key = window.key("ip_page", tuple(filters), tuple(args), body.view, body.min_flows, body.min_packets, body.min_bytes,
+                     body.sort, body.order, body.limit, body.offset)
+    if (cached := cache.get(key, timing)) is not None:
+        return cached
+    deferred_times = body.view in ("source", "destination") and body.sort not in ("first_seen", "last_seen")
+    ip_window_groups(window, body.view, deferred_times)
+    attribution_args = []
+    if body.view == "remote":
+        ips = ",".join("?" for _ in window.local_ips)
+        attribution = f"""CASE
+            WHEN source_ip IN ({ips}) AND destination_ip NOT IN ({ips}) THEN destination_ip
+            WHEN destination_ip IN ({ips}) AND source_ip NOT IN ({ips}) THEN source_ip END""" if ips else "NULL"
+        attribution_args = window.local_ips * 4
+    elif body.view == "destination":
+        attribution = "destination_ip"
+    else:
+        attribution = "source_ip"
+    with timing.measure("aggregate"):
+        c.execute(f"CREATE TEMP TABLE ip_attributed AS SELECT *,{attribution} AS ip FROM ip_groups", attribution_args)
+    with timing.measure("count"):
+        no_ip = "ip IS NULL"
+        if body.view == "endpoints":
+            no_ip += " AND destination_ip IS NULL"
+        packets, unassigned = c.execute(
+            f"SELECT COALESCE(SUM(packet_count),0),COALESCE(SUM(CASE WHEN {no_ip} THEN packet_count ELSE 0 END),0) FROM ip_attributed"
+        ).fetchone()
+    endpoints = "SELECT * FROM ip_attributed"
+    if body.view == "endpoints":
+        endpoints += """ UNION ALL SELECT flow_id,source_ip,destination_ip,first_seen,last_seen,packet_count,byte_count,
+                          inbound_packets,outbound_packets,inbound_bytes,outbound_bytes,unknown_packets,exact_seen,destination_ip
+                         FROM ip_attributed WHERE destination_ip IS NOT source_ip"""
+    additive = ("packet_count", "byte_count", "inbound_packets", "outbound_packets",
+                "inbound_bytes", "outbound_bytes", "unknown_packets")
+    sum_counts = ",".join(f"SUM({field}) AS {field}" for field in additive)
+    with timing.measure("aggregate"):
+        c.execute(f"""
+            CREATE TEMP TABLE ip_results AS
+            WITH per_flow AS (
+                SELECT ip,f.protocol,f.a_ip,f.a_port,f.b_ip,f.b_port,
+                    MIN(e.first_seen) AS first_seen,MAX(e.last_seen) AS last_seen,{sum_counts}
+                FROM ({endpoints}) e LEFT JOIN flows f ON f.id=e.flow_id
+                WHERE {" AND ".join(filters)} GROUP BY ip,f.protocol,f.a_ip,f.a_port,f.b_ip,f.b_port
+            )
+            SELECT ip,MIN(first_seen) AS first_seen,MAX(last_seen) AS last_seen,
+                   {sum_counts},COUNT(protocol) AS flow_count
+            FROM per_flow GROUP BY ip
+        """, args)
+    minimums, values = [], []
+    for field, value in (("flow_count", body.min_flows), ("packet_count", body.min_packets), ("byte_count", body.min_bytes)):
+        if value is not None:
+            minimums.append(f"{field}>=?")
+            values.append(value)
+    where = " WHERE " + " AND ".join(minimums) if minimums else ""
+    order = order_sql(SORT, body.sort, body.order, "byte_count DESC,ip_key(ip),ip", "ip_key(ip),ip")
+    with timing.measure("count"):
+        total = c.execute("SELECT COUNT(*) FROM ip_results" + where, values).fetchone()[0]
+    with timing.measure("sort"):
+        rows = c.execute(
+            f"SELECT * FROM ip_results{where} ORDER BY {order} LIMIT ? OFFSET ?",
+            (*values, body.limit, body.offset),
+        ).fetchall() if body.offset < total else []
+    items = [dict(row, first_seen=utc(row["first_seen"]), last_seen=utc(row["last_seen"]), local=row["ip"] in window.local_ips)
+             for row in rows]
+    if deferred_times and items:
+        with timing.measure("scan"):
+            c.execute("CREATE INDEX temp.ip_attributed_by_ip ON ip_attributed(ip)")
+            endpoint = "source_ip" if body.view == "source" else "destination_ip"
+            for item in items:
+                item["first_seen"] = endpoint_time(c, endpoint, item["ip"], first=True)
+                item["last_seen"] = endpoint_time(c, endpoint, item["ip"], first=False)
+    return cache.put(key, {
+        "items": items, "total": total, "limit": body.limit, "offset": body.offset,
+        "window_packets": packets, "unassigned_packets": unassigned, "view": body.view,
+        **sort_echo(body.sort, body.order),
+    })
+
+
 def create_ip_router(app, completed_capture):
     db, settings = app.state.database, app.state.settings
     router = APIRouter(prefix="/api/v1", tags=["IP 维度统计"])
@@ -161,15 +363,19 @@ def create_ip_router(app, completed_capture):
             return result(c, " AND ".join(clauses), params, json.loads(capture["local_ips"]), body)
 
     @router.post("/analysis/monitors/{job_id}/ips/query")
-    def monitor_ips(job_id: UUID, body: IPQuery):
-        with db.read() as c:
-            scope = MonitorScope(db, job_id, body.start, body.end, c)
-            if scope.segments and not any(
-                row["metadata_available"] and row["packet_index_status"] == "ready" for row in scope.segments
-            ):
-                raise APIError(410, "IP_METADATA_UNAVAILABLE", "选区仅有汇总或元数据已过期，无法计算 IP 统计")
-            where, args = scope.packet_where()
-            return result(c, where, args, json.loads(scope.job["local_ips"]), body,
-                          coverage=scope.coverage(), data_version=scope.job["data_version"])
+    async def monitor_ips(job_id: UUID, body: IPQuery, request: Request):
+        def query(cancelled, timing):
+            with db.read(cancelled) as c:
+                scope = MonitorScope(db, job_id, body.start, body.end, c, timing)
+                if scope.segments and not any(metadata_ready(row) for row in scope.segments):
+                    raise APIError(410, "IP_METADATA_UNAVAILABLE", "选区仅有汇总或元数据已过期，无法计算 IP 统计")
+                page = monitor_ip_page(Window(scope, c), resolve(c, body))
+                if settings.mode == "panel":
+                    with timing.measure("annotate"):
+                        page = annotate_page(c, deepcopy(page), ("ip",), geoip=app.state.geoip)
+                result = {**page, "coverage": scope.coverage(), "data_version": scope.job["data_version"]}
+            return timing.response(result)
+
+        return await run_analysis(request, query)
 
     return router

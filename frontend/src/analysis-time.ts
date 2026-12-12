@@ -12,3 +12,10 @@ export function intersectRanges(scope: TimeRange | undefined, filter: TimeRange)
   const [end = ""] = [scope?.end || "", filter.end].filter(Boolean).sort();
   return { start, end };
 }
+
+export function trafficGrain(range: TimeRange): number {
+  const seconds = (Date.parse(range.end) - Date.parse(range.start)) / 1000;
+  if (seconds > 3600 * 60) return 3600;
+  if (seconds > 3600) return 60;
+  return 1;
+}

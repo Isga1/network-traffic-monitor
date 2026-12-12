@@ -108,6 +108,13 @@ def test_history_proxy_timing_and_monitor_job_list_use_only_selected_node(networ
     detailed = panel.get(root_a + "/monitor/jobs/" + identifiers[0]).json()
     assert detailed["events"][0]["message"] == "fixture" and "performance" in detailed
     assert panel.get(root_b + "/monitor/jobs/" + identifiers[0]).status_code == 404
+    workspace = root_a + "/analysis/monitors/" + identifiers[0]
+    for method, route in (("GET", ""), ("GET", "/flows"), ("GET", "/packets"), ("GET", "/insights"),
+                          ("GET", "/traffic"), ("POST", "/ips/query")):
+        response = panel.request(method, workspace + route, **({"json": {}} if method == "POST" else {}))
+        assert response.status_code == 200, response.text
+        assert all(metric + ";dur=" in response.headers["Server-Timing"] for metric in
+                   ("segments", "coverage", "serialize", "agent_rpc"))
 
 
 def test_node_credentials_rotation_and_safe_registry(network):

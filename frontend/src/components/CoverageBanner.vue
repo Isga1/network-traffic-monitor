@@ -1,7 +1,27 @@
 <script setup lang="ts">
+import { computed, onUnmounted, ref, watch } from "vue";
 import type { AnalysisCoverage } from "../api";
-import { date } from "../api";
-defineProps<{ coverage: AnalysisCoverage }>();
+import { date, querySignal, request } from "../api";
+const props = defineProps<{ coverage: AnalysisCoverage; detailPath?: string }>();
+const expanded = ref(false), detail = ref<AnalysisCoverage>(), problem = ref("");
+const visible = computed(() => detail.value || props.coverage);
+const gaps = computed(() => props.coverage.gap_count ?? props.coverage.gaps.length);
+let controller: AbortController | undefined;
+
+watch(() => [expanded.value, props.detailPath] as const, async ([open, path]) => {
+  controller?.abort();
+  if (!open || !path || props.coverage.detail_included !== false) return;
+  problem.value = "";
+  controller = new AbortController();
+  const { signal } = controller;
+  try {
+    const result = await request<AnalysisCoverage>(path, { signal: querySignal(signal) });
+    if (!signal.aborted) detail.value = result;
+  } catch (reason) {
+    if (!signal.aborted) problem.value = reason instanceof Error ? reason.message : "缺口查询失败";
+  }
+});
+onUnmounted(() => controller?.abort());
 </script>
 <template>
   <section class="panel coverage-panel" aria-label="数据覆盖与保留">
@@ -19,19 +39,24 @@ defineProps<{ coverage: AnalysisCoverage }>();
       该范围内部分逐包元数据不可用；列表和会话只显示仍可查询的内容，聚合按自身保留目标提供。
     </p>
     <p v-if="coverage.totals_from_aggregates" class="muted">
-      总量使用仍保留的最细聚合粒度；时间边界以聚合桶为准。
+      部分总量来自已保留的分段统计，能精确覆盖选区的聚合计入总量。
     </p>
     <p v-if="coverage.totals_available === false" class="notice warning">
       该范围的完整总量不可用；聚合保留情况或时间边界不足以给出精确值。
     </p>
-    <details v-if="coverage.unavailable_count || coverage.gaps.length">
+    <details
+      v-if="(coverage.unavailable_count || gaps) && (detailPath || coverage.detail_included !== false)"
+      @toggle="expanded = ($event.target as HTMLDetailsElement).open"
+    >
       <summary>
         查看缺口和不可用范围（{{ coverage.unavailable_count }} 项数据范围 /
-        {{ coverage.gaps.length }} 个采集缺口）
+        {{ gaps }} 个采集缺口）
       </summary>
-      <ul>
+      <p v-if="problem" class="notice error">{{ problem }}</p>
+      <p v-else-if="expanded && !detail && coverage.detail_included === false" role="status">正在查询缺口与留存明细…</p>
+      <ul v-else>
         <li
-          v-for="(item, i) in coverage.unavailable_ranges.slice(0, 20)"
+          v-for="(item, i) in visible.unavailable_ranges.slice(0, 20)"
           :key="i"
         >
           {{ date(item.start) }} — {{ date(item.end) }} ·
@@ -43,7 +68,7 @@ defineProps<{ coverage: AnalysisCoverage }>();
                 : "包元数据"
           }}不可用
         </li>
-        <li v-for="gap in coverage.gaps" :key="gap.id">
+        <li v-for="gap in visible.gaps" :key="gap.id">
           {{ date(gap.started_at) }} —
           {{ gap.ended_at ? date(gap.ended_at) : "尚未结束" }} ·
           {{ gap.message }}

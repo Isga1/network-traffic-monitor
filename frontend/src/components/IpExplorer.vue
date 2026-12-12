@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { reactive, ref, watch } from "vue";
-import { APIError, bytes, date, number, request, type IPStats, type Page, type Trust } from "../api";
+import { onUnmounted, reactive, ref, watch } from "vue";
+import { APIError, bytes, date, number, querySignal, request, type IPStats, type Page, type Trust } from "../api";
 import type { TimeRange } from "../analysis-time";
 import { checkedPage, nextSort, usePageSize, type Sort } from "../table-query";
 import IpLabel from "./IpLabel.vue";
@@ -20,12 +20,19 @@ const sort = ref<Sort | null>(null);
 const size = usePageSize("ips", 20);
 const busy = ref(false), error = ref("");
 let generation = 0;
+let controller: AbortController | undefined;
+let pending = false;
 async function load(offset = 0, automatic = false) {
   const current = ++generation;
+  controller?.abort();
+  controller = new AbortController();
+  const signal = querySignal(controller.signal);
+  pending = true;
   if (!automatic) busy.value = true;
   try {
     const selection = sort.value;
     const data = await checkedPage((pageOffset) => request<Result>(props.root + "/ips/query", {
+      signal,
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ view: view.value, ip: applied.ip || null, trust: applied.trust || null,
         min_flows: applied.min_flows || null, min_packets: applied.min_packets || null, min_bytes: applied.min_bytes || null,
@@ -43,7 +50,10 @@ async function load(offset = 0, automatic = false) {
       : reason instanceof Error ? reason.message : "IP 统计查询失败";
     if (reason instanceof APIError && reason.status === 410) page.value = undefined;
   } finally {
-    if (current === generation) busy.value = false;
+    if (current === generation) {
+      busy.value = false;
+      pending = false;
+    }
   }
 }
 function apply() {
@@ -58,10 +68,20 @@ function drill(ip: string, target: "overview" | "packets") {
   emit("drill", ip, target, view.value === "endpoints" ? "any" : view.value);
 }
 watch(() => [props.active, props.root, props.tick, props.revision] as const, ([active, root, , revision], old) => {
-  if (!active) return;
+  if (!active) {
+    generation++;
+    controller?.abort();
+    pending = busy.value = false;
+    return;
+  }
+  if (pending && old?.[0] && old[1] === root && old[3] === revision) return;
   if (!old || old[1] !== root) page.value = undefined;
   void load(old?.[3] === revision ? (page.value?.offset ?? 0) : 0, !!page.value);
 }, { immediate: true });
+onUnmounted(() => {
+  generation++;
+  controller?.abort();
+});
 </script>
 <template>
   <section class="panel ip-explorer">

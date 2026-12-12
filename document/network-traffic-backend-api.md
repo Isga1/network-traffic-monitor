@@ -175,6 +175,12 @@ storage.usage.metadata_accounting 明确区分 table_pages 与 database_active_p
 
 统一摘要的 analysis_kind=monitor、monitor_status、coverage 与 analysis_statistics_available 明确区分任务状态和可查询层级。元数据部分过期时，列表/会话仅统计仍可查询记录；总包/字节数可回退到各段仍保留的最细聚合。若聚合也缺失或边界无法由粗粒度精确表达，coverage.totals_available=false，界面显示不可用；不把保留期外的未知值称为零。聚合口径由 totals_from_aggregates 与 aggregate_boundary_uncertain 声明。历史摘要是全任务范围，分析页最近窗口是当前范围，两者可以不同。
 
+从 0.7.7 起，分析摘要支持 `light=true`。该模式返回选区的帧总量与覆盖摘要，`flow_count` 在当前选区已有精确缓存时返回，其他情况返回 `null`。默认摘要继续返回精确去重会话数。列表的 `coverage` 含 `gap_count`、`unavailable_count` 和 `detail_included=false`。使用同一 `start` 和 `end` 请求 `/analysis/monitors/{job_id}/coverage` 获取缺口和不可用区间明细。默认完整摘要仍内联这些明细。
+
+选区帧总量优先使用完整分段保存的原始帧计数，边界逐包得到精确计数。过期的边界只有在保留桶能精确表达完整帧口径时才计入。若选区总量无法完整计算，响应中的数值是已知部分，`totals_count_basis=known_captured_frames` 与 `coverage.totals_available=false` 明示该状态。`traffic` 保持曲线的桶粒度与已分析报文口径。
+
+六条分析接口通过 `Server-Timing` 报告本次实际执行的 `segments`、`coverage`、`scan`、`aggregate`、`count`、`sort` 和 `serialize`。节点代理追加 `agent_rpc`，涉及地址簿时另记 Panel 的注释和序列化耗时。查询缓存命中时标记 `cache`。阶段定义见 [P2.2.6 交付](p226-delivery.md)。
+
 WSS RPC 使用 UUID 请求 ID 关联双向并发请求。JSON 请求字段为 type=request、id、method、path、params（键值对数组）、body。响应为二进制帧：4 字节大端 JSON 头长度、JSON 头（id/status/白名单 headers）、原始响应 body。最大 body 32 MiB，每端最多 16 个待响应请求、8 个正在执行请求；心跳 10 秒、WebSocket ping 15 秒，读取超时 45 秒，重连按 1–30 秒退避并加抖动。命令默认 3 秒、查询默认 45 秒，可按现有节点超时设置调整。断线会结束待响应请求，后台任务仍由 Agent 本地管理；创建请求超时后沿用业务 request_id 重试。
 
 接口白名单在 backend/link.py 双端检查；不转发登录、节点登记或任意路径。令牌轮换使用既有持久化日志，WSS 在新凭据提交后重连；响应丢失时可凭待完成凭据核实并恢复。删除节点会关闭通道。Panel 必须单进程运行；持久连接与 Hub 不跨进程共享。

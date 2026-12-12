@@ -92,7 +92,7 @@ export interface Capture {
   skipped_packet_count: number;
   total_byte_count: number;
   analyzed_byte_count: number;
-  flow_count: number;
+  flow_count: number | null;
   alert_count: number;
 }
 export interface HistoryCapture extends Omit<Capture, "analyzed_packet_count" | "analyzed_byte_count" | "skipped_packet_count" | "flow_count"> {
@@ -126,6 +126,8 @@ export interface AnalysisCoverage {
     reason: string;
   }[];
   unavailable_count: number;
+  gap_count?: number;
+  detail_included?: boolean;
   gaps: {
     id: number;
     started_at: string | null;
@@ -290,6 +292,7 @@ export async function requestBytes(
   return new Uint8Array(await response.arrayBuffer());
 }
 export interface TrafficPage extends Page<TrafficPoint> {
+  interval_seconds?: number;
   coverage_start: string | null;
   coverage_end: string | null;
 }
@@ -401,6 +404,7 @@ export async function request<T>(
   });
   return (await (await checked(response)).json()) as T;
 }
+export const querySignal = (signal: AbortSignal) => AbortSignal.any([signal, AbortSignal.timeout(30000)]);
 export async function requestArchive(path: string, body: unknown): Promise<Blob> {
   const response = await checked(await fetch(`/api/v1${path}`, {
     method: "POST",

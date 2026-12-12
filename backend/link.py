@@ -13,6 +13,7 @@ from uuid import UUID, uuid4
 import httpx
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
+from .analysis_query import monitor_query
 from .http_utils import APIError
 
 MAX_BODY = 32 * 1024**2
@@ -104,6 +105,8 @@ class RPCPeer:
         self.send_text, self.send_bytes, self.handler = send_text, send_bytes, handler
         self.pending = {}
         self.tasks = set()
+        self.analysis_tasks = {}
+        self.cancel_supported = False
         self.write_lock = asyncio.Lock()
         self.closed = False
 
@@ -131,12 +134,18 @@ class RPCPeer:
                 }
             )
             return await asyncio.wait_for(future, timeout)
+        except asyncio.CancelledError:
+            future.cancel()
+            raise
         except asyncio.TimeoutError as error:
             raise APIError(
                 504, "NODE_TIMEOUT", "节点请求超时；采集重试请沿用原 request_id"
             ) from error
         finally:
             self.pending.pop(request_id, None)
+            if future.cancelled() and self.cancel_supported and monitor_query(method, path):
+                with suppress(Exception):
+                    await asyncio.wait_for(self.send_json({"type": "cancel", "id": request_id}), .25)
 
     async def incoming(self, message):
         if isinstance(message, bytes):
@@ -153,6 +162,11 @@ class RPCPeer:
             return
         if item.get("type") == "pong":
             return
+        if item.get("type") == "cancel":
+            UUID(item["id"])
+            if task := self.analysis_tasks.get(item["id"]):
+                task.cancel()
+            return
         if item.get("type") != "request":
             raise ValueError("Unknown message type")
         UUID(item["id"])
@@ -165,9 +179,20 @@ class RPCPeer:
                 ),
             )
             return
+        cancellable = monitor_query(item.get("method"), item.get("path", ""))
+        if item["id"] in self.analysis_tasks:
+            raise ValueError("Duplicate analysis request ID")
         task = asyncio.create_task(self.dispatch(item))
         self.tasks.add(task)
-        task.add_done_callback(self.tasks.discard)
+        if cancellable:
+            self.analysis_tasks[item["id"]] = task
+
+        def release(completed):
+            self.tasks.discard(completed)
+            if cancellable:
+                self.analysis_tasks.pop(item["id"], None)
+
+        task.add_done_callback(release)
 
     async def dispatch(self, item):
         try:
@@ -207,6 +232,7 @@ class RPCPeer:
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
+        self.analysis_tasks.clear()
 
 
 class LinkHub:
@@ -283,6 +309,7 @@ def create_link_router(app):
         async def handler(item):
             if item.get("method") != "GET" or item.get("path") != "/link/status":
                 raise APIError(403, "RPC_PATH_DENIED", "机器身份不能访问面板管理接口")
+            peer.cancel_supported = (item.get("body") or {}).get("cancel_queries") is True
             with db.connect() as c:
                 c.execute(
                     "UPDATE nodes SET checked_at=?,reachability='online',health_error=NULL,agent_version=?,installation_status='online' WHERE id=?",
@@ -292,7 +319,7 @@ def create_link_router(app):
                         str(node_id),
                     ),
                 )
-            return httpx.Response(200, json={"connected": True, "version": "0.7.6"})
+            return httpx.Response(200, json={"connected": True, "version": "0.7.7"})
 
         peer = RPCPeer(ws.send_text, ws.send_bytes, handler)
         hub.connections[str(node_id)] = (ws, peer)

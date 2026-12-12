@@ -85,11 +85,19 @@ test("P2.1.1 自动刷新保留分页、物理报文定位、筛选、字段和�
   };
   let refreshes = 0, version = 1, versionChecks = 0, holdPackets = false;
   let releasePackets: (() => void) | undefined;
+  let releaseSummary: (() => void) | undefined;
   await page.route(`**/api/v1/monitor/jobs/${monitor}?light=true`, (route) => {
     versionChecks++;
     return route.fulfill({ json: { data_version: version, status: "running" } });
   });
   const packetQueries: URL[] = [];
+  const flowQueries: URL[] = [];
+  const trafficQueries: URL[] = [];
+  const cancelledPackets: URL[] = [];
+  page.on("requestfailed", (r) => {
+    const url = new URL(r.url());
+    if (url.pathname.endsWith(`${monitor}/packets`)) cancelledPackets.push(url);
+  });
   const detailPaths: string[] = [];
   page.on("request", (r) => {
     if (/\/packets\/\d+(\/bytes)?$/.test(new URL(r.url()).pathname))
@@ -113,20 +121,26 @@ test("P2.1.1 自动刷新保留分页、物理报文定位、筛选、字段和�
           offset,
           coverage,
         },
-      });
+      }).catch(() => {});
     }
-    if (suffix === "/flows" || suffix === "/traffic")
+    if (suffix === "/flows" || suffix === "/traffic") {
+      (suffix === "/flows" ? flowQueries : trafficQueries).push(url);
       return r.fulfill({
         json: { items: [], total: 0, limit: 10, offset: 0, coverage },
       });
+    }
     if (suffix === "/insights")
       return r.fulfill({
         json: { ...insights, capture_id: monitor, coverage },
       });
     refreshes++;
+    expect(url.searchParams.get("light")).toBe("true");
+    if (refreshes === 1) await new Promise<void>((resolve) => { releaseSummary = resolve; });
     return r.fulfill({ json: { ...summary, data_version: version } });
   });
   await page.goto("/");
+  await expect.poll(() => Boolean(releaseSummary) && flowQueries.length > 0 && trafficQueries.length > 0).toBe(true);
+  releaseSummary?.();
   await expect(page.getByLabel("分析时间范围")).toHaveValue("300");
   await page.getByRole("tab", { name: /数据包浏览/ }).click();
   await expect(page.locator(".hex-row").first()).toBeVisible();
@@ -178,11 +192,24 @@ test("P2.1.1 自动刷新保留分页、物理报文定位、筛选、字段和�
     "tcp",
   );
   await page.getByLabel("自动刷新分析", { exact: true }).uncheck();
+  const overviewCalls = flowQueries.length;
   const url = packetQueries.at(-1)!;
+  holdPackets = true;
+  const packetCalls = packetQueries.length;
+  await page.getByLabel("分析时间范围").selectOption("86400");
+  await expect.poll(() => packetQueries.length).toBeGreaterThan(packetCalls);
+  await expect.poll(() => trafficQueries.at(-1)?.searchParams.get("interval_seconds")).toBe("60");
+  const superseded = packetQueries.at(-1)!;
+  holdPackets = false;
   await page.getByLabel("分析时间范围").selectOption("604800");
+  await expect.poll(() => trafficQueries.at(-1)?.searchParams.get("interval_seconds")).toBe("3600");
   await expect
     .poll(() => packetQueries.at(-1)?.searchParams.get("start"))
-    .not.toBe(url.searchParams.get("start"));
+    .not.toBe(superseded.searchParams.get("start"));
+  await expect.poll(() => cancelledPackets.some((request) => request.href === superseded.href)).toBe(true);
+  releasePackets?.();
+  expect(packetQueries.at(-1)?.searchParams.get("start")).not.toBe(url.searchParams.get("start"));
+  expect(flowQueries).toHaveLength(overviewCalls);
   await page.getByLabel("自动刷新分析", { exact: true }).check();
   await page.getByLabel("分析时间范围").selectOption("custom");
   await page

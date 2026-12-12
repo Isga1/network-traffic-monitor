@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from "vue";
-import { APIError, date, number, query, request, type Page } from "../api";
+import { onMounted, onUnmounted, ref, watch } from "vue";
+import { APIError, date, number, query, querySignal, request, type Page } from "../api";
 import { detectionNames, type DetectionEvent } from "../detection-ui";
 import type { TimeRange } from "../analysis-time";
 import { checkedPage, usePageSize } from "../table-query";
@@ -12,16 +12,20 @@ type EventPage = Page<DetectionEvent> & { runtime: { pending: number; skipped: n
 const page = ref<EventPage>(), busy = ref(false), error = ref(""), notice = ref("");
 const size = usePageSize("events", 20);
 let generation = 0;
+let controller: AbortController | undefined;
 function message(reason: unknown) {
   return reason instanceof APIError && reason.status === 404 ? "该数据来源未提供异常事件接口。"
     : reason instanceof Error ? reason.message : "异常事件查询失败";
 }
 async function load(offset = 0, automatic = false) {
   const current = ++generation;
+  controller?.abort();
+  const active = controller = new AbortController();
   if (!automatic) busy.value = true;
   try {
     const result = await checkedPage((position) => request<EventPage>(
       props.root + "/events" + query({ ...props.scope, limit: size.value, offset: position }),
+      { signal: querySignal(active.signal) },
     ), offset);
     if (current === generation) {
       page.value = result as EventPage;
@@ -30,7 +34,10 @@ async function load(offset = 0, automatic = false) {
   } catch (reason) {
     if (current === generation) error.value = message(reason);
   } finally {
-    if (current === generation) busy.value = false;
+    if (current === generation) {
+      busy.value = false;
+      controller = undefined;
+    }
   }
 }
 async function evaluate() {
@@ -50,9 +57,13 @@ async function evaluate() {
   }
 }
 onMounted(() => load());
+onUnmounted(() => {
+  generation++;
+  controller?.abort();
+});
 watch(() => [props.tick, props.revision], ([, revision], [, old]) => {
   if (revision !== old) void load(0, true);
-  else if (!busy.value) void load(page.value?.offset, true);
+  else if (!busy.value && !controller) void load(page.value?.offset, true);
 });
 </script>
 <template>

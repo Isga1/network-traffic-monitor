@@ -12,6 +12,7 @@ import re
 import struct
 import threading
 import time
+from contextlib import nullcontext
 from pathlib import Path
 from uuid import uuid4
 
@@ -219,6 +220,9 @@ def traffic_window(
     offset=0,
     latest=False,
     now=None,
+    connection=None,
+    job=None,
+    timing=None,
 ):
     if interval not in (1, 60, 3600) or direction not in (
         None,
@@ -231,28 +235,26 @@ def traffic_window(
     low_pair, high_pair = packet_boundary(start), packet_boundary(end)
     low = low_pair[0] + low_pair[1] / 1e9 if low_pair else None
     high = high_pair[0] + high_pair[1] / 1e9 if high_pair else None
-    if low is not None and high is not None and low >= high:
+    if low_pair is not None and high_pair is not None and low_pair >= high_pair:
         raise APIError(422, "INVALID_TIME_RANGE", "开始时间必须早于结束时间")
-    with database.connect() as c:
-        c.execute("BEGIN")
-        job = c.execute(
-            "SELECT * FROM monitor_jobs WHERE id=?", (str(job_id),)
-        ).fetchone()
-        if not job:
-            raise APIError(404, "MONITOR_NOT_FOUND", "未找到持续任务")
-        policy_row = c.execute(
-            "SELECT configuration FROM storage_policy WHERE id=1"
-        ).fetchone()
-        policy = json.loads(policy_row[0]) if policy_row else {}
-        days = policy.get(
-            {1: "seconds_days", 60: "minutes_days", 3600: "hours_days"}[interval],
-            {1: 7, 60: 30, 3600: 365}[interval],
-        )
-        cutoff = now - days * 86400
-        runs = c.execute(
-            "SELECT * FROM monitor_capture_runs WHERE monitor_id=? AND started_at IS NOT NULL ORDER BY started_at",
-            (str(job_id),),
-        ).fetchall()
+    measure = timing.measure if timing else lambda _: nullcontext()
+    with (nullcontext(connection) if connection is not None else database.read()) as c:
+        with measure("segments"):
+            if job is None:
+                job = c.execute("SELECT * FROM monitor_jobs WHERE id=?", (str(job_id),)).fetchone()
+            if not job:
+                raise APIError(404, "MONITOR_NOT_FOUND", "未找到持续任务")
+            policy_row = c.execute("SELECT configuration FROM storage_policy WHERE id=1").fetchone()
+            policy = json.loads(policy_row[0]) if policy_row else {}
+            days = policy.get(
+                {1: "seconds_days", 60: "minutes_days", 3600: "hours_days"}[interval],
+                {1: 7, 60: 30, 3600: 365}[interval],
+            )
+            cutoff = now - days * 86400
+            runs = c.execute(
+                "SELECT * FROM monitor_capture_runs WHERE monitor_id=? AND started_at IS NOT NULL ORDER BY started_at",
+                (str(job_id),),
+            ).fetchall()
         # A legacy capture contains observations, but no evidence about its idle
         # seconds. Keep its measured points without inventing capture coverage.
         if not runs:
@@ -270,17 +272,20 @@ def traffic_window(
                 + where
                 + " GROUP BY b.bucket_start"
             )
-            total = c.execute(
-                "SELECT COUNT(*) FROM (SELECT b.bucket_start" + sql + ")", args
-            ).fetchone()[0]
+            with measure("aggregate"):
+                c.execute(
+                    "CREATE TEMP TABLE legacy_traffic AS "
+                    "SELECT b.bucket_start,SUM(b.packet_count) AS packet_count,SUM(b.byte_count) AS byte_count" + sql,
+                    args,
+                )
+            with measure("count"):
+                total = c.execute("SELECT COUNT(*) FROM legacy_traffic").fetchone()[0]
             if latest:
                 offset = max(0, total - limit)
-            rows = c.execute(
-                "SELECT b.bucket_start,SUM(b.packet_count) AS packet_count,SUM(b.byte_count) AS byte_count"
-                + sql
-                + " ORDER BY b.bucket_start LIMIT ? OFFSET ?",
-                [*args, limit, offset],
-            ).fetchall()
+            with measure("sort"):
+                rows = c.execute(
+                    "SELECT * FROM legacy_traffic ORDER BY bucket_start LIMIT ? OFFSET ?", (limit, offset)
+                ).fetchall()
             return {
                 "items": [
                     {
@@ -302,10 +307,11 @@ def traffic_window(
                 "semantics": "confirmed_capture_coverage",
                 "legacy_coverage": True,
             }
-        legacy = c.execute(
-            "SELECT MIN(start_time),MAX(end_time),COUNT(*) FROM monitor_segments WHERE monitor_id=? AND coverage_start IS NULL AND status='completed'",
-            (str(job_id),),
-        ).fetchone()
+        with measure("segments"):
+            legacy = c.execute(
+                "SELECT MIN(start_time),MAX(end_time),COUNT(*) FROM monitor_segments WHERE monitor_id=? AND coverage_start IS NULL AND status='completed'",
+                (str(job_id),),
+            ).fetchone()
         first = min(
             [r["started_at"] for r in runs]
             + ([legacy[0]] if legacy[0] is not None else [])
@@ -330,37 +336,45 @@ def traffic_window(
         low = max(first, low) if low is not None else first
         high = min(last, high) if high is not None else last
         origin = math.floor(low / interval) * interval
-        total = max(0, math.ceil((high - origin) / interval)) if high > low else 0
+        with measure("count"):
+            total = max(0, math.ceil((high - origin) / interval)) if high > low else 0
         if latest:
             offset = max(0, total - limit)
         page_start = origin + offset * interval
         page_end = min(high, page_start + limit * interval)
-        segments = c.execute("""
-            WITH candidates AS (
-                SELECT id FROM monitor_segments WHERE monitor_id=? AND coverage_end>? AND coverage_start<?
-                UNION ALL
-                SELECT id FROM monitor_segments WHERE monitor_id=? AND coverage_end IS NULL
-                    AND coverage_start IS NOT NULL AND coverage_start<?
-                UNION ALL
-                SELECT id FROM monitor_segments WHERE monitor_id=? AND coverage_start IS NULL
-                    AND start_time<? AND end_time>=?
-            )
-            SELECT s.*,CASE WHEN m.segment_id IS NOT NULL AND s.closed_at>=? THEN 1 ELSE 0 END AS retained
-            FROM candidates x JOIN monitor_segments s ON s.id=x.id
-            LEFT JOIN monitor_statistics m ON m.segment_id=s.id AND m.interval_seconds=?
-            ORDER BY s.sequence
-        """, (str(job_id), page_start, page_end, str(job_id), page_end, str(job_id), page_end, page_start, cutoff, interval)).fetchall()
+        with measure("segments"):
+            segments = c.execute("""
+                WITH candidates AS (
+                    SELECT id FROM monitor_segments WHERE monitor_id=? AND coverage_end>? AND coverage_start<?
+                    UNION ALL
+                    SELECT id FROM monitor_segments WHERE monitor_id=? AND coverage_end IS NULL
+                        AND coverage_start IS NOT NULL AND coverage_start<?
+                    UNION ALL
+                    SELECT id FROM monitor_segments WHERE monitor_id=? AND coverage_start IS NULL
+                        AND start_time<? AND end_time>=?
+                )
+                SELECT s.coverage_start,s.coverage_end,s.coverage_source,s.start_time,s.end_time,s.status,s.capture_run_id,
+                       (m.segment_id IS NOT NULL AND s.closed_at>=?) AS retained
+                FROM candidates x JOIN monitor_segments s ON s.id=x.id
+                LEFT JOIN monitor_statistics m ON m.segment_id=s.id AND m.interval_seconds=?
+            """, (str(job_id), page_start, page_end, str(job_id), page_end, str(job_id), page_end, page_start, cutoff, interval)).fetchall()
         sql = "b.monitor_id=? AND b.interval_seconds=? AND b.bucket_start>=? AND b.bucket_start<? AND s.closed_at>=?"
         args = [str(job_id), interval, page_start, page_end, cutoff]
         if direction:
             sql += " AND b.direction=?"
             args.append(direction)
-        rows = c.execute(
-            "SELECT b.bucket_start,SUM(b.packet_count) AS packets,SUM(b.byte_count) AS bytes FROM monitor_buckets b JOIN monitor_segments s ON s.id=b.segment_id WHERE "
-            + sql
-            + " GROUP BY b.bucket_start",
-            args,
-        ).fetchall()
+        with measure("aggregate"):
+            rows = c.execute(
+                "SELECT b.bucket_start,SUM(b.packet_count) AS packets,SUM(b.byte_count) AS bytes FROM monitor_buckets b JOIN monitor_segments s ON s.id=b.segment_id WHERE "
+                + sql
+                + " GROUP BY b.bucket_start",
+                args,
+            ).fetchall()
+    with measure("coverage"):
+        return traffic_points(rows, runs, segments, low, high, interval, direction, limit, offset, total, page_start, page_end, now)
+
+
+def traffic_points(rows, runs, segments, low, high, interval, direction, limit, offset, total, page_start, page_end, now):
     counts = {r["bucket_start"]: (r["packets"], r["bytes"]) for r in rows}
     run_map = {r["id"]: r for r in runs}
     evidence = {"good": [], "pending": [], "expired": [], "unavailable": []}

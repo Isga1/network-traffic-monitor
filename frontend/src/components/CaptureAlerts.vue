@@ -6,6 +6,7 @@ import { checkedPage, usePageSize } from "../table-query";
 import {
   request,
   query,
+  querySignal,
   number,
   date,
   directions,
@@ -35,13 +36,17 @@ const root = () =>
 let disposed = false;
 const size = usePageSize("alerts", 20);
 let generation = 0;
+let controller: AbortController | undefined;
 onUnmounted(() => {
   disposed = true;
+  controller?.abort();
 });
 const message = (reason: unknown) =>
   reason instanceof Error ? reason.message : "告警查询失败";
 async function load(offset = 0, automatic = false) {
   const version = ++generation;
+  controller?.abort();
+  const active = controller = new AbortController();
   if (!automatic) {
     busy.value = true;
     error.value = "";
@@ -49,6 +54,7 @@ async function load(offset = 0, automatic = false) {
   try {
     const result = await checkedPage((pageOffset) => request<Page<TrafficAlert>>(
       root() + query({ ...props.scopeRange, limit: size.value, offset: pageOffset }),
+      { signal: querySignal(active.signal) },
     ), offset);
     if (version === generation && !disposed) {
       if (!props.queryBase && (props.scopeRange?.start || props.scopeRange?.end) && !result.window_applied) {
@@ -61,7 +67,10 @@ async function load(offset = 0, automatic = false) {
   } catch (reason) {
     if (version === generation && !disposed) error.value = message(reason);
   } finally {
-    if (version === generation) busy.value = false;
+    if (version === generation) {
+      busy.value = false;
+      controller = undefined;
+    }
   }
 }
 async function evaluate() {
@@ -85,7 +94,7 @@ async function evaluate() {
 onMounted(() => load());
 watch(() => [props.refreshTick, props.rangeRevision], ([, revision], [, previous]) => {
   if (revision !== previous) void load(0, true);
-  else if (props.queryBase && !busy.value) void load(data.value.offset, true);
+  else if (props.queryBase && !busy.value && !controller) void load(data.value.offset, true);
 });
 </script>
 <template>
