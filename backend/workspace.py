@@ -12,7 +12,7 @@ from fastapi import APIRouter, Query, Request
 from .http_utils import APIError, ip_condition, utc
 from .flow_queries import flow_page, window_flows
 from .ip_book import annotate_page
-from .query_order import FLOW_SORT, HISTORY_SORT, PACKET_SORT, order_sql, sort_echo
+from .query_order import FLOW_SORT, PACKET_SORT, order_sql, sort_echo
 from .insights import (
     aggregate_packets,
     exclusive_distribution,
@@ -337,40 +337,6 @@ def create_workspace_router(app):
 
     def scope(job_id, start, end):
         return MonitorScope(db, job_id, start, end)
-
-    @router.get("/history")
-    def history(
-        limit: int = Query(20, ge=1, le=200), offset: int = Query(0, ge=0),
-        sort: str | None = Query(None, max_length=24), order: str = "desc",
-    ):
-        from .main import capture_summary
-
-        ordering = order_sql(HISTORY_SORT, sort, order, "created_at DESC,id,kind", "id,kind")
-        with db.read() as c:
-            ids = c.execute(
-                f"""SELECT * FROM (
-                   SELECT id,created_at,total_packet_count AS packet_count,file_size,'capture' AS kind
-                   FROM captures WHERE status='completed' AND monitor_id IS NULL
-                   UNION ALL SELECT id,created_at,processed_packets,NULL,'monitor' FROM monitor_jobs
-                ) ORDER BY {ordering} LIMIT ? OFFSET ?""",
-                (limit, offset),
-            ).fetchall()
-            total = c.execute(
-                "SELECT (SELECT COUNT(*) FROM captures WHERE status='completed' AND monitor_id IS NULL)+(SELECT COUNT(*) FROM monitor_jobs)"
-            ).fetchone()[0]
-            items = []
-            for item in ids:
-                if item["kind"] == "monitor":
-                    items.append(MonitorScope(db, item["id"], connection=c).summary())
-                else:
-                    row = c.execute("SELECT * FROM captures WHERE id=?", (item["id"],)).fetchone()
-                    removal = c.execute(
-                        "SELECT * FROM capture_removals WHERE capture_id=? AND state='pending'", (item["id"],),
-                    ).fetchone()
-                    items.append({**capture_summary(row, removal), "analysis_kind": "capture"})
-        return {"items": items, "total": total, "limit": limit, "offset": offset, **sort_echo(sort, order)}
-
-    app.state.list_history = history
 
     @router.get("/analysis/monitors/{job_id}")
     def summary(job_id: UUID, start: str | None = None, end: str | None = None):

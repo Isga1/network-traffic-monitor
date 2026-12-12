@@ -22,6 +22,7 @@ from .monitor_coverage import CoverageRecorder, traffic_window
 
 logger = logging.getLogger(__name__)
 ACTIVE = ("queued", "running", "paused", "stopping")
+PENDING_SEGMENTS = "status IN ('transferring','queued','analyzing')"
 
 
 class StartMonitor(BaseModel):
@@ -85,6 +86,34 @@ def publish_segment(connection, capture_id):
     )
 
 
+def monitor_job_summary(row):
+    lag = (
+        max(0, time.time() - (row["latest_analyzed_at"] or row["started_at"] or time.time()))
+        if row["status"] == "running" else None
+    )
+    return {
+        **{key: row[key] for key in (
+            "status", "interface", "profile", "source_label", "pause_reason", "processed_segments",
+            "processed_packets", "processed_bytes", "process_starts", "data_version", "lost_segments",
+            "failed_segments", "queue_pauses",
+        )},
+        "job_id": row["id"],
+        "request_id": row["request_id"],
+        "local_ips": json.loads(row["local_ips"]),
+        **{key: utc(row[key]) for key in ("created_at", "started_at", "stopped_at", "latest_closed_at", "latest_analyzed_at")},
+        "lag_seconds": lag,
+        "lag_target_seconds": 30,
+        "poll_seconds": 2,
+        "semantics": "closed_and_analyzed_segments_only",
+        "provisional": row["status"] in ACTIVE,
+        "tool_statistics": json.loads(row["tool_statistics"]) if row["tool_statistics"] else None,
+        "recovery_policy": json.loads(row["recovery_policy"]),
+        "resume_attempts": row["resume_attempts"],
+        "next_resume_at": utc(row["next_resume_at"]),
+        "error": {"code": row["error_code"], "message": row["error_message"]} if row["error_code"] else None,
+    }
+
+
 class MonitorService:
     def __init__(self, settings, database, imports, analysis_ready=True):
         self.settings, self.database, self.imports = settings, database, imports
@@ -111,7 +140,7 @@ class MonitorService:
     def summary(self, row):
         with self.database.connect() as connection:
             pending = connection.execute(
-                "SELECT COUNT(*) FROM monitor_segments WHERE monitor_id=? AND status IN ('queued','transferring','analyzing')",
+                f"SELECT COUNT(*) FROM monitor_segments WHERE monitor_id=? AND {PENDING_SEGMENTS}",
                 (row["id"],),
             ).fetchone()[0]
             events = [
@@ -121,66 +150,11 @@ class MonitorService:
                     (row["id"],),
                 )
             ]
-        lag = (
-            max(
-                0,
-                time.time()
-                - (row["latest_analyzed_at"] or row["started_at"] or time.time()),
-            )
-            if row["status"] == "running"
-            else None
-        )
         return {
-            **{
-                key: row[key]
-                for key in (
-                    "status",
-                    "interface",
-                    "profile",
-                    "source_label",
-                    "pause_reason",
-                    "processed_segments",
-                    "processed_packets",
-                    "processed_bytes",
-                    "process_starts",
-                    "data_version",
-                    "lost_segments",
-                    "failed_segments",
-                    "queue_pauses",
-                )
-            },
-            "job_id": row["id"],
-            "request_id": row["request_id"],
-            "local_ips": json.loads(row["local_ips"]),
-            **{
-                key: utc(row[key])
-                for key in (
-                    "created_at",
-                    "started_at",
-                    "stopped_at",
-                    "latest_closed_at",
-                    "latest_analyzed_at",
-                )
-            },
+            **monitor_job_summary(row),
             "pending_segments": pending,
             "performance": self.storage.performance.summary(row["id"]),
-            "lag_seconds": lag,
-            "lag_target_seconds": 30,
-            "poll_seconds": 2,
-            "semantics": "closed_and_analyzed_segments_only",
-            "provisional": row["status"] in ACTIVE,
-            "tool_statistics": (
-                json.loads(row["tool_statistics"]) if row["tool_statistics"] else None
-            ),
             "events": events,
-            "recovery_policy": json.loads(row["recovery_policy"]),
-            "resume_attempts": row["resume_attempts"],
-            "next_resume_at": utc(row["next_resume_at"]),
-            "error": (
-                {"code": row["error_code"], "message": row["error_message"]}
-                if row["error_code"]
-                else None
-            ),
         }
 
     def event(self, job_id, kind, message, ended=None, started=None):
@@ -866,16 +840,24 @@ def create_monitor_router(app):
 
     @router.get("")
     def jobs(limit: int = Query(20, ge=1, le=200), offset: int = Query(0, ge=0)):
-        with app.state.database.connect() as connection:
+        with app.state.database.read() as connection:
             rows = connection.execute(
-                "SELECT * FROM monitor_jobs ORDER BY created_at DESC LIMIT ? OFFSET ?",
+                "SELECT * FROM monitor_jobs ORDER BY created_at DESC,id LIMIT ? OFFSET ?",
                 (limit, offset),
             ).fetchall()
             total = connection.execute("SELECT COUNT(*) FROM monitor_jobs").fetchone()[
                 0
             ]
+            pending = {}
+            if rows:
+                ids = [row["id"] for row in rows]
+                placeholders = ",".join("?" for _ in ids)
+                pending = dict(connection.execute(
+                    f"SELECT monitor_id,COUNT(*) FROM monitor_segments WHERE {PENDING_SEGMENTS} "
+                    f"AND monitor_id IN ({placeholders}) GROUP BY monitor_id", ids,
+                ))
         return {
-            "items": [service().summary(row) for row in rows],
+            "items": [{**monitor_job_summary(row), "pending_segments": pending.get(row["id"], 0)} for row in rows],
             "total": total,
             "limit": limit,
             "offset": offset,

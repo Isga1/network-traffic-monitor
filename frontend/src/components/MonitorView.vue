@@ -73,8 +73,9 @@ interface Segment {
   byte_count: number;
   error: string | null;
 }
+type JobListItem = Pick<Job, "job_id" | "status" | "source_label">;
 const options = ref<CaptureOptions | null>(null),
-  jobs = ref<Job[]>([]),
+  jobs = ref<JobListItem[]>([]),
   job = ref<Job | null>(null),
   selected = ref(""),
   segments = ref<Segment[]>([]),
@@ -140,7 +141,7 @@ async function refresh(automatic = false) {
   manualRefresh.value = !automatic;
   try {
     if (!automatic || Date.now() - lastList > 15000) {
-      const data = await request<Page<Job>>(props.apiPrefix + "/monitor/jobs");
+      const data = await request<Page<JobListItem>>(props.apiPrefix + "/monitor/jobs");
       if (!current()) return;
       jobs.value = data.items;
       lastList = Date.now();

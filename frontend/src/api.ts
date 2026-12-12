@@ -95,6 +95,24 @@ export interface Capture {
   flow_count: number;
   alert_count: number;
 }
+export interface HistoryCapture extends Omit<Capture, "analyzed_packet_count" | "analyzed_byte_count" | "skipped_packet_count" | "flow_count"> {
+  analyzed_packet_count: number | null;
+  analyzed_byte_count: number | null;
+  skipped_packet_count: number | null;
+  flow_count: number | null;
+  count_basis?: "cumulative_published_segments";
+  retained?: {
+    segments: number;
+    packet_index_segments: number;
+    packet_index_packets: number;
+    packet_index_frame_bytes: number;
+    full_raw_segments: number;
+    truncated_raw_segments: number;
+    raw_file_bytes: number;
+    aggregate_only_segments: number;
+    unavailable_statistics_segments: number;
+  };
+}
 export interface AnalysisCoverage {
   totals_available?: boolean;
   totals_from_aggregates?: boolean;

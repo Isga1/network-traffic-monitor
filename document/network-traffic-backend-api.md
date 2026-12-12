@@ -229,4 +229,10 @@ WSS RPC 使用 UUID 请求 ID 关联双向并发请求。JSON 请求字段为 ty
 - Panel `GET /geoip/status` 返回 `country` 和 `asn` 的 `state,version,updated_at`。状态为 `disabled,unavailable,ready,stale`。一次成功更新后，后续查询使用新版本。加载失败时可沿用上一有效版本并报告 `stale`。
 - 配置任一数据库后，Panel 在本地与代理的会话、IP 聚合、逐包列表响应增加 `geoip_status`。记录的 `address_geo` 以该行规范化 IP 为键，值含 `kind` 和可用的 `country_code,country_name,asn,organization`。地址簿、查询排序及统计口径沿用原接口。两项配置接口都属于 Panel，无 Agent RPC 路径。
 
+## 持续监控历史轻量摘要
+
+- `/history`、`/captures?include_monitors=true` 及节点代理返回 `count_basis=cumulative_published_segments` 的监控行。`total_packet_count,total_byte_count,processed_segments` 读取已持久化的累计发布计数。`retained` 提供当前索引、原包文件和聚合层的可用性及数据量。`flow_count` 与逐包分析分类计数为 `null`，完整统计及覆盖通过 `/analysis/monitors/{id}` 查询。
+- `Server-Timing` 提供 `history_sql,task_summary,serialize`。节点响应附加 `agent_rpc`，有健康探测时附加 `agent_probe`。`/monitor/jobs` 列表提供累计量、状态、时间与待解析数，事件和性能记录由 `/monitor/jobs/{id}` 提供。
+- 计数语义、复测方式和同库实测见 [持续监控历史查询性能](monitor-history-query-performance.md)。
+
 

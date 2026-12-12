@@ -1,6 +1,7 @@
 import asyncio
 import gzip
 import json
+import time
 from contextlib import ExitStack
 from pathlib import Path
 from uuid import uuid4
@@ -11,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from backend.config import Settings
 from backend.main import create_app
+from backend.link import decode_response, encode_response
 from conftest import frame, import_file, write_pcap
 
 
@@ -72,6 +74,40 @@ def test_two_node_isolation_queries_packets_and_local_availability(network, base
     assert panel.get(f"/api/v1/nodes/{node['node_id']}/health").status_code == 503
     assert panel.get("/api/v1/captures").json()["total"] == 1
     assert panel.get(roots[0] + "/captures").json()["total"] == 1
+
+
+def test_history_proxy_timing_and_monitor_job_list_use_only_selected_node(network, monkeypatch):
+    panel, a, b, nodes, *_ = network
+    identifiers = [str(uuid4()), str(uuid4())]
+    for agent, job, packets in zip((a, b), identifiers, (27, 4)):
+        with agent.app.state.database.connect() as c:
+            c.execute("""INSERT INTO monitor_jobs(id,request_id,parameters,interface,profile,local_ips,source_label,
+                         status,created_at,processed_packets) VALUES (?,?,'{}','test0','all','[]','','completed',?,?)""",
+                      (job, job, time.time(), packets))
+            c.execute("INSERT INTO monitor_events(monitor_id,kind,started_at,message) VALUES (?,'gap',0,'fixture')", (job,))
+    root_a, root_b = [f"/api/v1/nodes/{item['node_id']}" for item in nodes]
+    # Warm the registry so the timings isolate the data RPC from the health probe.
+    assert panel.get(root_a + "/health").status_code == 200
+    first = panel.get(root_a + "/captures?include_monitors=true")
+    second = panel.get(root_b + "/history")
+    assert [item["capture_id"] for item in first.json()["items"]] == [identifiers[0]]
+    assert [item["total_packet_count"] for item in second.json()["items"]] == [4]
+    assert all(metric + ";dur=" in first.headers["Server-Timing"] for metric in ("history_sql", "task_summary", "serialize", "agent_rpc"))
+    assert "agent_probe" not in first.headers["Server-Timing"]
+    rpc_payload = encode_response(str(uuid4()), httpx.Response(200, headers={"Server-Timing": first.headers["Server-Timing"]}))
+    assert decode_response(rpc_payload)[1].headers["Server-Timing"] == first.headers["Server-Timing"]
+
+    def read_detail_on_list(*_args):
+        raise AssertionError("the job list must not call the detail formatter")
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(a.app.state.monitor, "summary", read_detail_on_list)
+        listed = panel.get(root_a + "/monitor/jobs").json()["items"][0]
+        assert listed["pending_segments"] == 0 and listed["processed_packets"] == 27
+        assert "events" not in listed and "performance" not in listed
+    detailed = panel.get(root_a + "/monitor/jobs/" + identifiers[0]).json()
+    assert detailed["events"][0]["message"] == "fixture" and "performance" in detailed
+    assert panel.get(root_b + "/monitor/jobs/" + identifiers[0]).status_code == 404
 
 
 def test_node_credentials_rotation_and_safe_registry(network):

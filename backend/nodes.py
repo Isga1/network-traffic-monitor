@@ -305,11 +305,15 @@ def create_node_router(app):
 
     async def relay(node_id, request, suffix, method="GET", supplied_body=None, fields=()):
         node = app.state.gateway.get(node_id)
+        timed_list = method == "GET" and suffix in ("/captures", "/history", "/monitor/jobs")
+        probe_ms = None
         if (
             not node["health_json"]
             or json.loads(node["health_json"]).get("mode") != "agent"
         ):
+            started = time.perf_counter()
             await app.state.gateway.probe(node)
+            probe_ms = (time.perf_counter() - started) * 1000
         try:
             body = supplied_body if supplied_body is not None else (
                 await request.json()
@@ -320,9 +324,11 @@ def create_node_router(app):
             raise APIError(
                 422, "INVALID_PARAMETER", "请求体必须是有效的 JSON"
             ) from error
+        started = time.perf_counter()
         response = await app.state.gateway.request(
             node, method, suffix, params=request.query_params.multi_items(), body=body
         )
+        rpc_ms = (time.perf_counter() - started) * 1000
         if fields and response.is_success:
             from fastapi.responses import JSONResponse
 
@@ -353,6 +359,13 @@ def create_node_router(app):
                 "x-captured-length",
             )
         }
+        if timed_list:
+            metrics = [f"agent_rpc;dur={rpc_ms:.3f}"]
+            if agent_timings := response.headers.get("server-timing"):
+                metrics.insert(0, agent_timings)
+            if probe_ms is not None:
+                metrics.append(f"agent_probe;dur={probe_ms:.3f}")
+            headers["Server-Timing"] = ", ".join(metrics)
         return Response(
             content=response.content, status_code=response.status_code, headers=headers
         )

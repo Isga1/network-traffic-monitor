@@ -23,6 +23,7 @@ from .models import (
     CaptureSummary,
     Direction,
     FlowSummary,
+    HistoryPage,
     ImportStatus,
     Page,
     SortedPage,
@@ -36,7 +37,8 @@ from .ip_analysis import create_ip_router
 from .geoip import IPEnricher, create_geoip_router
 from .packet_coloring import create_coloring_router
 from .detection import Detector, create_detection_router
-from .query_order import FLOW_SORT, HISTORY_SORT, order_sql, sort_echo
+from .query_order import FLOW_SORT, order_sql, sort_echo
+from .history import capture_summary, create_history_router, history_response
 from .alerts import create_alert_router
 from .auth import AgentAuthorization, SameOriginWrites
 from .capture import CaptureService, capture_interfaces, dumpcap_health
@@ -88,56 +90,6 @@ class UploadBodyLimit:
             return message
 
         await self.app(scope, limited_receive, send)
-
-
-def capture_summary(row, removal=None) -> dict:
-    pending = removal is not None and removal["state"] == "pending"
-    return {
-        "capture_id": row["id"],
-        "import_id": row["import_id"],
-        "filename": row["filename"],
-        "source_type": row["source_type"],
-        "source_label": row["source_label"],
-        "interface": row["interface"],
-        "local_ips": json.loads(row["local_ips"]),
-        "file_size": row["file_size"],
-        "raw_available": row["raw_path"] is not None and not pending,
-        "status": row["status"],
-        "raw_layer": row["raw_layer"] if row["raw_path"] else None,
-        "raw_snaplen": row["raw_snaplen"],
-        "metadata_available": bool(row["metadata_available"]),
-        "monitor_id": row["monitor_id"],
-        "segment_index": row["segment_index"],
-        "tool_statistics": (
-            json.loads(row["tool_statistics"]) if row["tool_statistics"] else None
-        ),
-        "protected_until": (
-            utc(row["protected_until"])
-            if row["protected_until"] > time.time()
-            else None
-        ),
-        "removal_pending": pending,
-        "removal_mode": removal["mode"] if pending else None,
-        "packet_index_status": row["packet_index_status"],
-        "packet_index_error": row["packet_index_error"],
-        "alert_count": row["alert_count"],
-        **{
-            name: utc(row[name])
-            for name in ("created_at", "completed_at", "start_time", "end_time")
-        },
-        **{
-            name: row[name]
-            for name in (
-                "total_packet_count",
-                "analyzed_packet_count",
-                "total_byte_count",
-                "analyzed_byte_count",
-                "flow_count",
-            )
-        },
-        "skipped_packet_count": row["total_packet_count"]
-        - row["analyzed_packet_count"],
-    }
 
 
 def import_summary(row) -> dict:
@@ -562,7 +514,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise APIError(404, "IMPORT_NOT_FOUND", "未找到导入任务")
         return import_summary(row)
 
-    @app.get("/api/v1/captures", response_model=SortedPage[CaptureSummary], response_model_exclude_unset=True, tags=["历史批次"])
+    @app.get("/api/v1/captures", response_model=HistoryPage, response_model_exclude_unset=True, tags=["历史批次"])
     def list_captures(
         limit: int = Query(20, ge=1, le=200),
         offset: int = Query(0, ge=0),
@@ -571,35 +523,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         sort: str | None = Query(None, max_length=24),
         order: str = "desc",
     ):
-        if include_monitors:
-            return app.state.list_history(limit, offset, sort, order)
-        columns = {**HISTORY_SORT, "packet_count": ("total_packet_count",)}
-        ordering = order_sql(columns, sort, order, "created_at DESC,id", "id")
-        with database.read() as connection:
-            selection = "status='completed'" + (
-                "" if include_segments else " AND monitor_id IS NULL"
-            )
-            total = connection.execute(
-                "SELECT COUNT(*) FROM captures WHERE " + selection
-            ).fetchone()[0]
-            rows = connection.execute(
-                "SELECT * FROM captures WHERE " + selection + " "
-                f"ORDER BY {ordering} LIMIT ? OFFSET ?",
-                (limit, offset),
-            ).fetchall()
-            removals = {
-                row["capture_id"]: row
-                for row in connection.execute(
-                    "SELECT * FROM capture_removals WHERE state='pending'"
-                )
-            }
-        return {
-            "items": [capture_summary(row, removals.get(row["id"])) for row in rows],
-            "total": total,
-            "limit": limit,
-            "offset": offset,
-            **sort_echo(sort, order),
-        }
+        return history_response(database, limit, offset, sort, order,
+                                include_monitors=include_monitors, include_segments=include_segments)
 
     @app.get(
         "/api/v1/captures/{capture_id}",
@@ -832,6 +757,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(create_export_router(settings, database))
     app.include_router(create_insights_router(database, completed_capture))
     app.include_router(create_alert_router(database, completed_capture))
+    app.include_router(create_history_router(database))
     app.include_router(create_workspace_router(app))
     app.include_router(create_ip_router(app, completed_capture))
     app.include_router(create_detection_router(app))

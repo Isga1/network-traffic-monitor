@@ -45,6 +45,7 @@ import {
   directions,
   states,
   type Capture,
+  type HistoryCapture,
   type Page,
   type ImportJob,
   type Flow,
@@ -253,16 +254,16 @@ function showPackets(flowId: number | null = null) {
   packetFlowId.value = flowId;
   analysisTab.value = "packets";
 }
-const recentCaptures = ref<Capture[]>([]);
+const recentCaptures = ref<HistoryCapture[]>([]);
 const removalTarget = ref<{
-  captures: Capture[];
+  captures: HistoryCapture[];
   nodeId: string;
   source: string;
   mode: "raw" | "batch";
   batch: boolean;
 } | null>(null);
 const removalNotice = ref("");
-const historySelection = ref(new Map<string, Capture>());
+const historySelection = ref(new Map<string, HistoryCapture>());
 const historyReport = ref<BatchResult[]>([]);
 const historySelectionError = ref("");
 const historyExportBusy = ref(false);
@@ -277,7 +278,7 @@ watch(sourceNodeId, () => {
   removalTarget.value = null;
 }, { flush: "sync" });
 
-function openRemoval(items: Capture[], mode: "raw" | "batch", batch = false) {
+function openRemoval(items: HistoryCapture[], mode: "raw" | "batch", batch = false) {
   if (!items.length) return;
   removalTarget.value = {
     captures: items,
@@ -311,14 +312,14 @@ async function afterRemoval(mode: "raw" | "batch", results?: BatchResult[]) {
   await run(async () => {
     await loadHistory();
     if (!history.value.offset && !historySort.value) return;
-    const latest = await request<Page<Capture>>(scoped("/captures?limit=4", target.nodeId));
+    const latest = await request<Page<HistoryCapture>>(scoped("/captures?limit=4&include_monitors=true", target.nodeId));
     if (target.nodeId === sourceNodeId.value) recentCaptures.value = latest.items;
   });
 }
 const health = ref<Health | null>(null);
 const connectionError = ref(""),
   error = ref("");
-const history = ref<Page<Capture>>({
+const history = ref<Page<HistoryCapture>>({
   items: [],
   total: 0,
   limit: 10,
@@ -327,7 +328,7 @@ const history = ref<Page<Capture>>({
 const selectableHistory = computed(() => history.value.items.filter((item) => item.analysis_kind !== "monitor"));
 const historyPageSelected = computed(() => selectableHistory.value.filter((item) => historySelection.value.has(item.capture_id)).length);
 const fullHistoryPage = computed(() => !!selectableHistory.value.length && historyPageSelected.value === selectableHistory.value.length);
-function selectHistory(items: Capture[], checked: boolean) {
+function selectHistory(items: HistoryCapture[], checked: boolean) {
   historySelectionError.value = "";
   if (checked && new Set([...historySelection.value.keys(), ...items.map((item) => item.capture_id)]).size > captureSelectionLimit) {
     historySelectionError.value = `最多选择 ${captureSelectionLimit} 个批次。可减少每页行数或取消部分选择。`;
@@ -339,7 +340,7 @@ function selectHistory(items: Capture[], checked: boolean) {
   }
   return true;
 }
-function checkHistory(event: Event, items: Capture[]) {
+function checkHistory(event: Event, items: HistoryCapture[]) {
   const input = event.target as HTMLInputElement;
   if (!selectHistory(items, input.checked)) input.checked = false;
 }
@@ -555,7 +556,7 @@ async function loadHistory(offset = history.value.offset) {
   const version = ++historyVersion,
     nodeId = sourceNodeId.value;
   const sort = historySort.value;
-  const data = await checkedPage((pageOffset) => request<Page<Capture>>(
+  const data = await checkedPage((pageOffset) => request<Page<HistoryCapture>>(
     scoped(`/captures${query({ limit: historySize.value, offset: pageOffset, include_monitors: "true", ...sort })}`, nodeId),
   ), offset, sort);
   if (version !== historyVersion || nodeId !== sourceNodeId.value) return;
@@ -1114,7 +1115,7 @@ onUnmounted(() => {
           :key="item.capture_id"
           class="recent-item"
           :class="{ selected: selectedId === item.capture_id }"
-          @click="selectCapture(item.capture_id)"
+          @click="selectCapture(item.capture_id, sourceNodeId, item.analysis_kind)"
         >
           <Icon name="file" :size="17" /><span
             ><strong :title="item.filename">{{ item.filename }}</strong
@@ -1921,9 +1922,9 @@ onUnmounted(() => {
           <div class="panel-header">
             <div>
               <h2>
-                已完成的分析<span class="count-pill">{{ history.total }}</span>
+                批次与监控任务<span class="count-pill">{{ history.total }}</span>
               </h2>
-              <p>各批次独立计数，分析结果持久保存</p>
+              <p>持续监控按已解析累计包数排序，逐包留存量随存储策略变化。</p>
             </div>
             <button v-if="historySort" class="text-button" @click="sortHistory()">默认顺序</button>
             <button class="button small" @click="run(() => loadHistory())">
@@ -1976,7 +1977,13 @@ onUnmounted(() => {
                     <div class="history-filename">
                       <Icon name="file" :size="20" />
                       <div>
-                        <strong>{{ item.filename }}</strong><small
+                        <strong>{{ item.filename }}</strong>
+                        <small v-if="item.analysis_kind === 'monitor'">{{ monitorStates[item.monitor_status || ''] || item.monitor_status || '持续监控' }}</small>
+                        <small v-if="item.retained">
+                          <template v-if="item.raw_available">原包 {{ number(item.retained.full_raw_segments) }} 段 · 截断 {{ number(item.retained.truncated_raw_segments) }} 段 · 文件 {{ bytes(item.retained.raw_file_bytes) }}</template>
+                          <template v-else>当前无留存原包</template>
+                        </small>
+                        <small v-else-if="item.analysis_kind !== 'monitor'"
                           >{{ bytes(item.file_size) }} ·
                           {{
                             item.removal_pending
@@ -1986,6 +1993,7 @@ onUnmounted(() => {
                                 : "原包已清理"
                           }}</small
                         >
+                        <small v-else>{{ item.raw_available ? '原包已保留' : '当前无留存原包' }}</small>
                       </div>
                     </div>
                   </td>
@@ -1995,13 +2003,29 @@ onUnmounted(() => {
                       item.local_ips.join("、") || "未指定本机 IP"
                     }}</small>
                   </td>
-                  <td class="numeric">{{ number(item.total_packet_count) }}</td>
-                  <td class="numeric">{{ number(item.flow_count) }}</td>
+                  <td class="numeric">
+                    <template v-if="item.count_basis === 'cumulative_published_segments'">
+                      累计 {{ number(item.total_packet_count) }} 包 · {{ bytes(item.total_byte_count) }}
+                      <template v-if="item.retained">
+                        <small>逐包留存 {{ number(item.retained.packet_index_packets) }} 包 · {{ bytes(item.retained.packet_index_frame_bytes) }} 帧字节</small>
+                        <small v-if="item.retained.aggregate_only_segments || item.retained.unavailable_statistics_segments">
+                          <template v-if="item.retained.aggregate_only_segments">仅聚合 {{ number(item.retained.aggregate_only_segments) }} 段</template>
+                          <template v-if="item.retained.aggregate_only_segments && item.retained.unavailable_statistics_segments"> · </template>
+                          <template v-if="item.retained.unavailable_statistics_segments">无统计 {{ number(item.retained.unavailable_statistics_segments) }} 段</template>
+                        </small>
+                      </template>
+                    </template>
+                    <template v-else>
+                      {{ number(item.total_packet_count) }}
+                      <small v-if="item.analysis_kind === 'monitor'">可查量（旧版节点）</small>
+                    </template>
+                  </td>
+                  <td class="numeric">{{ item.flow_count == null ? "打开分析查看" : number(item.flow_count) }}</td>
                   <td>{{ date(item.created_at) }}<small v-if="item.analysis_kind !== 'monitor'">{{ bytes(item.file_size) }}</small></td>
                   <td>
                     <button
                       class="text-button"
-                      @click="selectCapture(item.capture_id)"
+                      @click="selectCapture(item.capture_id, sourceNodeId, item.analysis_kind)"
                     >
                       查看分析<Icon name="arrow" :size="15" />
                     </button>

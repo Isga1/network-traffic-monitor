@@ -79,6 +79,36 @@ class CaptureSummary(BaseModel):
     alert_count: int
 
 
+class MonitorHistoryRetention(BaseModel):
+    segments: int
+    packet_index_segments: int
+    packet_index_packets: int
+    packet_index_frame_bytes: int
+    full_raw_segments: int
+    truncated_raw_segments: int
+    raw_file_bytes: int
+    aggregate_only_segments: int
+    unavailable_statistics_segments: int
+
+
+class MonitorHistorySummary(CaptureSummary):
+    analysis_kind: Literal["monitor"]
+    count_basis: Literal["cumulative_published_segments"]
+    data_version: int
+    processed_segments: int
+    monitor_started_at: str | None
+    latest_closed_at: str | None
+    latest_analyzed_at: str | None
+    retained: MonitorHistoryRetention
+    analyzed_packet_count: None
+    analyzed_byte_count: None
+    skipped_packet_count: None
+    flow_count: None
+
+
+HistoryPage = SortedPage[CaptureSummary | MonitorHistorySummary]
+
+
 class FlowSummary(BaseModel):
     address_notes: dict | None = None
     address_geo: dict | None = None

@@ -1,8 +1,11 @@
 import json
+import sqlite3
 import time
+from contextlib import contextmanager
 from uuid import uuid4
 
 from backend.monitor import publish_segment
+from backend.workspace import MonitorScope
 from conftest import frame, import_file, write_pcap
 
 
@@ -50,6 +53,75 @@ def session(client, tmp_path):
     return job_id, captures
 
 
+def test_history_reads_published_counters_and_retention_without_analysis(client, tmp_path, monkeypatch):
+    job, captures = session(client, tmp_path)
+    physical = import_file(client, write_pcap(tmp_path / "physical.pcap", [(105, frame(), None)] * 3))["capture_id"]
+    db, storage = client.app.state.database, client.app.state.storage
+    assert storage.convert(captures[1], "truncate")
+    with db.connect() as c:
+        asset = c.execute("SELECT * FROM storage_assets WHERE capture_id=? AND layer='L0'", (captures[1],)).fetchone()
+    assert storage._delete(asset, "test")
+    with db.connect() as c:
+        c.execute("UPDATE monitor_jobs SET status='paused',started_at=98,latest_closed_at=115 WHERE id=?", (job,))
+        c.execute("UPDATE captures SET metadata_available=0,packet_index_status='unavailable' WHERE id=?", (captures[0],))
+        c.execute("DELETE FROM packets WHERE capture_id=?", (captures[0],))
+        c.execute("DELETE FROM flows WHERE capture_id=?", (captures[0],))
+        version = c.execute("SELECT data_version FROM monitor_jobs WHERE id=?", (job,)).fetchone()[0]
+        raw_bytes = c.execute("SELECT SUM(size) FROM storage_assets WHERE capture_id IN (?,?)", captures).fetchone()[0]
+
+    def disallow_detail(*_args, **_kwargs):
+        raise AssertionError("history must not construct a monitor analysis scope")
+
+    original_read = db.read
+
+    @contextmanager
+    def guarded_read():
+        def authorizer(action, table, *_unused):
+            if action == sqlite3.SQLITE_READ and table in {"packets", "flows", "monitor_buckets", "monitor_events", "alerts"}:
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        with original_read() as connection:
+            connection.set_authorizer(authorizer)
+            yield connection
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(MonitorScope, "__init__", disallow_detail)
+        scoped.setattr(db, "read", guarded_read)
+        params = {"include_monitors": "true", "sort": "packet_count", "order": "desc", "limit": 1}
+        first = client.get("/api/v1/captures", params=params)
+        assert first.status_code == 200, first.text
+        assert all(key in first.headers["Server-Timing"] for key in ("history_sql;dur=", "task_summary;dur=", "serialize;dur="))
+        result = first.json()
+        assert result["total"] == 2 and result["sort"] == "packet_count"
+        assert result == client.get("/api/v1/history", params=params).json()
+        item = result["items"][0]
+        assert item["capture_id"] == job and item["monitor_status"] == "paused" and item["data_version"] == version
+        assert item["monitor_started_at"] == "1970-01-01T00:01:38Z" and item["latest_closed_at"] == "1970-01-01T00:01:55Z"
+        assert item["count_basis"] == "cumulative_published_segments" and item["processed_segments"] == 2
+        assert item["total_packet_count"] == 4 and item["total_byte_count"] == 4 * len(frame())
+        assert item["flow_count"] is None and item["analyzed_packet_count"] is None and "coverage" not in item
+        assert item["raw_available"] and not item["metadata_available"]
+        assert item["retained"] == {
+            "segments": 2, "packet_index_segments": 1, "packet_index_packets": 2,
+            "packet_index_frame_bytes": 2 * len(frame()), "full_raw_segments": 1,
+            "truncated_raw_segments": 1, "raw_file_bytes": raw_bytes,
+            "aggregate_only_segments": 1, "unavailable_statistics_segments": 0,
+        }
+        second = client.get("/api/v1/captures", params={**params, "offset": 1}).json()["items"][0]
+        assert second["capture_id"] == physical and second["flow_count"] == 1 and "retained" not in second
+        assert client.get("/api/v1/history?sort=file_size&order=asc&limit=1").json()["items"][0]["capture_id"] == physical
+        assert client.get("/api/v1/captures?include_segments=true").json()["total"] == 3
+
+    detailed = client.get("/api/v1/analysis/monitors/" + job).json()
+    assert detailed["flow_count"] == 1 and detailed["coverage"]["partial_metadata"]
+    with db.connect() as c:
+        c.execute("DELETE FROM monitor_statistics WHERE segment_id=(SELECT id FROM monitor_segments WHERE capture_id=?)", (captures[0],))
+    updated = next(x for x in client.get("/api/v1/history").json()["items"] if x["capture_id"] == job)
+    assert updated["retained"]["unavailable_statistics_segments"] == 1
+    assert updated["total_packet_count"] == 4 and updated["data_version"] > version
+
+
 def test_unified_queries_physical_identity_filters_and_no_zero_fill(client, tmp_path):
     job, captures = session(client, tmp_path)
     root = "/api/v1/analysis/monitors/" + job
@@ -58,6 +130,7 @@ def test_unified_queries_physical_identity_filters_and_no_zero_fill(client, tmp_
     assert client.get("/api/v1/captures").json()["total"] == 0
     history = client.get("/api/v1/captures?include_monitors=true").json()
     assert history["total"] == 1 and history["items"][0]["analysis_kind"] == "monitor"
+    assert history["items"][0]["analysis_statistics_available"] and history["items"][0]["flow_count"] is None
     packets = client.get(root + "/packets?limit=3").json()
     assert [(p["capture_id"], p["packet_id"]) for p in packets["items"]] == [
         (captures[0], 1),

@@ -4,7 +4,7 @@ import Icon from "./AppIcon.vue";
 import { request, type Capture } from "../api";
 import type { BatchResult } from "../batch-files";
 const props = defineProps<{
-  captures: Capture[];
+  captures: Pick<Capture, "capture_id" | "filename" | "alert_count">[];
   batch: boolean;
   apiPrefix: string;
   sourceName: string;

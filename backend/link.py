@@ -71,6 +71,7 @@ def encode_response(request_id, response):
             "content-type",
             "content-disposition",
             "cache-control",
+            "server-timing",
             "x-packet-id",
             "x-frame-length",
             "x-captured-length",
