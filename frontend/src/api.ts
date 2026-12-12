@@ -405,6 +405,14 @@ export async function request<T>(
   return (await (await checked(response)).json()) as T;
 }
 export const querySignal = (signal: AbortSignal) => AbortSignal.any([signal, AbortSignal.timeout(30000)]);
+export function newRequestId(): string {
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  const buffer = crypto.getRandomValues(new Uint8Array(16));
+  buffer[6] = (buffer[6]! & 15) | 64;
+  buffer[8] = (buffer[8]! & 63) | 128;
+  const hex = Array.from(buffer, (value) => value.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
 export async function requestArchive(path: string, body: unknown): Promise<Blob> {
   const response = await checked(await fetch(`/api/v1${path}`, {
     method: "POST",

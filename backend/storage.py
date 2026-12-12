@@ -8,14 +8,16 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from .analysis_query import AnalysisTiming
 from .http_utils import APIError, utc
 from .insights import ensure_saved_insights
 from .pcap import compress_capture, truncate_capture
 from .performance import Performance
+from .storage_capacity import AGGREGATE_TABLES, CapacitySnapshot, active_page_bytes, dbstat_missing, table_bytes
 
 logger = logging.getLogger(__name__)
 GIB = 1024**3
@@ -48,6 +50,10 @@ class StoragePolicy(BaseModel):
 
 class StoragePolicyUpdate(StoragePolicy):
     raw_quota_bytes: int = Field(default=2 * GIB, ge=131072, le=5 * GIB)
+
+
+class StorageMaintenanceRequest(BaseModel):
+    request_id: UUID | None = None
 
 
 def publish_rollups(connection, capture_id):
@@ -112,6 +118,9 @@ def protect_alerts(connection, capture_id, full_hours=24):
 
 
 class StorageManager:
+    capacity_ttl = 30
+    capacity_retry = 15
+
     def __init__(self, settings, database):
         self.settings, self.database = settings, database
         self.disk_usage = shutil.disk_usage
@@ -125,7 +134,16 @@ class StorageManager:
         self.maintenance_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="storage-maintenance")
         self.maintenance_task = None
         self.metadata_lock = threading.Lock()
-        self.size_cache = {}
+        self.metadata_reclaim = threading.Condition(self.metadata_lock)
+        self.metadata_reclaiming = False
+        self.capacity_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="storage-capacity")
+        self.capacity_task = None
+        self.capacity_snapshot = None
+        self.capacity_generation = 0
+        self.capacity_due = 0
+        self.capacity_retry_at = 0
+        self.capacity_error = None
+        self.capacity_attempt = None
         self.next_reconcile = 0
         self.performance = Performance()
         self.closed = False
@@ -150,10 +168,17 @@ class StorageManager:
             try:
                 connection.execute("SELECT pgsize FROM dbstat LIMIT 1").fetchone()
                 self.dbstat_available = True
-            except sqlite3.OperationalError:
+            except sqlite3.OperationalError as error:
+                if not dbstat_missing(error):
+                    raise
                 self.dbstat_available = False
         self.register_existing()
         with database.connect() as connection:
+            connection.execute("""
+                UPDATE storage_maintenance_tasks SET state='interrupted',finished_at=?,
+                    error='服务重启中断维护。已登记的文件操作会通过恢复流程继续处理'
+                WHERE state IN ('queued','running')
+            """, (time.time(),))
             connection.execute("""
                 DELETE FROM storage_reservations WHERE kind IN ('segment','conversion')
                 AND NOT EXISTS(SELECT 1 FROM storage_operations o WHERE o.id=storage_reservations.id)
@@ -172,35 +197,41 @@ class StorageManager:
         )
 
     def update_policy(self, body):
-        with self.database.storage_lock:
-            usage = self.usage()
-            if body.raw_quota_bytes < usage["accounted_bytes"]:
+        with self.database.storage_lock, self.database.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            previous = self.policy(connection)
+            if body.raw_quota_bytes < self.usage(connection)["accounted_bytes"]:
                 raise APIError(
                     409,
                     "STORAGE_RESERVED",
                     "新配额小于当前文件与预留空间，请先停止采集并清理原包",
                 )
-            if body.metadata_quota_bytes < self.measured_size(max_age=0):
+            if (
+                body.metadata_quota_bytes != previous.metadata_quota_bytes
+                and not self.metadata_fits(body.metadata_quota_bytes, connection)
+            ):
                 raise APIError(
                     409,
                     "METADATA_QUOTA_IN_USE",
                     "新配额小于当前元数据用量，请先缩短保留目标并完成回收",
                 )
-            with self.database.connect() as connection:
-                connection.execute(
-                    "UPDATE storage_policy SET configuration=?,updated_at=? WHERE id=1",
-                    (body.model_dump_json(), time.time()),
-                )
+            connection.execute(
+                "UPDATE storage_policy SET configuration=?,updated_at=? WHERE id=1",
+                (body.model_dump_json(), time.time()),
+            )
+            if (body.full_hours, body.truncated_days) != (previous.full_hours, previous.truncated_days):
                 connection.execute(
                     "UPDATE storage_assets SET expires_at=created_at+CASE WHEN layer='L0' THEN ? ELSE ? END",
                     (body.full_hours * 3600, body.truncated_days * 86400),
                 )
+            if body.full_hours != previous.full_hours:
                 connection.execute(
                     "UPDATE captures SET protected_until=MIN(protected_until,created_at+?)",
                     (body.full_hours * 3600,),
                 )
+            connection.commit()
             self.settings.raw_quota_bytes = body.raw_quota_bytes
-        self.maintain()
+        self.request_maintenance()
         return self.status()
 
     def path(self, value):
@@ -263,9 +294,11 @@ class StorageManager:
             ),
         )
 
-    def usage(self):
-        with self.database.connect() as connection:
-            used, reserved = connection.execute("""
+    def usage(self, connection=None):
+        if connection is None:
+            with self.database.connect() as current:
+                return self.usage(current)
+        used, reserved = connection.execute("""
                 SELECT assets+untracked, reservations
                     + (SELECT COALESCE(SUM(c.file_size),0) FROM captures c
                        WHERE c.status IN ('queued','analyzing') AND c.raw_path IS NOT NULL
@@ -275,7 +308,7 @@ class StorageManager:
                     + (SELECT COALESCE(SUM(max_bytes),0) FROM capture_jobs
                        WHERE status IN ('queued','capturing'))
                 FROM storage_ledger WHERE id=1
-            """).fetchone()
+        """).fetchone()
         return {"used_bytes": used, "reserved_bytes": reserved, "accounted_bytes": used + reserved}
 
     def reconcile(self):
@@ -331,50 +364,42 @@ class StorageManager:
             "safe": usage.free >= GIB and usage.free >= usage.total * 0.15,
         }
 
-    def measured_size(self, tables=("packets", "flows"), max_age=30):
-        with self.metadata_lock:
-            now = time.monotonic()
-            cached = self.size_cache.get(tables)
-            if cached and now - cached[0] < max_age:
-                return cached[1]
-            with self.database.connect() as connection:
-                size = self.metadata_size(connection, tables)
-            self.size_cache[tables] = (now, size)
-            return size
-
     def metadata_bytes(self):
-        return self.measured_size()
+        with self.database.read() as connection:
+            return self.metadata_size(connection)
+
+    metadata_size = staticmethod(table_bytes)
+
+    def metadata_fits(self, limit, connection=None):
+        if connection is None:
+            with self.database.read() as current:
+                return self.metadata_fits(limit, current)
+        return active_page_bytes(connection) <= limit or self.metadata_size(connection) <= limit
+
+    def recovery_metadata_fits(self, limit):
+        with self.database.read() as connection:
+            if active_page_bytes(connection) <= limit:
+                return True
+        # Recovery is advisory. Publication still checks the actual quota in
+        # its write transaction. Share the snapshot with the storage page so
+        # pressure retries do not repeatedly walk the metadata B-trees.
+        snapshot, state = self._capacity_state()
+        return snapshot is not None and not state["stale"] and snapshot.metadata_bytes <= limit
 
     def prepare_metadata(self, stage_bytes):
-        estimate = stage_bytes * 2
-        if self.metadata_bytes() + estimate > self.policy().metadata_quota_bytes:
-            self.expire_metadata(estimate)
-
-    @staticmethod
-    def metadata_size(connection, tables=("packets", "flows")):
-        placeholders = ",".join("?" for _ in tables)
-        try:
-            return connection.execute(
-                f"SELECT COALESCE(SUM(pgsize),0) FROM dbstat WHERE name IN (SELECT name FROM sqlite_master WHERE tbl_name IN ({placeholders}))",
-                tables,
-            ).fetchone()[0]
-        except sqlite3.OperationalError:
-            # CPython Windows can omit dbstat. All live database pages form a
-            # conservative bound, including overflow pages and table indexes.
-            pages = connection.execute("PRAGMA main.page_count").fetchone()[0]
-            free = connection.execute("PRAGMA main.freelist_count").fetchone()[0]
-            size = connection.execute("PRAGMA main.page_size").fetchone()[0]
-            return (pages - free) * size
+        reserve = stage_bytes * 2
+        with self.database.read() as connection:
+            quota = self.policy(connection).metadata_quota_bytes
+            if reserve >= quota or active_page_bytes(connection) <= quota - reserve:
+                return
+        self.expire_metadata(reserve)
 
     def check_metadata(self, connection, quota=None):
         if quota is None:
-            quota = self.policy().metadata_quota_bytes
+            quota = self.policy(connection).metadata_quota_bytes
         # Whole-database allocation is a cheap conservative bound. Only walk
         # dbstat when that bound cannot prove the transaction fits.
-        pages = connection.execute("PRAGMA page_count").fetchone()[0]
-        free = connection.execute("PRAGMA freelist_count").fetchone()[0]
-        size = connection.execute("PRAGMA page_size").fetchone()[0]
-        if (pages - free) * size > quota and self.metadata_size(connection) > quota:
+        if not self.metadata_fits(quota, connection):
             from .core.analyzer import AnalysisError
 
             raise AnalysisError(
@@ -382,59 +407,129 @@ class StorageManager:
                 "逐包元数据容量不足，请调整配额或清理历史数据后重试",
             )
 
-    def status(self):
-        policy = self.policy()
-        usage = self.usage()
-        disk = self.disk()
-        aggregate_bytes = self.measured_size(
-            ("traffic_buckets", "traffic_rollups", "monitor_buckets", "alerts", "capture_insights")
-        )
-        with self.database.connect() as connection:
-            protected_bytes = connection.execute(
-                "SELECT COALESCE(SUM(a.size),0) FROM storage_assets a JOIN captures c ON c.id=a.capture_id WHERE a.layer='L0' AND c.protected_until>?",
-                (time.time(),),
-            ).fetchone()[0]
-            layers = [
-                dict(row)
-                for row in connection.execute(
-                    "SELECT layer,COUNT(*) AS files,COALESCE(SUM(size),0) AS bytes FROM storage_assets GROUP BY layer"
-                )
-            ]
-            pending = connection.execute(
-                "SELECT COUNT(*) FROM storage_operations WHERE state!='completed'"
-            ).fetchone()[0]
-            events = [
-                dict(row)
-                for row in connection.execute(
-                    "SELECT * FROM storage_events ORDER BY id DESC LIMIT 20"
-                )
-            ]
+    def _refresh_capacity(self, generation):
+        timing = AnalysisTiming()
+        measured_at = time.time()
+        try:
+            with self.database.read() as connection:
+                with timing.measure("l2"):
+                    if self.dbstat_available:
+                        metadata = self.metadata_size(connection)
+                    else:
+                        metadata = active_page_bytes(connection)
+                with timing.measure("l3"):
+                    aggregate = table_bytes(connection, AGGREGATE_TABLES) if self.dbstat_available else metadata
+            snapshot = CapacitySnapshot(metadata, aggregate, measured_at, timing.durations["l2"], timing.durations["l3"])
+        except Exception as error:
+            logger.warning("Storage capacity sample failed", exc_info=True)
+            if isinstance(error, APIError):
+                failure = {"code": error.code, "message": error.message}
+            elif code := getattr(error, "sqlite_errorname", None):
+                failure = {"code": code, "message": f"SQLite 容量统计失败（{code}），请查看服务日志"}
+            else:
+                failure = {"code": "CAPACITY_SAMPLE_FAILED", "message": "容量统计失败，请查看服务日志"}
+            with self.metadata_lock:
+                self.capacity_error = failure
+                self.capacity_retry_at = time.monotonic() + self.capacity_retry
+        else:
+            with self.metadata_lock:
+                self.capacity_snapshot = snapshot
+                self.capacity_due = time.monotonic() + self.capacity_ttl if self.capacity_generation == generation else 0
+                self.capacity_error = None
+                self.capacity_retry_at = 0
+
+    def _capacity_state(self, timing=None):
+        started = time.perf_counter()
+        with self.metadata_lock:
+            if timing is not None:
+                timing.durations["metadata_lock"] = (time.perf_counter() - started) * 1000
+            snapshot, now = self.capacity_snapshot, time.monotonic()
+            stale = snapshot is None or now >= self.capacity_due
+            refreshing = self.capacity_task is not None and not self.capacity_task.done()
+            if stale and not refreshing and not self.closed and now >= self.capacity_retry_at:
+                self.capacity_attempt = time.time()
+                self.capacity_task = self.capacity_executor.submit(self._refresh_capacity, self.capacity_generation)
+                refreshing = True
+            error, attempt = self.capacity_error, self.capacity_attempt
+        state = "refreshing" if refreshing else "failed" if error else "stale" if stale else "fresh"
+        return snapshot, {
+            "state": state,
+            "stale": stale,
+            "measured_at": utc(snapshot.measured_at) if snapshot else None,
+            "attempted_at": utc(attempt),
+            "error": error,
+            "l2_scan_ms": round(snapshot.l2_ms, 3) if snapshot else None,
+            "l3_scan_ms": round(snapshot.l3_ms, 3) if snapshot else None,
+        }
+
+    def _invalidate_capacity(self):
+        with self.metadata_lock:
+            self.capacity_due = 0
+            self.capacity_generation += 1
+
+    def status(self, timing=None, cancelled=None):
+        timing = timing or AnalysisTiming()
+        with self.database.read(cancelled) as connection:
+            with timing.measure("policy"):
+                policy = self.policy(connection)
+            with timing.measure("ledger"):
+                usage = self.usage(connection)
+            with timing.measure("assets"):
+                assets = self._asset_status(connection)
+        with timing.measure("disk"):
+            disk = self.disk()
+            database_bytes = self.database.path.stat().st_size
+        snapshot, capacity = self._capacity_state(timing)
+        with timing.measure("l2"):
+            metadata_bytes = snapshot.metadata_bytes if snapshot else None
+        with timing.measure("l3"):
+            aggregate_bytes = snapshot.aggregate_bytes if snapshot else None
         return {
             "policy": policy.model_dump(),
             "usage": {
                 **usage,
-                "metadata_bytes": self.metadata_bytes(),
-                "metadata_accounting": (
-                    "table_pages"
-                    if self.dbstat_available
-                    else "database_active_page_upper_bound"
-                ),
+                "metadata_bytes": metadata_bytes,
+                "metadata_accounting": "table_pages" if self.dbstat_available else "database_active_page_upper_bound",
                 "aggregate_bytes": aggregate_bytes,
-                "protected_bytes": protected_bytes,
-                "database_bytes": self.database.path.stat().st_size,
+                "protected_bytes": assets.pop("protected_bytes"),
+                "database_bytes": database_bytes,
             },
-            "layers": layers,
+            **assets,
             "disk": disk,
+            "capacity": capacity,
             "limits": {
                 "raw_quota_max_bytes": 5 * GIB,
                 "truncate_max_bytes": 2048,
                 "disk_min_free_bytes": GIB,
                 "disk_min_free_ratio": 0.15,
             },
-            "pending_operations": pending,
             "last_cleanup": utc(self.last_cleanup),
             "last_error": self.last_error,
+        }
+
+    def _asset_status(self, connection):
+        protected_bytes = connection.execute(
+            """SELECT COALESCE(SUM(a.size),0)
+               FROM captures c CROSS JOIN storage_assets a
+               WHERE c.protected_until>0 AND c.protected_until>?
+               AND a.capture_id=c.id AND a.layer='L0'""",
+            (time.time(),),
+        ).fetchone()[0]
+        layers = [
+            dict(row)
+            for row in connection.execute(
+                "SELECT layer,COUNT(*) AS files,COALESCE(SUM(size),0) AS bytes FROM storage_assets GROUP BY layer"
+            )
+        ]
+        pending = connection.execute("SELECT COUNT(*) FROM storage_operations WHERE state!='completed'").fetchone()[0]
+        events = [dict(row) for row in connection.execute("SELECT * FROM storage_events ORDER BY id DESC LIMIT 20")]
+        task = connection.execute("SELECT * FROM storage_maintenance_tasks ORDER BY rowid DESC LIMIT 1").fetchone()
+        return {
+            "protected_bytes": protected_bytes,
+            "layers": layers,
+            "pending_operations": pending,
             "events": events,
+            "maintenance": self._task_status(task) if task else None,
         }
 
     def reserve(self, reservation_id, owner, kind, prefix, amount, evict=True):
@@ -513,9 +608,10 @@ class StorageManager:
             if self._busy(asset["capture_id"]):
                 return False
             with self.database.connect() as connection:
-                if not connection.execute(
-                    "SELECT 1 FROM storage_assets WHERE id=? AND path=?", (asset["id"], asset["path"])
-                ).fetchone():
+                current = connection.execute(
+                    "SELECT * FROM storage_assets WHERE id=? AND path=?", (asset["id"], asset["path"])
+                ).fetchone()
+                if not current or (reason == "target_retention" and not self._retention_due(connection, current)):
                     return False
                 if reason != "missing_file" and asset["layer"] == "L0" and connection.execute(
                     "SELECT protected_until FROM captures WHERE id=?", (asset["capture_id"],)
@@ -536,6 +632,16 @@ class StorageManager:
                     ),
                 )
             return self._execute(op)
+
+    def _retention_due(self, connection, asset):
+        now = time.time()
+        if asset["expires_at"] > now:
+            return False
+        if asset["layer"] == "L1" or asset["created_at"] + self.policy(connection).truncated_days * 86400 <= now:
+            return True
+        return connection.execute(
+            "SELECT 1 FROM storage_assets WHERE capture_id=? AND layer='L1'", (asset["capture_id"],)
+        ).fetchone() is not None
 
     def _execute(self, operation_id):
         with self.database.connect() as connection:
@@ -595,7 +701,9 @@ class StorageManager:
                         if target:
                             target.unlink(missing_ok=True)
                     elif op["kind"] == "delete":
-                        if op["reason"] != "missing_file" and op["layer"] == "L0" and capture["protected_until"] > time.time():
+                        protected = op["reason"] != "missing_file" and op["layer"] == "L0" and capture["protected_until"] > time.time()
+                        retained = asset and op["reason"] == "target_retention" and not self._retention_due(connection, asset)
+                        if protected or retained:
                             connection.execute(
                                 "UPDATE storage_operations SET state='completed',error=NULL WHERE id=?",
                                 (operation_id,),
@@ -805,17 +913,88 @@ class StorageManager:
                 return
             self.maintenance_task = self.maintenance_executor.submit(self.maintain)
 
-    def maintain(self, reserve_bytes=0):
+    @staticmethod
+    def _task_status(row):
+        return {
+            "task_id": row["id"], "state": row["state"], "phase": row["phase"],
+            "created_at": utc(row["created_at"]), "started_at": utc(row["started_at"]),
+            "finished_at": utc(row["finished_at"]), "error": row["error"],
+            "capacity_safe": None if row["capacity_safe"] is None else bool(row["capacity_safe"]),
+        }
+
+    def maintenance_status(self, task_id):
+        with self.database.connect() as connection:
+            row = connection.execute("SELECT * FROM storage_maintenance_tasks WHERE id=?", (str(task_id),)).fetchone()
+        if row is None:
+            raise APIError(404, "MAINTENANCE_NOT_FOUND", "未找到清理任务，可能已超出任务记录保留范围")
+        return self._task_status(row)
+
+    def start_maintenance(self, request_id=None):
+        task_id = str(request_id or uuid4())
+        with self.database.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            existing = connection.execute("SELECT * FROM storage_maintenance_tasks WHERE id=?", (task_id,)).fetchone()
+            if existing:
+                return self._task_status(existing)
+            active = connection.execute(
+                "SELECT * FROM storage_maintenance_tasks WHERE state IN ('queued','running')"
+            ).fetchone()
+            if active:
+                if request_id is not None:
+                    raise APIError(409, "MAINTENANCE_IN_PROGRESS", "已有存储清理任务正在执行")
+                return self._task_status(active)
+            row = connection.execute("""
+                INSERT INTO storage_maintenance_tasks(id,state,phase,created_at)
+                VALUES (?,'queued','queued',?) RETURNING *
+            """, (task_id, time.time())).fetchone()
+            connection.execute("""
+                DELETE FROM storage_maintenance_tasks WHERE rowid IN (
+                    SELECT rowid FROM storage_maintenance_tasks ORDER BY rowid DESC LIMIT -1 OFFSET 64
+                )
+            """)
+        with self.inflight_lock:
+            if self.closed:
+                raise APIError(503, "STORAGE_SHUTTING_DOWN", "存储服务正在关闭")
+            self.maintenance_task = self.maintenance_executor.submit(self._run_maintenance, task_id)
+        return self._task_status(row)
+
+    def _run_maintenance(self, task_id):
+        with self.database.connect() as connection:
+            connection.execute(
+                "UPDATE storage_maintenance_tasks SET state='running',started_at=? WHERE id=?", (time.time(), task_id)
+            )
+
+        def progress(phase):
+            with self.database.connect() as connection:
+                connection.execute("UPDATE storage_maintenance_tasks SET phase=? WHERE id=?", (phase, task_id))
+
+        error = None
+        safe = None
+        try:
+            safe = self.maintain(progress=progress)
+        except Exception:
+            logger.exception("Storage maintenance failed")
+            error = "清理任务失败，请查看服务日志"
+        self._invalidate_capacity()
+        with self.database.connect() as connection:
+            connection.execute("""
+                UPDATE storage_maintenance_tasks SET state=?,phase=?,finished_at=?,capacity_safe=?,error=? WHERE id=?
+            """, ("failed" if error else "completed", "finished", time.time(), safe, error, task_id))
+
+    def maintain(self, reserve_bytes=0, progress=None):
+        progress = progress or (lambda _: None)
         with self.maintenance_lock:
             started = time.monotonic()
             from .removal import recover_removals
 
+            progress("recovery")
             recover_removals(self.settings, self.database)
             self.recover(retry=False)
             if time.monotonic() >= self.next_reconcile:
                 self.reconcile()
             policy = self.policy()
             now = time.time()
+            progress("raw_retention")
             with self.database.connect() as connection:
                 assets = connection.execute(
                     """SELECT a.*,l1.id AS truncated FROM storage_assets a JOIN captures c ON c.id=a.capture_id
@@ -834,8 +1013,11 @@ class StorageManager:
                     self.schedule(asset["capture_id"], "truncate")
                     continue
                 self._delete(asset, "target_retention")
+            progress("metadata_retention")
             self.expire_metadata()
+            progress("capacity")
             safe = self.reclaim_capacity(reserve_bytes)
+            progress("file_operations")
             self.schedule_pending()
             self.last_cleanup = now
             self.performance.record("maintenance", started)
@@ -868,12 +1050,38 @@ class StorageManager:
             self.schedule(row["capture_id"])
 
     def expire_metadata(self, reserve_bytes=0):
-        policy = self.policy()
+        # Only one pass can select and evict L2 records. Waiters release the
+        # metadata mutex, and neither the page scan nor deletion holds it.
+        with self.metadata_reclaim:
+            self.metadata_reclaim.wait_for(lambda: not self.metadata_reclaiming)
+            self.metadata_reclaiming = True
+        try:
+            fits = self._expire_packet_metadata(reserve_bytes)
+        finally:
+            with self.metadata_reclaim:
+                self.metadata_reclaiming = False
+                self.metadata_reclaim.notify_all()
+        if not reserve_bytes:
+            self._expire_rollups()
+        return fits
+
+    def _metadata_used_for_limit(self, connection, limit):
+        upper = active_page_bytes(connection)
+        return self.metadata_size(connection) if upper > limit else upper
+
+    def _expire_packet_metadata(self, reserve_bytes):
         now = time.time()
-        cutoff = now - policy.metadata_days * 86400
-        used = self.metadata_bytes()
-        pressure = used + reserve_bytes > policy.metadata_quota_bytes
-        with self.database.connect() as connection:
+        with self.database.read() as connection:
+            policy = self.policy(connection)
+            cutoff = now - policy.metadata_days * 86400
+            limit = policy.metadata_quota_bytes - reserve_bytes
+            if limit <= 0:
+                return False
+            policy_at = connection.execute("SELECT updated_at FROM storage_policy WHERE id=1").fetchone()[0]
+            used = self._metadata_used_for_limit(connection, limit)
+            pressure = used > limit
+            if reserve_bytes and not pressure:
+                return True
             captures = connection.execute(
                 """SELECT id,COALESCE(completed_at,created_at) AS expiry_base FROM captures
                    WHERE status='completed' AND metadata_available=1
@@ -881,39 +1089,64 @@ class StorageManager:
                    ORDER BY COALESCE(completed_at,created_at),id LIMIT 32""",
                 (now if pressure else cutoff,),
             ).fetchall()
+        removed = freed = 0
+        changed = False
         for capture in captures:
             if capture["expiry_base"] > cutoff and not pressure:
                 break
-            with self.database.raw_lock:
-                if self.database.raw_readers.get(capture["id"]):
-                    continue
-                with self.database.connect() as connection:
-                    remaining = connection.execute(
-                        "UPDATE captures SET metadata_available=0,packet_index_status='unavailable' "
-                        "WHERE id=? AND metadata_available=1 AND packet_index_status!='indexing'",
-                        (capture["id"],),
-                    ).rowcount
-                    if not remaining:
-                        continue
-                    connection.execute("DELETE FROM packets WHERE capture_id=?", (capture["id"],))
-                    connection.execute("DELETE FROM flows WHERE capture_id=?", (capture["id"],))
-            self.event(
-                "metadata_retention" if capture["expiry_base"] <= cutoff else "metadata_quota",
-                "逐包元数据与流记录已回收，聚合按各层目标保留", capture["id"], "L2",
+            reclaimed = self._retire_packet_metadata(
+                capture["id"], policy_at, now if pressure else cutoff,
+                "metadata_retention" if capture["expiry_base"] <= cutoff else "metadata_quota", pressure,
             )
-            if pressure and capture["expiry_base"] > cutoff:
-                used = self.measured_size(max_age=0)
-                pressure = used + reserve_bytes > policy.metadata_quota_bytes
-        if reserve_bytes:
-            return not pressure
+            if reclaimed is None:
+                continue
+            changed = True
+            if pressure:
+                removed += 1
+                freed += reclaimed
+                # Allocation deltas choose a recheck point. They are only a
+                # scheduling hint because other layers can also allocate pages.
+                if removed >= 8 or freed >= used - limit:
+                    with self.database.read() as connection:
+                        used = self._metadata_used_for_limit(connection, limit)
+                    pressure = used > limit
+                    removed = freed = 0
+        if changed:
+            self._invalidate_capacity()
+        return self.metadata_fits(limit) if pressure and removed else not pressure
 
-        for bit, interval, days in (
-            (1, 1, policy.seconds_days),
-            (2, 60, policy.minutes_days),
-            (4, 3600, policy.hours_days),
-        ):
-            cutoff = now - days * 86400
+    def _retire_packet_metadata(self, capture_id, policy_at, cutoff, reason, count_pages):
+        with self.database.raw_lock:
+            if self.database.raw_readers.get(capture_id):
+                return None
             with self.database.connect() as connection:
+                connection.execute("BEGIN IMMEDIATE")
+                before = active_page_bytes(connection) if count_pages else 0
+                if not connection.execute("""
+                    UPDATE captures SET metadata_available=0,packet_index_status='unavailable'
+                    WHERE id=? AND status='completed' AND metadata_available=1
+                    AND packet_index_status!='indexing' AND COALESCE(completed_at,created_at)<=?
+                    AND (SELECT updated_at FROM storage_policy WHERE id=1)=?
+                """, (capture_id, cutoff, policy_at)).rowcount:
+                    return None
+                connection.execute("DELETE FROM packets WHERE capture_id=?", (capture_id,))
+                connection.execute("DELETE FROM flows WHERE capture_id=?", (capture_id,))
+                connection.execute("""
+                    INSERT INTO storage_events (capture_id,layer,reason,message,created_at)
+                    VALUES (?,'L2',?,'逐包元数据与流记录已回收，聚合按各层目标保留',?)
+                """, (capture_id, reason, time.time()))
+                return before - active_page_bytes(connection) if count_pages else 0
+
+    def _expire_rollups(self):
+        now = time.time()
+        for bit, interval, retention in (
+            (1, 1, "seconds_days"),
+            (2, 60, "minutes_days"),
+            (4, 3600, "hours_days"),
+        ):
+            with self.database.connect() as connection:
+                connection.execute("BEGIN IMMEDIATE")
+                cutoff = now - getattr(self.policy(connection), retention) * 86400
                 rows = connection.execute(f"""
                     SELECT id FROM captures
                     WHERE status='completed' AND (retention_mask & {bit})=0
@@ -942,6 +1175,8 @@ class StorageManager:
                     )
                 connection.executemany(f"UPDATE monitor_segments SET retention_mask=retention_mask|{bit} WHERE id=?", segments)
         with self.database.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            policy = self.policy(connection)
             alerts = connection.execute(
                 "SELECT id,capture_id FROM alerts WHERE created_at<? ORDER BY created_at,id LIMIT 256",
                 (now - policy.hours_days * 86400,),
@@ -955,10 +1190,9 @@ class StorageManager:
                 "DELETE FROM storage_events WHERE id IN (SELECT id FROM storage_events WHERE created_at<? ORDER BY created_at LIMIT 256)",
                 (now - 365 * 86400,),
             )
-        return not pressure
-
     def close(self):
-        with self.inflight_lock:
+        with self.inflight_lock, self.metadata_lock:
             self.closed = True
         self.maintenance_executor.shutdown(wait=True)
         self.executor.shutdown(wait=True)
+        self.capacity_executor.shutdown(wait=True)

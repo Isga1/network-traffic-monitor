@@ -40,6 +40,7 @@ import {
   request,
   query,
   querySignal,
+  newRequestId as importRequestId,
   number,
   bytes,
   date,
@@ -877,14 +878,6 @@ async function sortHistory(key?: string) {
     error.value = message(reason);
   }
 }
-function importRequestId() {
-  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
-  const buffer = crypto.getRandomValues(new Uint8Array(16));
-  buffer[6] = (buffer[6]! & 15) | 64;
-  buffer[8] = (buffer[8]! & 63) | 128;
-  const hex = Array.from(buffer, (value) => value.toString(16).padStart(2, "0")).join("");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-}
 function chooseFiles(chosen: FileList | undefined | null) {
   if (!chosen?.length || uploadBusy.value) return;
   if (chosen.length > 20) {
@@ -1214,7 +1207,7 @@ onUnmounted(() => {
             ></span
           >
         </div>
-        <div class="version">网络观测工作空间 <span>v0.7.7</span></div>
+        <div class="version">网络观测工作空间 <span>v0.7.8</span></div>
       </div>
     </aside>
 

@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from "vue";
-import { request, bytes, date } from "../api";
+import { computed, onMounted, onUnmounted, ref } from "vue";
+import { APIError, request, bytes, date, newRequestId, querySignal } from "../api";
 const props = defineProps<{ apiPrefix: string }>();
 interface Policy {
   raw_quota_bytes: number;
@@ -19,84 +19,176 @@ interface Status {
     used_bytes: number;
     reserved_bytes: number;
     accounted_bytes: number;
-    metadata_bytes: number;
+    metadata_bytes: number | null;
     metadata_accounting?: string;
-    aggregate_bytes: number;
+    aggregate_bytes: number | null;
     protected_bytes: number;
     database_bytes: number;
   };
   layers: { layer: string; files: number; bytes: number }[];
   disk: { free_bytes: number; free_ratio: number; safe: boolean };
   pending_operations: number;
+  capacity?: {
+    state: "fresh" | "stale" | "refreshing" | "failed";
+    stale: boolean;
+    measured_at: string | null;
+    attempted_at: string | null;
+    error: { message: string } | null;
+  };
+  maintenance?: MaintenanceTask | null;
   last_cleanup: string | null;
   last_error: string | null;
   events: { id: number; reason: string; message: string; created_at: number }[];
 }
+interface MaintenanceTask {
+  task_id: string;
+  state: "queued" | "running" | "completed" | "failed" | "interrupted";
+  phase: string;
+  capacity_safe: boolean | null;
+  error: string | null;
+}
 const status = ref<Status | null>(null),
   form = ref<Policy | null>(null),
-  error = ref(""),
+  task = ref<MaintenanceTask | null>(null),
+  readError = ref(""),
+  error = ref<{ action: "save" | "cleanup"; message: string } | null>(null),
+  loading = ref(false),
   busy = ref(false),
   saved = ref("");
-let timer: ReturnType<typeof setInterval> | undefined,
-  disposed = false,
-  fetching = false;
+const activeTask = computed(() =>
+  task.value?.state === "queued" || task.value?.state === "running" ? task.value : null,
+);
+const capacityLabels = { fresh: "已更新", stale: "数据待更新", refreshing: "统计更新中", failed: "统计更新失败" };
+const taskPhases: Record<string, string> = {
+  queued: "等待执行", recovery: "恢复文件操作", raw_retention: "检查原包留存",
+  metadata_retention: "检查元数据与聚合留存", capacity: "核对配额与磁盘水位", file_operations: "安排文件转换",
+};
+const capacityBytes = (value: number | null) => value === null ? "待统计" : bytes(value);
+const root = props.apiPrefix + "/storage";
+let timer: ReturnType<typeof setTimeout> | undefined;
+let read: AbortController | undefined;
+let write: AbortController | undefined;
+let cleanupRequestId: string | undefined;
+let failures = 0;
+let disposed = false;
+
+function schedule(delay: number) {
+  clearTimeout(timer);
+  if (!disposed && !busy.value) timer = setTimeout(() => void load(), delay);
+}
+function applyStatus(data: Status) {
+  status.value = data;
+  task.value = data.maintenance ?? null;
+  if (cleanupRequestId && data.maintenance?.task_id === cleanupRequestId) {
+    cleanupRequestId = undefined;
+    if (error.value?.action === "cleanup") error.value = null;
+  }
+  form.value ??= { ...data.policy };
+}
 async function load() {
-  if (fetching) return;
-  fetching = true;
+  if (read || busy.value || disposed) return;
+  clearTimeout(timer);
+  const controller = new AbortController();
+  read = controller;
+  loading.value = true;
+  const pending = activeTask.value;
+  let delay = 10000;
+  const options = { signal: querySignal(controller.signal) };
   try {
-    const data = await request<Status>(props.apiPrefix + "/storage");
-    if (!disposed) {
-      status.value = data;
-      if (!form.value) form.value = { ...data.policy };
+    if (pending) {
+      const updated = await request<MaintenanceTask>(root + "/maintenance/" + pending.task_id, options);
+      if (controller.signal.aborted) return;
+      task.value = updated;
+      delay = activeTask.value ? 1500 : 0;
+    } else {
+      const data = await request<Status>(root, options);
+      if (controller.signal.aborted) return;
+      applyStatus(data);
+      if (activeTask.value || data.capacity?.state === "refreshing") delay = 1500;
     }
+    failures = 0;
+    readError.value = "";
   } catch (e) {
-    if (!disposed)
-      error.value = e instanceof Error ? e.message : "读取存储状态失败";
+    if (controller.signal.aborted) return;
+    readError.value = e instanceof Error ? e.message : "读取存储状态失败";
+    failures = Math.min(failures + 1, 4);
+    delay = Math.min(60000, 10000 * 2 ** (failures - 1));
+    if (pending && e instanceof APIError && e.status === 404) {
+      task.value = null;
+      delay = 0;
+    }
   } finally {
-    fetching = false;
+    if (read === controller) {
+      read = undefined;
+      loading.value = false;
+      if (!controller.signal.aborted) schedule(delay);
+    }
   }
 }
-async function save() {
-  if (!form.value) return;
+function startWrite() {
+  clearTimeout(timer);
+  read?.abort();
+  read = undefined;
+  loading.value = false;
   busy.value = true;
-  error.value = "";
+  error.value = null;
   saved.value = "";
+  write = new AbortController();
+  return write.signal;
+}
+function endWrite() {
+  write = undefined;
+  busy.value = false;
+  schedule(0);
+}
+async function save() {
+  if (!form.value || busy.value) return;
+  const signal = startWrite();
   try {
-    const data = await request<Status>(props.apiPrefix + "/storage", {
+    const data = await request<Status>(root, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(form.value),
+      signal: querySignal(signal),
     });
-    if (!disposed) {
-      status.value = data;
+    if (!signal.aborted) {
+      applyStatus(data);
       form.value = { ...data.policy };
-      saved.value = "策略已保存并应用";
+      saved.value = "策略已保存，留存维护在后台执行";
     }
   } catch (e) {
-    error.value = e instanceof Error ? e.message : "保存失败";
+    if (!signal.aborted) error.value = { action: "save", message: e instanceof Error ? e.message : "保存失败" };
   } finally {
-    busy.value = false;
+    endWrite();
   }
 }
 async function cleanup() {
-  busy.value = true;
-  error.value = "";
+  if (busy.value || activeTask.value) return;
+  const signal = startWrite();
+  cleanupRequestId ??= newRequestId();
   try {
-    await request(props.apiPrefix + "/storage/maintenance", { method: "POST" });
-    await load();
+    const data = await request<MaintenanceTask | Status>(root + "/maintenance", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ request_id: cleanupRequestId }),
+      signal: querySignal(signal),
+    });
+    if (signal.aborted) return;
+    cleanupRequestId = undefined;
+    if ("task_id" in data) task.value = data;
+    else applyStatus(data);
   } catch (e) {
-    error.value = e instanceof Error ? e.message : "清理失败";
+    if (!signal.aborted) error.value = { action: "cleanup", message: e instanceof Error ? e.message : "启动清理失败" };
   } finally {
-    busy.value = false;
+    endWrite();
   }
 }
-onMounted(() => {
-  void load();
-  timer = setInterval(() => void load(), 10000);
-});
+onMounted(() => void load());
 onUnmounted(() => {
   disposed = true;
-  clearInterval(timer);
+  clearTimeout(timer);
+  read?.abort();
+  write?.abort();
 });
 </script>
 <template>
@@ -106,12 +198,20 @@ onUnmounted(() => {
         <h2>存储策略</h2>
         <p>容量是硬限制，保留时间是清理目标。异常保护也计入原包配额。</p>
       </div>
-      <button class="button small" :disabled="busy" @click="cleanup">
-        检查并清理
-      </button>
+      <div class="iteration-actions">
+        <button class="button small" :disabled="loading || busy" @click="load">刷新状态</button>
+        <button class="button small" :disabled="busy || !!activeTask" @click="cleanup">检查并清理</button>
+      </div>
     </div>
-    <p v-if="error" class="notice error" role="alert">{{ error }}</p>
+    <p v-if="readError" class="notice error" role="alert">{{ readError }}</p>
+    <p v-if="error" class="notice error" role="alert">{{ error.message }}</p>
     <p v-if="saved" class="notice success" role="status">{{ saved }}</p>
+    <p v-if="task" class="notice" :class="{ error: !!task.error }" role="status">
+      清理任务 · {{
+        task.error || (activeTask ? taskPhases[task.phase] || "正在处理"
+          : task.capacity_safe === false ? "已完成，原包配额或磁盘水位仍有压力" : "已完成")
+      }}
+    </p>
     <template v-if="status && form">
       <div class="iteration-stats">
         <div>
@@ -126,7 +226,7 @@ onUnmounted(() => {
         </div>
         <div>
           <small>逐包元数据及流</small
-          ><strong>{{ bytes(status.usage.metadata_bytes) }}</strong
+          ><strong>{{ capacityBytes(status.usage.metadata_bytes) }}</strong
           ><span>数据库主文件 {{ bytes(status.usage.database_bytes) }}</span>
         </div>
         <div>
@@ -143,11 +243,19 @@ onUnmounted(() => {
         <span v-for="layer in status.layers" :key="layer.layer"
           >{{ layer.layer }} · {{ layer.files }} 个文件 ·
           {{ bytes(layer.bytes) }}</span
-        ><span>L2 元数据 {{ bytes(status.usage.metadata_bytes) }}</span
-        ><span>L3 聚合与告警 {{ bytes(status.usage.aggregate_bytes) }}</span
+        ><span>L2 元数据 {{ capacityBytes(status.usage.metadata_bytes) }}</span
+        ><span>L3 聚合与告警 {{ capacityBytes(status.usage.aggregate_bytes) }}</span
         ><span>其中异常保护 {{ bytes(status.usage.protected_bytes) }}</span
         ><span>待完成文件操作 {{ status.pending_operations }}</span>
       </div>
+      <p v-if="status.capacity" class="muted" role="status">
+        容量统计 · {{ capacityLabels[status.capacity.state] }}
+        <template v-if="status.capacity.measured_at"> · {{ date(status.capacity.measured_at) }}</template>
+        <template v-else-if="status.capacity.state === 'failed' && status.capacity.attempted_at">
+          · 上次尝试 {{ date(status.capacity.attempted_at) }}
+        </template>
+        <template v-if="status.capacity.error"> · {{ status.capacity.error.message }}</template>
+      </p>
       <p class="muted">
         <template
           v-if="
@@ -268,6 +376,6 @@ onUnmounted(() => {
         <li v-if="!status.events.length">暂无回收记录</li>
       </ul>
     </template>
-    <p v-else class="empty-state">正在读取存储策略…</p>
+    <p v-else-if="loading" class="empty-state">正在读取存储策略…</p>
   </section>
 </template>

@@ -21,8 +21,8 @@ from .ip_analysis import IPQuery
 from .detection import DetectionRule, EvaluationRange
 from .exports import PacketSelection
 from .removal import BatchRemoval, CaptureSelection
-from .link import allowed
-from .analysis_query import monitor_query, relay_analysis
+from .link import allowed, cancellable_query
+from .analysis_query import relay_analysis
 
 
 class NodeBody(BaseModel):
@@ -307,8 +307,8 @@ def create_node_router(app):
 
     async def relay(node_id, request, suffix, method="GET", supplied_body=None, fields=()):
         node = app.state.gateway.get(node_id)
-        analysis = monitor_query(method, suffix)
-        timed = analysis or (method == "GET" and suffix in ("/captures", "/history", "/monitor/jobs"))
+        cancellable = cancellable_query(method, suffix)
+        timed = cancellable or (method == "GET" and suffix in ("/captures", "/history", "/monitor/jobs"))
         probe_ms = None
         if (
             not node["health_json"]
@@ -331,7 +331,7 @@ def create_node_router(app):
         operation = app.state.gateway.request(
             node, method, suffix, params=request.query_params.multi_items(), body=body
         )
-        response = await relay_analysis(request, operation) if analysis else await operation
+        response = await relay_analysis(request, operation) if cancellable else await operation
         rpc_ms = (time.perf_counter() - started) * 1000
         metrics = []
         if timed:
@@ -466,6 +466,10 @@ def create_node_router(app):
     @router.post("/{node_id}/storage/maintenance")
     async def storage_maintenance(node_id: UUID, request: Request):
         return await relay(node_id, request, "/storage/maintenance", "POST")
+
+    @router.get("/{node_id}/storage/maintenance/{task_id}")
+    async def storage_maintenance_status(node_id: UUID, task_id: UUID, request: Request):
+        return await relay(node_id, request, f"/storage/maintenance/{task_id}")
 
     @router.get("/{node_id}/monitor/jobs")
     async def monitors(node_id: UUID, request: Request):

@@ -134,6 +134,21 @@ def test_node_credentials_rotation_and_safe_registry(network):
     assert a.get("/api/v1/captures").status_code == 200
 
 
+def test_storage_timing_and_maintenance_are_forwarded_to_the_selected_node(network):
+    panel, a, _, nodes, *_ = network
+    first, second = [f"/api/v1/nodes/{item['node_id']}/storage" for item in nodes]
+    response = panel.get(first).raise_for_status()
+    assert all(metric + ";dur=" in response.headers["Server-Timing"] for metric in
+               ("policy", "ledger", "disk", "l2", "l3", "metadata_lock", "assets", "serialize", "agent_rpc"))
+    request_id = str(uuid4())
+    started = panel.post(first + "/maintenance", json={"request_id": request_id})
+    assert started.status_code == 202 and started.json()["task_id"] == request_id
+    suffix = "/maintenance/" + request_id
+    a.app.state.storage.maintenance_task.result(timeout=10)
+    assert panel.get(first + suffix).raise_for_status().json()["state"] == "completed"
+    assert panel.get(second + suffix).status_code == 404
+
+
 def test_node_ip_directory_precedence_and_full_result_filter(network, tmp_path):
     panel, a, b, nodes, *_ = network
     path = write_pcap(tmp_path / "ip-book.pcap", [

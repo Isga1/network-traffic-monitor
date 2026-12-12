@@ -128,8 +128,9 @@ P1 的告警提供只读查询：本地结果使用 `GET /captures/{capture_id}/
 | POST | `/monitor/jobs/{job_id}/pause`、`resume`、`stop` | 用户暂停、条件恢复后手动恢复、停止并处理尾段；不自动恢复采集 |
 | GET | `/monitor/jobs/{job_id}/segments` | 分页分段记录；稳定 sequence、capture_id、状态、包/字节计数；结果删除后 capture_id 为 null |
 | GET | `/monitor/jobs/{job_id}/traffic` | interval_seconds=1/60/3600，direction 可选，limit 默认 300、最大 3600；按时间升序返回最新观测桶 |
-| GET / PUT | `/storage` | 查看用量、分层/保护/磁盘/转换状态；提交完整的有界策略并持久化 |
-| POST | `/storage/maintenance` | 检查保留、容量、水位、恢复日志并安排异步压缩 |
+| GET / PUT | `/storage` | 查看最新容量快照及当前原包账本、磁盘和策略，或保存策略并调度后台维护 |
+| POST | `/storage/maintenance` | 返回 202 和清理任务状态，可提供 UUID `request_id` 用于安全重试 |
+| GET | `/storage/maintenance/{task_id}` | 查询清理任务、当前阶段和终态 |
 | POST | `/enrollments` | Panel：生成 600 秒、一次性凭据，body 为 name；只返回这次短期凭据 |
 | POST | `/enrollments/exchange` | 安装器：提交 enrollment_token 和 base_url，单次兑换独立 Agent 凭据并登记节点 |
 | POST | `/nodes/{node_id}/credentials/rotate` | Panel：后台轮换并核实，浏览器响应不含永久凭据 |
@@ -143,7 +144,11 @@ P1 的告警提供只读查询：本地结果使用 `GET /captures/{capture_id}/
 
 L1 包响应的 captured_length 为当前保留长度，original_captured_length 为入库时捕获长度，frame_length 始终为原始帧长；bytes 长度与当前 captured_length 一致。元数据过期返回 `410 / PACKET_METADATA_EXPIRED` 或 `FLOW_METADATA_EXPIRED`；没有原包时字段/bytes 为 410，未过期元数据列表可继续访问。手动原包清理继续清除包索引并保留流和聚合。
 
-storage.usage.metadata_accounting 明确区分 table_pages 与 database_active_page_upper_bound。没有 SQLite dbstat 时采用全部活跃数据库页面的保守上界，不按固定行宽估算容量；此时 L2/L3 展示值不可相加。原包容量为实际文件加采集/转换预留，最高 5 GiB，包含异常保护；配额降低到当前用量以下返回 409。
+`usage.metadata_accounting` 为 `table_pages` 或 `database_active_page_upper_bound`。缺少 SQLite dbstat 时，L2 和 L3 各自显示整库活跃页面上界，两值不可相加。原包容量为实际文件加采集和转换预留，最高 5 GiB，包含异常保护。配额降到当前用量以下返回 409。
+
+从 0.7.8 起，`usage.metadata_bytes` 和 `usage.aggregate_bytes` 读取最近一次成功采样。首次采样前两者为 `null`。响应的 `capacity` 提供 `state`（`fresh`、`stale`、`refreshing` 或 `failed`）、`stale`、`measured_at`、`attempted_at`、`error` 及采样耗时 `l2_scan_ms` 和 `l3_scan_ms`。刷新失败时继续提供最近成功值及错误原因。GET 的 `Server-Timing` 单列 `policy`、`ledger`、`disk`、`l2`、`l3`、`metadata_lock`、`assets` 和 `serialize`。其中 `l2` 和 `l3` 是读取快照的耗时，代理另记 `agent_rpc`。
+
+清理状态包含 `task_id`、`state`、`phase`、开始和结束时间、`capacity_safe`（原包及磁盘水位）和 `error`。重复提交同一 `request_id` 返回已登记任务。当前有任务执行时，新 ID 返回 `409 / MAINTENANCE_IN_PROGRESS`，空请求体返回当前任务。服务重启将未结束的任务标为 `interrupted`，已登记的文件操作由恢复流程继续处理。GET 存储状态附带最近一次清理任务。
 
 `GET /nodes?refresh=false` 读取后台检查缓存；默认刷新行为兼容 P1。Panel 后台默认每 15 秒检查，节点页定时展示 checked_at。工具 dropped/received/ISB 计数的 null 表示不可用，0 为实测零；不将 skipped_packet_count 当作采集丢包，也不累加可能累计的分段 ISB。
 

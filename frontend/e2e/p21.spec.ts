@@ -15,7 +15,7 @@ test("P2.1 存储策略保存、有界校验与窄屏布局", async ({ page }) =
     const next = original.policy.raw_quota_bytes / 1048576 + 1;
     await quota.fill(String(next));
     await page.getByRole("button", { name: "保存策略", exact: true }).click();
-    await expect(page.getByRole("status")).toHaveText("策略已保存并应用");
+    await expect(page.getByText("策略已保存，留存维护在后台执行")).toBeVisible();
     expect(
       (await (await page.request.get("/api/v1/storage")).json()).policy
         .raw_quota_bytes,

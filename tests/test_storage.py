@@ -1,8 +1,13 @@
 import json
+import threading
 import time
-import pytest
 from collections import namedtuple
+from uuid import uuid4
 
+import pytest
+from fastapi.testclient import TestClient
+
+from backend.main import create_app
 from conftest import frame, import_file, write_pcap
 
 
@@ -97,6 +102,7 @@ def test_quota_protection_reservations_and_watermarks(client, tmp_path):
             "UPDATE captures SET protected_until=? WHERE id=?",
             (time.time() + 3600, first),
         )
+    assert storage.status()["usage"]["protected_bytes"] > 0
     client.app.state.settings.raw_quota_bytes = 50
     assert not storage.maintain()
     assert client.get("/api/v1/captures/" + first).json()["raw_available"]
@@ -143,6 +149,7 @@ def test_independent_retention_rollups_and_policy_validation(client, tmp_path):
     root = "/api/v1/captures/" + capture_id
     db = client.app.state.database
     policy = client.get("/api/v1/storage").json()["policy"]
+    client.app.state.storage.capacity_task.result(timeout=10)
     assert client.get("/api/v1/storage").json()["usage"]["aggregate_bytes"] > 0
     assert client.app.state.storage.reserve(
         "test-reserve", "test", "ring", "rings/test/", 200000
@@ -196,6 +203,158 @@ def test_independent_retention_rollups_and_policy_validation(client, tmp_path):
         == 1
     )
     assert client.get(root).json()["total_packet_count"] == 1
+
+
+def test_storage_snapshot_refresh_is_single_flight_and_survives_failure(client, monkeypatch):
+    storage = client.app.state.storage
+    entered, release = threading.Event(), threading.Event()
+    refresh = storage._refresh_capacity
+    first_calls = []
+
+    def slow_refresh(generation):
+        first_calls.append(generation)
+        entered.set()
+        assert release.wait(10)
+        refresh(generation)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, "_refresh_capacity", slow_refresh)
+        try:
+            response = client.get("/api/v1/storage").raise_for_status()
+            assert entered.wait(5)
+            assert response.json()["capacity"]["state"] == "refreshing"
+            assert response.json()["usage"]["metadata_bytes"] is None
+            assert all(
+                name + ";dur=" in response.headers["Server-Timing"]
+                for name in ("policy", "ledger", "disk", "l2", "l3", "metadata_lock", "assets", "serialize")
+            )
+            for _ in range(4):
+                assert client.get("/api/v1/storage").json()["capacity"]["state"] == "refreshing"
+            assert first_calls == [0]
+        finally:
+            release.set()
+            storage.capacity_task.result(timeout=10)
+    saved = client.get("/api/v1/storage").json()
+    assert saved["capacity"]["measured_at"] and saved["capacity"]["state"] == "fresh"
+    assert saved["usage"]["metadata_bytes"] > 0
+
+    def failing_measurement(*_args):
+        assert storage.metadata_lock.acquire(blocking=False)
+        storage.metadata_lock.release()
+        raise RuntimeError("capacity unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, "dbstat_available", True)
+        patch.setattr(storage, "metadata_size", failing_measurement)
+        storage._invalidate_capacity()
+        stale = client.get("/api/v1/storage").raise_for_status().json()
+        assert stale["capacity"]["stale"] and stale["usage"]["metadata_bytes"] == saved["usage"]["metadata_bytes"]
+        storage.capacity_task.result(timeout=10)
+        failed_sample = storage.capacity_task
+        failed = client.get("/api/v1/storage").json()
+        assert failed["capacity"]["state"] == "failed"
+        assert failed["capacity"]["error"]["code"] == "CAPACITY_SAMPLE_FAILED"
+        assert storage.capacity_task is failed_sample
+    with storage.metadata_lock:
+        storage.capacity_retry_at = 0
+    client.get("/api/v1/storage").raise_for_status()
+    storage.capacity_task.result(timeout=10)
+    recovered = client.get("/api/v1/storage").json()
+    assert recovered["capacity"]["state"] == "fresh" and recovered["capacity"]["error"] is None
+
+
+def test_policy_save_and_manual_maintenance_do_not_wait_for_work(client, monkeypatch):
+    storage = client.app.state.storage
+    if storage.maintenance_task:
+        storage.maintenance_task.result(timeout=10)
+    entered, release = threading.Event(), threading.Event()
+    phases = []
+
+    def maintain(reserve_bytes=0, progress=None):
+        if progress:
+            progress("metadata_retention")
+            phases.append("metadata_retention")
+        entered.set()
+        assert release.wait(10)
+        return True
+
+    monkeypatch.setattr(storage, "maintain", maintain)
+    try:
+        policy = client.get("/api/v1/storage").json()["policy"]
+        policy["full_hours"] = 12
+        saved = client.put("/api/v1/storage", json=policy).raise_for_status().json()
+        assert saved["policy"]["full_hours"] == 12 and entered.wait(5)
+        request_id = str(uuid4())
+        response = client.post("/api/v1/storage/maintenance", json={"request_id": request_id})
+        assert response.status_code == 202 and response.json()["task_id"] == request_id
+        route = "/api/v1/storage/maintenance/" + request_id
+        assert client.get(route).json()["state"] == "queued"
+        assert client.post("/api/v1/storage/maintenance", json={"request_id": request_id}).json()["task_id"] == request_id
+        assert client.post("/api/v1/storage/maintenance", json={"request_id": str(uuid4())}).status_code == 409
+    finally:
+        release.set()
+        storage.maintenance_task.result(timeout=10)
+    finished = client.get(route).raise_for_status().json()
+    assert finished["state"] == "completed" and finished["capacity_safe"]
+    assert client.post("/api/v1/storage/maintenance", json={"request_id": request_id}).json() == finished
+    assert phases == ["metadata_retention"]
+    assert client.get("/api/v1/storage").json()["maintenance"] == finished
+
+
+def test_pressure_reclaims_using_batched_page_checks_and_keeps_leases(client, monkeypatch):
+    storage = client.app.state.storage
+    db = client.app.state.database
+    if storage.maintenance_task:
+        storage.maintenance_task.result(timeout=10)
+    captures = [str(uuid4()) for _ in range(12)]
+    now = time.time()
+    with db.connect() as c:
+        c.executemany("""
+            INSERT INTO captures(id,import_id,filename,file_size,created_at,completed_at,status,packet_index_status)
+            VALUES (?,?,'test.pcap',0,?,?,'completed','ready')
+        """, ((cid, cid, now - 60 + i, now - 60 + i) for i, cid in enumerate(captures)))
+        c.executemany("""
+            INSERT INTO packets(capture_id,packet_id,time_seconds,time_nanoseconds,frame_length,captured_length,
+                source,destination,protocol,protocols,info,direction)
+            VALUES (?,1,1,0,60,60,'a','b','DATA','data',?,'unknown')
+        """, ((cid, "x" * (512 * 1024)) for cid in captures))
+        starting = storage.metadata_size(c)
+        quota = starting - 3 * 1024**2
+        policy = storage.policy(c).model_copy(update={"metadata_quota_bytes": quota})
+        c.execute("UPDATE storage_policy SET configuration=? WHERE id=1", (policy.model_dump_json(),))
+    measured = storage.metadata_size
+    calls = []
+
+    def count_scan(connection):
+        assert storage.metadata_lock.acquire(blocking=False)
+        storage.metadata_lock.release()
+        calls.append(1)
+        return measured(connection)
+
+    monkeypatch.setattr(storage, "metadata_size", count_scan)
+    with db.file_lease(captures[0]):
+        assert storage.expire_metadata(1)
+    with db.read() as c:
+        assert c.execute("SELECT metadata_available FROM captures WHERE id=?", (captures[0],)).fetchone()[0]
+        assert measured(c) + 1 <= quota
+        removed = c.execute("SELECT COUNT(*) FROM captures WHERE metadata_available=0").fetchone()[0]
+        assert removed >= 6 and len(calls) < removed
+        assert c.execute("SELECT COUNT(*) FROM storage_events WHERE reason='metadata_quota'").fetchone()[0] == removed
+
+
+def test_restart_marks_unfinished_maintenance_interrupted(settings):
+    task_id = str(uuid4())
+    with TestClient(create_app(settings)) as client:
+        with client.app.state.database.connect() as c:
+            c.execute("""
+                INSERT INTO storage_maintenance_tasks(id,state,phase,created_at)
+                VALUES (?,'running','file_operations',?)
+            """, (task_id, time.time()))
+    with TestClient(create_app(settings)) as client:
+        previous = client.get("/api/v1/storage/maintenance/" + task_id).raise_for_status().json()
+        assert previous["state"] == "interrupted"
+        assert previous["finished_at"] and previous["error"]
+        assert client.post("/api/v1/storage/maintenance", json={"request_id": task_id}).json() == previous
 
 
 def test_conversion_recovery_after_reader_releases(client, baseline):

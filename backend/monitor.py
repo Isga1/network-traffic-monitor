@@ -789,7 +789,7 @@ class MonitorService:
                 disk["free_ratio"] >= 0.18
                 and disk["free_bytes"] >= int(1.25 * 1024**3)
                 and usage["accounted_bytes"] + budget <= quota.raw_quota_bytes
-                and self.storage.metadata_bytes() < quota.metadata_quota_bytes * 0.8
+                and self.storage.recovery_metadata_fits((4 * quota.metadata_quota_bytes - 1) // 5)
             )
             checks = job["healthy_checks"] + 1 if safe else 0
             with self.database.connect() as c:

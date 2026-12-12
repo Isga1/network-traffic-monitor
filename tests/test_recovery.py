@@ -44,7 +44,7 @@ def test_recovery_opt_in_hysteresis_backoff_and_manual_intent(
             },
         )
         monkeypatch.setattr(service.storage, "usage", lambda: {"accounted_bytes": 0})
-        monkeypatch.setattr(service.storage, "metadata_bytes", lambda: 0)
+        monkeypatch.setattr(service.storage, "recovery_metadata_fits", lambda _: True)
 
         def resume(identifier, action):
             calls.append((identifier, action))

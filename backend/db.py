@@ -91,7 +91,6 @@ CREATE TABLE IF NOT EXISTS packets (
     PRIMARY KEY(capture_id, packet_id)
 );
 CREATE INDEX IF NOT EXISTS packets_capture_time ON packets(capture_id, time_seconds, time_nanoseconds);
-CREATE INDEX IF NOT EXISTS packets_capture_flow ON packets(capture_id, flow_id, packet_id);
 CREATE TABLE IF NOT EXISTS capture_jobs (
     id TEXT PRIMARY KEY,
     request_id TEXT NOT NULL UNIQUE,
@@ -153,6 +152,15 @@ CREATE TABLE IF NOT EXISTS capture_insights (
 CREATE TABLE IF NOT EXISTS storage_policy (
     id INTEGER PRIMARY KEY CHECK(id=1), configuration TEXT NOT NULL, updated_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS storage_maintenance_tasks (
+    id TEXT PRIMARY KEY,
+    state TEXT NOT NULL CHECK(state IN ('queued','running','completed','failed','interrupted')),
+    phase TEXT NOT NULL,
+    created_at REAL NOT NULL, started_at REAL, finished_at REAL,
+    capacity_safe INTEGER, error TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS storage_maintenance_active ON storage_maintenance_tasks((1))
+    WHERE state IN ('queued','running');
 CREATE TABLE IF NOT EXISTS storage_assets (
     id TEXT PRIMARY KEY, capture_id TEXT NOT NULL REFERENCES captures(id) ON DELETE CASCADE,
     layer TEXT NOT NULL CHECK(layer IN ('L0','L1')), path TEXT NOT NULL UNIQUE,
@@ -306,6 +314,7 @@ CREATE INDEX IF NOT EXISTS monitor_events_recent ON monitor_events(monitor_id,id
 CREATE INDEX IF NOT EXISTS alerts_retention ON alerts(created_at,id);
 CREATE INDEX IF NOT EXISTS alerts_windows ON alerts(window_start,window_end);
 CREATE INDEX IF NOT EXISTS captures_missing_protection ON captures(protected_until) WHERE raw_path IS NULL;
+CREATE INDEX IF NOT EXISTS captures_protected ON captures(protected_until,id) WHERE protected_until>0;
 CREATE INDEX IF NOT EXISTS monitor_segments_closed ON monitor_segments(monitor_id,closed_at);
 CREATE INDEX IF NOT EXISTS monitor_segments_coverage_end ON monitor_segments(monitor_id,coverage_end)
     WHERE coverage_end IS NOT NULL;
@@ -555,7 +564,14 @@ class Database:
                     CREATE INDEX IF NOT EXISTS monitor_segments_retention_{bit}
                     ON monitor_segments(closed_at,id) WHERE (retention_mask & {bit})=0
                 """)
-            connection.execute("PRAGMA user_version = 12")
+            # The flow FK cascade looks up packets by flow_id alone. Put that
+            # column first in the existing index and reuse pages from its old
+            # layout. Keep the index and version change atomic on upgrade.
+            connection.execute("SAVEPOINT packet_flow_index")
+            connection.execute("DROP INDEX IF EXISTS packets_capture_flow")
+            connection.execute("CREATE INDEX IF NOT EXISTS packets_flow_capture ON packets(flow_id,capture_id,packet_id)")
+            connection.execute("PRAGMA user_version = 13")
+            connection.execute("RELEASE packet_flow_index")
 
     def recover_interrupted(self):
         with self.connect() as connection:

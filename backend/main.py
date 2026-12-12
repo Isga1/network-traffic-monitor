@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Literal
 from uuid import UUID, uuid4
 
-from fastapi import FastAPI, File, Form, Query, UploadFile
+from fastapi import FastAPI, File, Form, Query, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -44,12 +44,12 @@ from .auth import AgentAuthorization, SameOriginWrites
 from .capture import CaptureService, capture_interfaces, dumpcap_health
 from .capture_api import create_capture_router
 from .nodes import NodeGateway, create_node_router
-from .service import ImportService, maintain_storage, recover_orphan_files
+from .analysis_query import run_analysis
+from .service import ImportService, recover_orphan_files
 from .removal import CaptureReadLease, create_removal_router, recover_removals
 from .exports import create_export_router
 from .insights import create_insights_router
-from .storage import StorageManager
-from .storage import StoragePolicyUpdate
+from .storage import StorageMaintenanceRequest, StorageManager, StoragePolicyUpdate
 from .monitor import MonitorService, create_monitor_router
 from .enrollment import create_enrollment_router
 from .panel_auth import PanelAuthorization, create_auth_router, initialize_admin
@@ -157,7 +157,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             application.state.gateway = NodeGateway(
                 settings, database, application.state.links
             )
-        maintain_storage(settings, database)
+        # Recover the raw ledger before accepting writes. The maintenance
+        # worker handles retention and the expensive capacity measurements.
+        application.state.storage.reconcile()
+        application.state.storage.request_maintenance()
 
         async def cleanup_loop():
             while True:
@@ -219,7 +222,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(
         title="流量观测台" if settings.mode == "panel" else "流量采集 Agent",
-        version="0.7.7",
+        version="0.7.8",
         lifespan=lifespan,
         description="离线与远程采集、多节点查询、协议与字节双向定位、协议分布、批次清理和秒级阈值告警。",
     )
@@ -341,17 +344,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         }
 
     @app.get("/api/v1/storage", tags=["存储策略"])
-    def storage_status():
-        return app.state.storage.status()
+    async def storage_status(request: Request):
+        return await run_analysis(
+            request, lambda cancelled, timing: timing.response(app.state.storage.status(timing, cancelled)),
+        )
 
     @app.put("/api/v1/storage", tags=["存储策略"])
     def storage_update(body: StoragePolicyUpdate):
         return app.state.storage.update_policy(body)
 
-    @app.post("/api/v1/storage/maintenance", tags=["存储策略"])
-    def storage_cleanup():
-        app.state.storage.maintain()
-        return app.state.storage.status()
+    @app.post("/api/v1/storage/maintenance", status_code=202, tags=["存储策略"])
+    def storage_cleanup(body: StorageMaintenanceRequest | None = None):
+        return app.state.storage.start_maintenance(body.request_id if body else None)
+
+    @app.get("/api/v1/storage/maintenance/{task_id}", tags=["存储策略"])
+    def storage_maintenance_status(task_id: UUID):
+        return app.state.storage.maintenance_status(task_id)
 
     @app.post(
         "/api/v1/imports",

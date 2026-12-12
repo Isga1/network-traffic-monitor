@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse
 
 from .http_utils import APIError
 
-VERSION = "0.7.7"
+VERSION = "0.7.8"
 FILES = (
     "bootstrap-agent.sh",
     f"monitor-agent-{VERSION}.tar.gz",

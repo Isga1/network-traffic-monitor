@@ -22,6 +22,7 @@ RULES = {
     "GET": [
         r"/health",
         r"/storage",
+        rf"/storage/maintenance/{ID}",
         r"/history",
         r"/capture/(interfaces|jobs)",
         rf"/capture/jobs/{ID}",
@@ -58,6 +59,10 @@ RULES = {
 
 def allowed(method, path):
     return any(re.fullmatch(pattern, path) for pattern in RULES.get(method, ()))
+
+
+def cancellable_query(method, path):
+    return monitor_query(method, path) or (method == "GET" and path == "/storage")
 
 
 def encode_response(request_id, response):
@@ -143,7 +148,7 @@ class RPCPeer:
             ) from error
         finally:
             self.pending.pop(request_id, None)
-            if future.cancelled() and self.cancel_supported and monitor_query(method, path):
+            if future.cancelled() and self.cancel_supported and cancellable_query(method, path):
                 with suppress(Exception):
                     await asyncio.wait_for(self.send_json({"type": "cancel", "id": request_id}), .25)
 
@@ -179,7 +184,7 @@ class RPCPeer:
                 ),
             )
             return
-        cancellable = monitor_query(item.get("method"), item.get("path", ""))
+        cancellable = cancellable_query(item.get("method"), item.get("path", ""))
         if item["id"] in self.analysis_tasks:
             raise ValueError("Duplicate analysis request ID")
         task = asyncio.create_task(self.dispatch(item))
@@ -319,7 +324,7 @@ def create_link_router(app):
                         str(node_id),
                     ),
                 )
-            return httpx.Response(200, json={"connected": True, "version": "0.7.7"})
+            return httpx.Response(200, json={"connected": True, "version": "0.7.8"})
 
         peer = RPCPeer(ws.send_text, ws.send_bytes, handler)
         hub.connections[str(node_id)] = (ws, peer)
