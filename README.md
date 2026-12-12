@@ -1,6 +1,8 @@
 # 基于 Python 和 Wireshark 的网络流量分析与异常检测系统
 
-已完成 P0 至 **P2.2.5**。系统支持离线分析、持续采集、跨分段分析、WSS 主动连接、分层存储和字段与字节联动。Vue 3 + TypeScript 提供中文面板，Python + FastAPI 调用 dumpcap / TShark，各实例独立保存 SQLite 与原包。当前版本 **0.7.5**，SQLite schema **v12**。
+已完成 P0 至 **P2.2.5**。系统支持离线分析、持续采集、跨分段分析、WSS 主动连接、分层存储和字段与字节联动。Vue 3 + TypeScript 提供中文面板，Python + FastAPI 调用 dumpcap / TShark，各实例独立保存 SQLite 与原包。当前版本 **0.7.6**，SQLite schema **v12**。
+
+0.7.6 将持续监控历史与详细统计解耦，列表分别显示累计采集量与当前留存。 [同库基准与统计口径](document/monitor-history-query-performance.md)
 
 报文列表可以管理自定义着色规则。Panel 支持按本地 DB-IP Lite 数据补充国家／地区、ASN 和组织信息。配置、校验与数据文件更新见 [P2.2.5 交付](document/p225-delivery.md)。
 
