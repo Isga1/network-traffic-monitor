@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Disposable systemd test machines only. Never adopt existing installations.
+set -Eeuo pipefail
+umask 077
+[[ $EUID == 0 && ${1:-} == --disposable-host ]] || exit 2
+for role in panel agent; do
+  for path in /opt/monitor-$role /etc/monitor-$role /var/lib/monitor-$role /etc/systemd/system/monitor-$role.service; do
+    [[ ! -e $path && ! -L $path ]] || { echo 'Refusing to touch existing installation'; exit 1; }
+  done
+done
+W=$(mktemp -d)
+trap 'rm -rf -- "$W"' EXIT
+case $(uname -m) in x86_64) ARCH=amd64;; aarch64) ARCH=arm64;; *) exit 2;; esac
+cd "${2:?expected release directory}"
+sha256sum -c SHA256SUMS
+panel=(monitor-panel-*.tar.gz)
+agent=(monitor-agent-*-linux-"$ARCH".tar.gz)
+[[ ${#agent[@]} == 1 && ${#panel[@]} == 1 ]]
+origin=http://127.0.0.1:8765
+deploy() {
+  local role=$1 file=$2
+  shift 2
+  bash install.sh --role "$role" --package "$file" --sha256 "$(cut -d' ' -f1 "$file.sha256")" --panel "$origin" "$@"
+}
+python3 -c 'import secrets;print(secrets.token_urlsafe(32))' > "$W/password"
+deploy panel "$panel" --password-file "$W/password"
+python3 - "$W" "$origin" <<'PY'
+import http.cookiejar, json, sys, urllib.request
+from pathlib import Path
+root=Path(sys.argv[1])
+client=urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+def post(path, data):
+    with client.open(urllib.request.Request(sys.argv[2]+"/api/v1/"+path, data=json.dumps(data).encode(), headers={"Content-Type":"application/json"}),timeout=10) as reply:
+        return json.load(reply)
+post("auth/login", {"password":(root/"password").read_text().strip()})
+token=post("enrollments", {"name":"native-test", "transport":"wss"})["enrollment_token"]
+(root/"token").write_text(token)
+PY
+deploy agent "$agent" --enrollment-file "$W/token"
+verify_connection() {
+  python3 - "$W" "$origin" <<'PY'
+import http.cookiejar,json,sys,time,urllib.request
+from pathlib import Path
+base=sys.argv[2]+"/api/v1/"
+client=urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+client.open(urllib.request.Request(base+"auth/login", data=json.dumps({"password":(Path(sys.argv[1])/"password").read_text().strip()}).encode(),headers={"Content-Type":"application/json"}),timeout=10).close()
+for _ in range(20):
+    with client.open(base+"nodes",timeout=10) as r:
+        nodes=json.load(r)["items"]
+    if len(nodes)==1 and nodes[0]["reachability"]=="online":
+        print("Agent connected")
+        break
+    time.sleep(1)
+else:
+    raise SystemExit("Agent failed to connect")
+PY
+}
+verify_connection
+deploy agent "$agent" --upgrade
+bash install.sh --role agent --uninstall
+test -s /var/lib/monitor-agent/monitor.sqlite3
+deploy agent "$agent"
+verify_connection
+for role in agent panel; do
+  bash install.sh --role "$role" --uninstall --purge-data
+  test ! -e "/var/lib/monitor-$role"
+  test ! -e "/etc/monitor-$role"
+  test ! -e "/opt/monitor-$role"
+done
+echo 'Native installation, connection, reinstall and removal passed'

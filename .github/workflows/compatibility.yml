@@ -1,0 +1,37 @@
+name: Native compatibility
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Build verified packages
+        run: |
+          npm ci --prefix frontend
+          npm run build --prefix frontend
+          python3 scripts/build-agent-release.py --with-panel --output dist
+          cd dist
+          sha256sum *.tar.gz *.sh > SHA256SUMS
+      - name: Verify on disposable runner
+        run: sudo bash scripts/verify-native.sh --disposable-host "$PWD/dist"
+      - name: Report service state on error
+        if: failure()
+        run: |
+          for role in panel agent; do
+            systemctl show "monitor-$role" -p ActiveState -p Result -p ExecMainStatus || true
+          done

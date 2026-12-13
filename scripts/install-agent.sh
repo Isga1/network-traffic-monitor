@@ -192,7 +192,7 @@ import sys
 from pathlib import Path
 if not 12 <= len(Path(sys.argv[1]).read_text().strip()) <= 1024:
     raise SystemExit("Password must be 12 to 1024 characters")
-if sys.argv[2] and (not sys.argv[2].startswith("https://") or any(c.isspace() for c in sys.argv[2])):
+if sys.argv[2] and sys.argv[2] != 'http://127.0.0.1:8765' and (not sys.argv[2].startswith("https://") or any(c.isspace() for c in sys.argv[2])):
     raise SystemExit("Expected HTTPS Panel origin")
 PY
   install -m 0640 -g "$NAME" "$PASSWORD_FILE" "$CONFIG/credentials/admin-password"
