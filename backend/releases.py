@@ -12,6 +12,8 @@ from fastapi.responses import FileResponse
 from . import VERSION
 from .http_utils import APIError
 
+PACKAGES = {arch: f"monitor-agent-{VERSION}-linux-{arch}.tar.gz" for arch in ("amd64", "arm64")}
+DOWNLOADS = tuple(name + suffix for name in PACKAGES.values() for suffix in ("", ".sha256"))
 FILES = (
     "bootstrap-agent.sh",
     f"monitor-agent-{VERSION}.tar.gz",
@@ -27,7 +29,12 @@ def release_info(settings):
             "RELEASE_NOT_BUILT",
             "请先运行 scripts/build-agent-release.py 构建安装包",
         )
+    packages = {}
+    for arch, name in PACKAGES.items():
+        if (root / name).is_file():
+            packages[arch] = {"package": name, "sha256": hashlib.sha256((root / name).read_bytes()).hexdigest()}
     return {
+        "architectures": packages,
         "version": VERSION,
         "package": FILES[1],
         "sha256": hashlib.sha256((root / FILES[1]).read_bytes()).hexdigest(),
@@ -46,6 +53,8 @@ def install_command(settings, info, enrollment=None):
     if pin:
         curl += "--insecure --pinnedpubkey " + shlex.quote(pin) + " "
     args = ["--panel", url, "--sha256", info["sha256"]]
+    for arch, package in info.get("architectures", {}).items():
+        args += [f"--{arch}-sha256", package["sha256"]]
     if pin:
         args += ["--pin", pin]
     args += ["--enrollment", enrollment] if enrollment else ["--upgrade"]
@@ -70,7 +79,7 @@ def create_release_router(app):
 
     @router.get("/releases/{version}/{filename}")
     def download(version: str, filename: str):
-        if version != VERSION or filename not in FILES + ("panel-ca.pem",):
+        if version != VERSION or filename not in FILES + DOWNLOADS + ("panel-ca.pem",):
             raise APIError(404, "RELEASE_NOT_FOUND", "未找到发行文件")
         path = (
             Path(settings.panel_tls_cert)
@@ -100,7 +109,7 @@ def create_release_router(app):
             **info,
             "update_command": install_command(settings, info),
             "uninstall_command": "sudo /opt/monitor-agent/uninstall-agent.sh",
-            "uninstall_data": "默认保留 /var/lib/monitor-agent；加 --purge-data 同时删除本机采集数据",
+            "uninstall_data": "默认保留配置与数据，--purge-data 删除两者，独立备份仍保留",
         }
 
     return router

@@ -14,6 +14,8 @@ def test_versioned_download_install_command_and_wss_enrollment(tmp_path, tshark)
     releases.mkdir()
     for name in (
         "bootstrap-agent.sh",
+        f"monitor-agent-{VERSION}-linux-amd64.tar.gz",
+        f"monitor-agent-{VERSION}-linux-arm64.tar.gz",
         f"monitor-agent-{VERSION}.tar.gz",
         f"monitor-agent-{VERSION}.tar.gz.sha256",
     ):
@@ -28,6 +30,12 @@ def test_versioned_download_install_command_and_wss_enrollment(tmp_path, tshark)
         info = client.get("/api/v1/agent-release").json()
         assert info["version"] == VERSION and "--upgrade" in info["update_command"]
         assert "--enrollment" not in info["update_command"]
+        for arch in ("amd64", "arm64"):
+            item = info["architectures"][arch]
+            assert f"--{arch}-sha256" in info["update_command"]
+            response = client.get(f"/api/v1/releases/{VERSION}/" + item["package"])
+            assert response.status_code == 200
+            assert hashlib.sha256(response.content).hexdigest() == item["sha256"]
         result = client.post(
             "/api/v1/enrollments", json={"name": "Outbound", "transport": "wss"}
         )

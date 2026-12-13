@@ -49,3 +49,7 @@ PANEL_SHA 和 AGENT_SHA 为对应的可信 SHA-256。首次安装密码文件和
 ## P2.3.6 Panel 镜像
 
 release.yml 在标签验证和测试后调用 docker.yml，先校验本地 amd64 镜像、后端导入与两个 Agent 包，再发布 linux/amd64、linux/arm64 的版本标签和 latest。目标为 ghcr.io/isga1/network-traffic-monitor/panel。仅镜像作业有 packages:write，手工运行 docker.yml 只验证构建。首次发布需复核 GHCR 包可见性。镜像发布和 GitHub Release 为两个独立操作，后者失败时检查已有镜像再重试。使用现有 /app/data 卷及外部密码文件配置。
+
+## P2.3.7 面板分发
+
+现有安装、升级命令携带可用架构各自的 SHA-256。引导脚本识别目标主机架构，按白名单下载，先核对摘要再提取。若只构建了部分架构则拒绝缺失项。仅有旧通用包时保持旧命令格式。Agent 无需仓库访问令牌。安装命令含一次性注册信息，升级命令不包含该信息。保留现有 TLS 校验和 WSS 注册流程。

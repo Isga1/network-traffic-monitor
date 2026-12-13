@@ -81,7 +81,7 @@ onUnmounted(() => {
         <h2>
           一键安装 Agent <small v-if="release">{{ release.version }}</small>
         </h2>
-        <p>Ubuntu 24.04／26.04 LTS x86_64 · apt · systemd · 主动 WSS 连接</p>
+        <p>Debian 12／13、Ubuntu 22.04／24.04／26.04 · 自动识别 amd64／arm64 · apt · systemd · 主动 WSS 连接</p>
       </div>
     </div>
     <p v-if="error" class="notice error" role="alert">{{ error }}</p>
