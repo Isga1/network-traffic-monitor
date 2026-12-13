@@ -373,7 +373,8 @@ def create_ip_router(app, completed_capture):
                 if settings.mode == "panel":
                     with timing.measure("annotate"):
                         page = annotate_page(c, deepcopy(page), ("ip",), geoip=app.state.geoip)
-                result = {**page, "coverage": scope.coverage(), "data_version": scope.job["data_version"]}
+                from .retention import participation
+                result = {**page, "participation": participation(scope, "ips", metadata_ready), "coverage": scope.coverage(), "data_version": scope.job["data_version"]}
             return timing.response(result)
 
         return await run_analysis(request, query)

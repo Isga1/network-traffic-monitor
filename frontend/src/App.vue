@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ParticipationNote from "./components/ParticipationNote.vue";
 import {
   computed,
   defineAsyncComponent,
@@ -1706,6 +1707,8 @@ onUnmounted(() => {
                   <TrafficChart
                     :key="sourceNodeId + ':' + analysisKind + ':' + selectedId"
                     :points="traffic?.items || []"
+                    :layers="traffic?.retention"
+                    :truncated="traffic?.retention_truncated"
                     :metric="metric"
                     :interval-seconds="trafficInterval"
                     :respect-gaps="analysisKind === 'monitor'"
@@ -1715,6 +1718,7 @@ onUnmounted(() => {
                     @interacting="interactTimeline"
                   />
                 </div>
+                <ParticipationNote :evidence="traffic?.participation" />
                 <div class="chart-footer">
                   <span
                     ><i class="legend-dot" />{{
@@ -1780,7 +1784,8 @@ onUnmounted(() => {
               :root="scoped(analysisRoot())" :scope="analysisRange" :active="analysisTab === 'ips'"
               :tick="scopeTick" :revision="rangeRevision" @drill="drillIp" @edit="addressEditor = $event" />
             <template v-if="analysisTab === 'overview'">
-              <section class="panel flows-panel" aria-labelledby="flows-title">
+              <ParticipationNote :evidence="flows.participation" :empty="flows.total === 0" />
+    <section class="panel flows-panel" aria-labelledby="flows-title">
                 <div class="panel-header">
                   <div>
                     <h2 id="flows-title">

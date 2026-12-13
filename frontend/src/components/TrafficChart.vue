@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RetentionBands from "./RetentionBands.vue";
 import { computed, onMounted, onUnmounted, ref, shallowRef, useId, watch } from "vue";
 import { bytes, date, number, type TrafficPoint } from "../api";
 import type { AxisRange } from "../analysis-time";
@@ -9,6 +10,8 @@ const props = defineProps<{
   intervalSeconds?: number;
   respectGaps?: boolean;
   brush?: boolean;
+  layers?: Record<string, [number, number][]>;
+  truncated?: boolean;
   selection?: AxisRange | null;
 }>();
 const emit = defineEmits<{ selection: [range: AxisRange]; interacting: [active: boolean] }>();
@@ -460,6 +463,8 @@ function keyboard(event: KeyboardEvent) {
         />
       </g>
     </svg>
+    <RetentionBands v-if="brush && layers" :layers="layers" :axis="axis" :width="chartWidth"
+      :left="left" :right="right" :truncated="truncated" />
     <p v-if="brush && Number.isFinite(selected.start)" class="brush-summary">
       <span>{{ boundaryLabel(selected.start) }} 至 {{ boundaryLabel(selected.end) }} · {{ number(selectedSeconds) }} 秒</span>
       <span class="muted">单击或拖动框选 · 滚轮缩放选区 · 拖动顶栏平移 · 双击全选</span>

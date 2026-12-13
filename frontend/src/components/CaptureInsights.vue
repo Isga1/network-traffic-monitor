@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ParticipationNote from "./ParticipationNote.vue";
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import InsightChart from "./InsightChart.vue";
 import Icon from "./AppIcon.vue";
@@ -209,6 +210,7 @@ onUnmounted(() => {
 </script>
 <template>
   <div class="insights-workspace">
+    <ParticipationNote :evidence="data?.participation" />
     <section class="panel insights-controls">
       <div class="panel-header">
         <div>

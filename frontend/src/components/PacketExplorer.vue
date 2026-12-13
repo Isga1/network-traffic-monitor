@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ParticipationNote from "./ParticipationNote.vue";
 import {
   computed,
   nextTick,
@@ -672,7 +673,8 @@ watch(
 );
 </script>
 <template>
-  <section class="panel packets-panel" aria-labelledby="packets-title">
+  <ParticipationNote :evidence="packets.participation" :empty="packets.total === 0" />
+    <section class="panel packets-panel" aria-labelledby="packets-title">
     <div class="panel-header">
       <div>
         <h2 id="packets-title">

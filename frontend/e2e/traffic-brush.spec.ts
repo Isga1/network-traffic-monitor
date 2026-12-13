@@ -32,7 +32,10 @@ async function openMonitor(page: Page) {
         bucket_start: new Date(start + i * 1000).toISOString(), packet_count: 1,
         byte_count: 90 + Math.round(45 * Math.sin(i / 5)), state: "observed",
       }));
-      return route.fulfill({ json: { ...list, items, total: items.length, interval_seconds: 1 } });
+      const t = start / 1000;
+      return route.fulfill({ json: { ...list, items, total: items.length, interval_seconds: 1,
+        retention: { packets: [[t,t+60],[t+120,t+300]], flows: [[t,t+300]], L1: [[t,t+60]], gap: [[t+70,t+80]] },
+      } });
     }
     return route.fulfill({ json: { ...list, count_scope: "window" } });
   });
@@ -63,6 +66,12 @@ async function openMonitor(page: Page) {
 test("普通与 Ctrl 滚轮以整个绘图区为基准缩放，仅提交最后一次选区", async ({ page }) => {
   const { box, count, geometry, series, plot, requests } = await openMonitor(page);
   const initial = await series();
+  const bands = page.getByLabel("视窗留存分布");
+  await expect(bands.locator(".packets i")).toHaveCount(2);
+  await bands.getByRole("button").click();
+  await expect(bands.locator(".L1 i")).toHaveCount(1);
+  await expect(bands.locator(".gap i")).toHaveCount(1);
+  await plot.scrollIntoViewIfNeeded();
   const { x, y, width } = await box();
   await page.mouse.move(x + width * .25, y + 70);
   await page.mouse.wheel(0, -53);
@@ -92,6 +101,7 @@ test("普通与 Ctrl 滚轮以整个绘图区为基准缩放，仅提交最后�
   expect(count("")).toBe(3);
   expect(count("/traffic")).toBe(1);
   expect(requests).toHaveLength(7);
+  await expect(bands.locator(".packets i")).toHaveCount(2);
   expect(await series()).toEqual(initial);
   await page.getByRole("button", { name: "回到实时" }).click();
   await expect.poll(() => count("/traffic")).toBe(2);

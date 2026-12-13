@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ParticipationNote from "./ParticipationNote.vue";
 import { onUnmounted, reactive, ref, watch } from "vue";
 import { APIError, bytes, date, number, querySignal, request, type IPStats, type Page, type Trust } from "../api";
 import type { TimeRange } from "../analysis-time";
@@ -108,6 +109,7 @@ onUnmounted(() => {
     </form>
     <p v-if="view === 'remote'" class="muted attribution">单侧匹配本机 IP 的包计入远端。两侧均匹配、均未匹配或缺少地址的包计为未归属。</p>
     <p v-if="view === 'endpoints'" class="muted attribution">一个包可以计入两个不同 IP。各行包数可用于端点分析。</p>
+    <ParticipationNote :evidence="page?.participation" :empty="page?.total === 0" />
     <CoverageBanner v-if="page?.coverage?.partial_metadata" :coverage="page.coverage" />
     <p v-if="error" class="notice error" role="alert">{{ error }}</p>
     <p v-if="!page && busy" class="empty" role="status">正在读取 IP 统计…</p>

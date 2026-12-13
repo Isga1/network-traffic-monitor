@@ -10,6 +10,7 @@ let controller: AbortController | undefined;
 
 watch(() => [expanded.value, props.detailPath] as const, async ([open, path]) => {
   controller?.abort();
+  detail.value = undefined;
   if (!open || !path || props.coverage.detail_included !== false) return;
   problem.value = "";
   controller = new AbortController();
@@ -36,7 +37,7 @@ onUnmounted(() => controller?.abort());
       该范围没有已发布分段；可能未采集、仍待解析或已过保留目标。
     </p>
     <p v-if="coverage.partial_metadata" class="notice warning" role="status">
-      该范围内部分逐包元数据不可用；列表和会话只显示仍可查询的内容，聚合按自身保留目标提供。
+      该范围内部分逐包元数据不可用；各项统计以对应页面的可用范围为准，聚合按自身保留目标提供。
     </p>
     <p v-if="coverage.totals_from_aggregates" class="muted">
       部分总量来自已保留的分段统计，能精确覆盖选区的聚合计入总量。

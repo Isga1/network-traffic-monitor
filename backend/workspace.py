@@ -16,6 +16,7 @@ from .query_order import FLOW_SORT, PACKET_SORT, order_sql, sort_echo
 from .insights import exclusive_distribution, protocol_hierarchy, CATEGORY_ORDER
 from .packet_api import packet_boundary
 from .monitor_coverage import traffic_window
+from .retention import chart_evidence, participation
 from .monitor_stats import Window, epoch, whole_capture
 
 
@@ -28,6 +29,7 @@ class MonitorScope:
         self.db, self.job_id = db, str(job_id)
         self.timing = timing or AnalysisTiming()
         self.c = connection
+        self.requested = [start, end]
         self.low, self.high = packet_boundary(start), packet_boundary(end)
         if self.low is not None and self.high is not None and self.low >= self.high:
             raise APIError(422, "INVALID_TIME_RANGE", "开始时间必须早于结束时间")
@@ -46,6 +48,9 @@ class MonitorScope:
                     args.append(epoch(boundary))
             self.segments = c.execute(
                 """SELECT s.id,s.sequence,s.capture_id,s.coverage_start,s.coverage_end,s.start_time,s.end_time,
+                    s.coverage_source, s.closed_at,
+                    (c.raw_path IS NULL AND EXISTS(SELECT 1 FROM storage_events e
+                         WHERE e.reason='missing_file' AND e.capture_id=c.id)) AS raw_missing,
                     s.packet_count,s.byte_count,c.raw_path,c.raw_layer,c.metadata_available,c.packet_index_status,
                     c.total_packet_count,c.analyzed_packet_count,c.local_ips,
                     (SELECT GROUP_CONCAT(interval_seconds) FROM monitor_statistics m WHERE m.segment_id=s.id) AS grains
@@ -273,7 +278,8 @@ def create_workspace_router(app):
                 with selected.timing.measure("annotate"):
                     result = annotate_page(c, deepcopy(result), ("source_ip", "destination_ip"), geoip=app.state.geoip)
             return {
-                **result, "coverage": selected.coverage(), "data_version": selected.job["data_version"], **sort_echo(sort, order),
+                **result, "participation": participation(selected, "packets", metadata_ready),
+                "coverage": selected.coverage(), "data_version": selected.job["data_version"], **sort_echo(sort, order),
             }
 
         return await execute(request, job_id, start, end, page)
@@ -295,6 +301,7 @@ def create_workspace_router(app):
                     result = annotate_page(c, deepcopy(result), ("a_ip", "b_ip"), geoip=app.state.geoip)
             return {
                 **result, **sort_echo(sort, order), "count_scope": "window",
+                "participation": participation(selected, "flows", metadata_ready),
                 "coverage": selected.coverage(), "data_version": selected.job["data_version"],
             }
 
@@ -309,6 +316,7 @@ def create_workspace_router(app):
         def page(c, selected):
             result = traffic_window(db, job_id, start, end, interval_seconds, direction, limit, offset,
                                     connection=c, job=selected.job, timing=selected.timing)
+            chart_evidence(selected, result)
             return {**result, "coverage": selected.coverage(), "data_version": selected.job["data_version"]}
 
         return await execute(request, job_id, start, end, page)
@@ -328,13 +336,14 @@ def create_workspace_router(app):
                     410, "INSIGHTS_FILTER_UNAVAILABLE",
                     "该范围的包元数据已不可用；请查看仍保留的聚合粒度或其他时间范围",
                 )
+            evidence = participation(selected, "insights", metadata_ready)
             window = Window(selected, c)
             filters = request.query_params
             compiled = window.filters(filters)
             local_ips = json.loads((retained or selected.job)["local_ips"])
             key = window.key("insights_page", window.filter_values(filters), tuple(local_ips), metric, top_n)
             if (cached := window.cache.get(key, selected.timing)) is not None:
-                return {**cached, "coverage": selected.coverage()}
+                return {**cached, "participation": evidence, "coverage": selected.coverage()}
             result = window.insight_rollups(filters, local_ips, compiled)
             column = "packet_count" if metric == "packets" else "byte_count"
             with selected.timing.measure("sort"):
@@ -366,7 +375,7 @@ def create_workspace_router(app):
                 }
                 if retained is not None:
                     response["population"] = "all_captured_frames"
-            return {**window.cache.put(key, response), "coverage": selected.coverage()}
+            return {**window.cache.put(key, response), "participation": evidence, "coverage": selected.coverage()}
 
         return await execute(request, job_id, start, end, page)
 
@@ -414,6 +423,7 @@ def create_workspace_router(app):
             "total": total,
             "limit": limit,
             "offset": offset,
+            "participation": participation(selected, "alerts", lambda row: row["grains"] and "3600" in row["grains"].split(","), 1),
             "coverage": selected.coverage(),
         }
 

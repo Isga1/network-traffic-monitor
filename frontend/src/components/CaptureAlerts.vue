@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ParticipationNote from "./ParticipationNote.vue";
 import { onMounted, onUnmounted, ref, watch } from "vue";
 import Icon from "./AppIcon.vue";
 import PageControls from "./PageControls.vue";
@@ -107,7 +108,8 @@ watch(() => [props.refreshTick, props.rangeRevision], ([, revision], [, previous
     </button>
   </div>
   <div v-if="notice" class="notice" role="status">{{ notice }}</div>
-  <section class="panel alerts-panel">
+  <ParticipationNote :evidence="data.participation" :empty="data.total === 0" />
+    <section class="panel alerts-panel">
     <div class="panel-header">
       <div>
         <h2>

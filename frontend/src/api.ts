@@ -39,7 +39,19 @@ export interface IPStats {
   address_notes?: Record<string, AddressNote> | null;
   address_geo?: Record<string, AddressGeo> | null;
 }
+export interface Participation {
+  requested: [string | null, string | null];
+  source: string;
+  grain?: number | null;
+  ranges: [number, number][];
+  truncated: boolean;
+  known_count: number;
+  missing_count: number;
+  unknown_count: number;
+  status: "complete" | "partial" | "unavailable" | "unknown";
+}
 export interface Page<T> {
+  participation?: Participation;
   coverage?: AnalysisCoverage;
   geoip_status?: GeoIpStatus | null;
   sort?: string | null;
@@ -232,6 +244,7 @@ export interface InsightCount {
   byte_count: number;
 }
 export interface CaptureInsights {
+  participation?: Participation;
   capture_id: string;
   total_packet_count: number;
   total_byte_count: number;
@@ -292,6 +305,8 @@ export async function requestBytes(
   return new Uint8Array(await response.arrayBuffer());
 }
 export interface TrafficPage extends Page<TrafficPoint> {
+  retention?: Record<string, [number, number][]>;
+  retention_truncated?: boolean;
   interval_seconds?: number;
   coverage_start: string | null;
   coverage_end: string | null;
