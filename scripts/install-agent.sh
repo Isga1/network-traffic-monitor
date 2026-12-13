@@ -61,6 +61,7 @@ install -d -m 0755 /opt/monitor-agent /opt/monitor-agent/releases
 install -m 0755 "$WORK/scripts/uninstall-agent.sh" /opt/monitor-agent/uninstall-agent.sh
 install -d -o monitor-agent -g monitor-agent -m 0700 /var/lib/monitor-agent
 install -d -o root -g monitor-agent -m 0750 /etc/monitor-agent
+install -d -o root -g root -m 0700 /etc/monitor-agent/credentials
 install -d -o monitor-agent -g monitor-agent -m 0700 /var/lib/monitor-agent/captures
 # Ubuntu may confine TShark with AppArmor. Extend its site-local include only
 # for service-owned capture files; keep the distribution profile enforcing.
@@ -123,9 +124,11 @@ opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect(),
 try:
     with opener.open(urllib.request.Request(panel.rstrip('/')+'/api/v1/enrollments/exchange',data=body,headers={'Content-Type':'application/json'}),timeout=30) as response:result=json.load(response)
 except urllib.error.HTTPError as error:raise SystemExit('Enrollment refused (HTTP %s); create a fresh one-time credential and verify the advertised URL'%error.code)
+with open('/etc/monitor-agent/credentials/token.env','w',encoding='ascii') as secret:
+    secret.write('AGENT_TOKEN='+result['agent_token']+'\n')
 fd=os.open('/etc/monitor-agent/agent.env',os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o640)
 with os.fdopen(fd,'w') as output:
-    output.write('MONITOR_MODE=agent\nMONITOR_DATA_DIR=/var/lib/monitor-agent\nMONITOR_NO_WEB=1\nAGENT_TOKEN='+result['agent_token']+'\n')
+    output.write('MONITOR_MODE=agent\nMONITOR_DATA_DIR=/var/lib/monitor-agent\nMONITOR_NO_WEB=1\n')
     if result['transport']=='wss':
         output.write('AGENT_PANEL_URL='+('wss' if parts.scheme=='https' else 'ws')+'://'+parts.netloc+'\nAGENT_NODE_ID='+result['node_id']+'\n')
     if ca:output.write('NODE_CA_BUNDLE=/etc/monitor-agent/panel-ca.pem\n')

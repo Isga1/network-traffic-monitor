@@ -10,6 +10,9 @@ Group=monitor-agent
 SupplementaryGroups=wireshark
 WorkingDirectory=/opt/monitor-agent/current
 EnvironmentFile=/etc/monitor-agent/agent.env
+EnvironmentFile=-/etc/monitor-agent/credentials/token.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+RuntimeDirectory=monitor-agent
 ExecStart=/opt/monitor-agent/current/.venv/bin/python -m backend.agent_daemon
 Restart=on-failure
 RestartSec=5
