@@ -1,4 +1,5 @@
 from contextlib import closing
+import os
 import sqlite3
 
 import pytest
@@ -83,3 +84,32 @@ def test_compact_bounded_dictionary_keeps_literal_addresses_and_non_ip(tmp_path)
         for order in ("packet_id", "time_nanoseconds", "source_ip,packet_id"):
             assert c.execute("SELECT * FROM packets ORDER BY " + order).fetchall() == c.execute(
                 "SELECT * FROM original ORDER BY " + order).fetchall()
+
+
+@pytest.mark.skipif(os.getenv("RUN_LIVE_CAPTURE_TESTS") != "1", reason="Native dumpcap acceptance")
+@pytest.mark.parametrize("rotation", ["size", "duration"])
+def test_compact_live_rotation(tmp_path, tshark, rotation):
+    import test_monitor
+    from backend.db import Database
+    from backend.storage import StoragePolicy
+
+    db = Database(tmp_path / "native" / "monitor.sqlite3")
+    db.initialize()
+    with db.connect() as c:
+        if not c.execute("SELECT sqlite_compileoption_used('ENABLE_DBSTAT_VTAB')").fetchone()[0]:
+            pytest.skip("offline migration requires dbstat")
+        c.execute("INSERT INTO storage_policy VALUES (1,?,0)", (StoragePolicy().model_dump_json(),))
+        c.commit()
+        migrate_copy(c)
+    def establish_baseline(client):
+        # Startup invalidates the offline ledger. Small captures may finish
+        # using the conservative database upper bound before async calibration.
+        balance = client.app.state.storage._balance("maintenance")
+        with db.read() as c:
+            assert balance == table_bytes(c)
+
+    test_monitor.run_native_rotation(tmp_path, tshark, rotation, before_capture=establish_baseline)
+    with db.read() as c:
+        assert ledger_bytes(c) == table_bytes(c)
+        assert c.execute("SELECT COUNT(*) FROM packet_data").fetchone()[0] > 0
+        assert not c.execute("SELECT 1 FROM monitor_jobs WHERE queue_pauses>0").fetchone()

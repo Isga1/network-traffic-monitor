@@ -268,6 +268,10 @@ def test_bounded_queue_pause_exactly_once_and_mutual_exclusion(
 )
 @pytest.mark.parametrize("rotation", ["duration", "size"])
 def test_native_continuous_rotation_surpasses_timed_limit(tmp_path, tshark, rotation):
+    run_native_rotation(tmp_path, tshark, rotation)
+
+
+def run_native_rotation(tmp_path, tshark, rotation, *, before_capture=None):
     settings = Settings(
         data_dir=tmp_path / "native",
         mode="agent",
@@ -287,6 +291,8 @@ def test_native_continuous_rotation_surpasses_timed_limit(tmp_path, tshark, rota
         settings.capture_profiles = {"test": f"udp and port {port}"}
         with TestClient(create_app(settings)) as client:
             client.headers["Authorization"] = "Bearer " + TOKEN
+            if before_capture:
+                before_capture(client)
             processes = []
 
             def launch(*args, **kwargs):
