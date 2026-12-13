@@ -134,6 +134,7 @@ python3 -m venv "$RELEASE/.venv"
 chmod -R a+rX "$RELEASE"
 "$RELEASE/.venv/bin/python" -c 'import fastapi,uvicorn,zstandard,multipart,httpx'
 if [[ $ROLE == agent ]]; then
+unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME WIRESHARK_CONFIG_DIR
 runuser -u monitor-agent -- /usr/bin/dumpcap -D >/dev/null || fail 'dumpcap cannot enumerate interfaces. Check file capabilities, wireshark group and host capture restrictions.'
 runuser -u monitor-agent -- /usr/bin/tshark -v >/dev/null
 PROBE=$(runuser -u monitor-agent -- mktemp /var/lib/monitor-agent/captures/.install-probe.XXXXXX)

@@ -45,7 +45,7 @@ if sys.argv[2] == "capture":
         if result["status"] == "completed":
             break
         if result["status"] == "failed":
-            raise RuntimeError(result.get("error_code"))
+            raise RuntimeError(result.get("error") or result.get("end_reason"))
         time.sleep(.5)
     else:
         raise TimeoutError("loopback capture not published")

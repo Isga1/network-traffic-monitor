@@ -48,3 +48,13 @@ jobs:
           for role in panel agent; do
             systemctl show "monitor-$role" -p ActiveState -p Result -p ExecMainStatus || true
           done
+          systemctl --version | head -1
+          df -h /var/lib
+          getcap /usr/bin/dumpcap || true
+          pid=$(systemctl show monitor-agent -p MainPID --value)
+          sudo grep -E '^(NoNewPrivs|CapBnd|CapEff|Seccomp):' "/proc/$pid/status" || true
+          sudo systemd-run --quiet --wait --pipe --collect -p User=monitor-agent -p Group=monitor-agent \
+            -p SupplementaryGroups=wireshark -p 'CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN' \
+            -p 'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK AF_PACKET' \
+            -p RestrictSUIDSGID=true -p NoNewPrivileges=false /usr/bin/dumpcap -n -q -a duration:1 \
+            -f 'udp and dst port 38917' -i lo -w /dev/null || true
