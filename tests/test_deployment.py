@@ -94,3 +94,24 @@ def test_refuse_low_space_before_service_stop(installed, tmp_path, monkeypatch):
     monkeypatch.setattr(installed, "system", lambda *args: pytest.fail("service interrupted"))
     with pytest.raises(OSError):
         installed.upgrade(installed.app / "releases/0.8.0", tmp_path / "unit")
+
+
+def test_restart_recovery_after_restoring_data_before_config(installed, tmp_path):
+    import json
+
+    d = installed
+    state = dict(id="a" * 32, snapshot=True, previous=str(d.current.resolve()), active=True)
+    d.backups.mkdir()
+    saved = d.backups / state["id"]
+    d.snapshot(saved)
+    d.pending.write_text(json.dumps(state))
+    d.switch(d.app / "releases/0.8.0")
+    (d.config / "agent.env").write_text("new")
+    (d.data / "capture").unlink()
+    os.replace(d.data, saved / "failed-data")
+    os.replace(saved / "data", d.data)
+    os.replace(d.config, saved / "failed-config")
+    d.recover()
+    assert not d.pending.exists() and d.current.resolve().name == "0.7.10"
+    assert (d.config / "agent.env").read_text() == "original"
+    assert (d.data / "capture").read_bytes() == b"original"

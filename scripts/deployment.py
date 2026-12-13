@@ -115,8 +115,13 @@ class Deployment:
             self.system("stop", self.name)
             for name, target in (("data", self.data), ("config", self.config)):
                 saved = dest / name
-                validate_tree(saved)
                 failed = dest / ("failed-" + name)
+                if not saved.exists() and failed.is_dir() and target.is_dir():
+                    # This directory has already been restored on a prior attempt.
+                    continue
+                validate_tree(saved)
+                if failed.exists() and target.exists():
+                    raise RuntimeError("Conflicting rollback directories")
                 # A previous recovery may have been interrupted between renames.
                 if not failed.exists():
                     os.replace(target, failed)
@@ -159,8 +164,10 @@ class Deployment:
         for target in (self.config, self.data):
             if target.stat().st_dev != self.backups.stat().st_dev or os.path.ismount(target):
                 raise ValueError("Automatic rollback requires renameable directories on the backup filesystem")
-        state = dict(id=uuid.uuid4().hex, previous=str(prev), snapshot=False,
-                     active=self.system("show", "-p", "ActiveState", "--value", self.name) == "active")
+        status = self.system("show", "-p", "ActiveState", "--value", self.name)
+        if status not in ("active", "inactive"):
+            raise RuntimeError("Service must be active or stopped before upgrading")
+        state = dict(id=uuid.uuid4().hex, previous=str(prev), snapshot=False, active=status == "active")
         dest = self.backups / state["id"]
         atomic(self.pending, json.dumps(state))
         try:
