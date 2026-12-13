@@ -56,3 +56,30 @@ def test_compact_migration_and_restart(settings, tmp_path, baseline):
         with db.read() as c:
             assert c.execute("SELECT COUNT(*) FROM packet_data").fetchone()[0] == 4
             assert ledger_bytes(c) == table_bytes(c)
+
+
+def test_compact_bounded_dictionary_keeps_literal_addresses_and_non_ip(tmp_path):
+    from backend.compact import add_codes, create, encode, FIELDS
+    from backend.db import SCHEMA
+
+    with closing(sqlite3.connect(tmp_path / "fields.db")) as c:
+        c.executescript(SCHEMA)
+        c.execute("ALTER TABLE packets ADD COLUMN tcp_flags INTEGER")
+        c.execute("ALTER TABLE packets RENAME TO original")
+        c.execute("DROP INDEX packets_capture_time")
+        create(c)
+        c.execute("INSERT INTO packet_keys VALUES(1,'cid',NULL)")
+        for i, (display, ip) in enumerate([
+            ("Ethernet", None), ("named endpoint", "2001:db8::1"), ("001", "001"),
+            *((f"2001:db8::{n:x}", f"2001:db8::{n:x}") for n in range(2, 600)),
+        ]):
+            c.execute("""INSERT INTO original VALUES
+                ('cid',?,100,?,64,64,?,'广播','001','eth:ip',?,?,NULL,NULL,NULL,NULL,'unknown',NULL,NULL)""",
+                (i + 1, 999999999 - i, display, "完整信息 #" + str(i), ip))
+        add_codes(c, "original", 1024**2)
+        assert c.execute("SELECT COUNT(*) FROM packet_codes").fetchone()[0] == 512
+        values = ",".join(map(encode, FIELDS))
+        c.execute(f"INSERT INTO packet_data SELECT 1,{values} FROM original p")
+        for order in ("packet_id", "time_nanoseconds", "source_ip,packet_id"):
+            assert c.execute("SELECT * FROM packets ORDER BY " + order).fetchall() == c.execute(
+                "SELECT * FROM original ORDER BY " + order).fetchall()
