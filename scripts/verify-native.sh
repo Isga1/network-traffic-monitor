@@ -57,6 +57,36 @@ PY
 }
 verify_connection
 deploy agent "$agent" --upgrade
+
+# Exercise the production switch with synthetic version IDs on this throwaway
+# runner. Do not label these fixtures as actual historical releases.
+app=/opt/monitor-agent
+old=$(readlink -f "$app/current")
+unit=/etc/systemd/system/monitor-agent.service
+data=/var/lib/monitor-agent
+printf 'keep' > "$data/captures/.rollback-probe"
+snapshot=$(sha256sum /etc/monitor-agent/agent.env)
+for version in 9000.0.1 9000.0.2; do
+  cp -a "$old" "$app/releases/$version"
+  printf '%s\n' "$version" > "$app/releases/$version/VERSION"
+done
+sed '/^ExecStart=/i ExecStartPre=/usr/bin/false' "$unit" > "$W/broken.service"
+if python3 "$app/deployment.py" agent upgrade "$app/releases/9000.0.1" "$W/broken.service" 2>"$W/rejected"; then
+  echo 'Broken service unexpectedly accepted' >&2
+  exit 1
+fi
+grep -q 'CalledProcessError' "$W/rejected"
+test "$(readlink -f "$app/current")" = "$old"
+test ! -e "$app/pending.json"
+python3 "$app/deployment.py" agent health "$old"
+test "$(cat "$data/captures/.rollback-probe")" = keep
+cp "$unit" "$W/healthy.service"
+python3 "$app/deployment.py" agent upgrade "$app/releases/9000.0.2" "$W/healthy.service"
+test "$(readlink -f "$app/current")" = "$app/releases/9000.0.2"
+test "$snapshot" = "$(sha256sum /etc/monitor-agent/agent.env)"
+test "$(cat "$data/captures/.rollback-probe")" = keep
+verify_connection
+echo 'Rollback and synthetic version switch passed'
 bash install.sh --role agent --uninstall
 test -s /var/lib/monitor-agent/monitor.sqlite3
 deploy agent "$agent"
