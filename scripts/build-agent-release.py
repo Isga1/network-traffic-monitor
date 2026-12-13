@@ -15,7 +15,7 @@ if not re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+", VERSION):
     raise ValueError("Invalid release version")
 
 
-def build(destination):
+def build(destination, panel=False):
     destination.mkdir(parents=True, exist_ok=True)
     files = {
         str(p.relative_to(ROOT)).replace("\\", "/"): p.read_bytes()
@@ -35,10 +35,23 @@ def build(destination):
         if name.endswith(".sh"):
             files[name] = data.replace(b"@VERSION@", VERSION.encode("ascii"))
     files["VERSION"] = (VERSION + "\n").encode()
+    role = "panel" if panel else "agent"
+    if panel:
+        dist = ROOT / "frontend/dist"
+        if not (dist / "index.html").is_file():
+            raise FileNotFoundError("Run the frontend production build before building Panel")
+        for path in sorted(dist.rglob("*")):
+            if path.is_file():
+                files[path.relative_to(ROOT).as_posix()] = path.read_bytes()
+        for name in ("scripts/panel.env.example", "scripts/monitor-panel.service"):
+            files[name] = (ROOT / name).read_bytes().replace(b"\r\n", b"\n")
+        for name in ("bootstrap-agent.sh", f"monitor-agent-{VERSION}.tar.gz", f"monitor-agent-{VERSION}.tar.gz.sha256"):
+            files["artifacts/releases/" + name] = (destination / name).read_bytes()
     files["MANIFEST.json"] = (
         json.dumps(
             {
                 "version": VERSION,
+                "role": role,
                 "sha256": {
                     name: hashlib.sha256(data).hexdigest()
                     for name, data in sorted(files.items())
@@ -49,7 +62,7 @@ def build(destination):
         ).encode()
         + b"\n"
     )
-    target = destination / f"monitor-agent-{VERSION}.tar.gz"
+    target = destination / f"monitor-{role}-{VERSION}.tar.gz"
     with target.open("wb") as raw, gzip.GzipFile(
         fileobj=raw, mode="wb", mtime=0, filename=""
     ) as compressed, tarfile.open(fileobj=compressed, mode="w") as archive:
@@ -63,6 +76,7 @@ def build(destination):
     (destination / (target.name + ".sha256")).write_text(
         f"{digest}  {target.name}\n", encoding="ascii"
     )
+    (destination / "install.sh").write_bytes(files["scripts/install-agent.sh"])
     (destination / "bootstrap-agent.sh").write_bytes(
         files["scripts/bootstrap-agent.sh"]
     )
@@ -72,4 +86,8 @@ def build(destination):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", type=Path, default=ROOT / "artifacts/releases")
-    build(parser.parse_args().output)
+    parser.add_argument("--with-panel", action="store_true")
+    args = parser.parse_args()
+    build(args.output)
+    if args.with_panel:
+        build(args.output, panel=True)

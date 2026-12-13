@@ -2,9 +2,13 @@
 set -Eeuo pipefail
 umask 077
 export DEBIAN_FRONTEND=noninteractive
-PACKAGE= SHA= PANEL= ADVERTISE= TOKEN_FILE= CA_FILE= UPGRADE=
+REMOVE= PURGE= ROLE=agent PASSWORD_FILE= PACKAGE= SHA= PANEL= ADVERTISE= TOKEN_FILE= CA_FILE= UPGRADE=
 while (($#)); do
   case "$1" in
+    --uninstall) REMOVE=1; shift;;
+    --purge-data) PURGE=1; shift;;
+    --role) ROLE=$2; shift 2;;
+    --password-file) PASSWORD_FILE=$2; shift 2;;
     --package) PACKAGE=$2; shift 2;;
     --sha256) SHA=$2; shift 2;;
     --panel) PANEL=$2; shift 2;;
@@ -17,52 +21,88 @@ while (($#)); do
 done
 fail() { echo "Installation failed: $*" >&2; exit 1; }
 [[ $EUID == 0 ]] || fail 'Run with sudo or as root.'
-[[ -f $PACKAGE && $SHA =~ ^[a-fA-F0-9]{64}$ && -n $PANEL ]] || fail 'Required: --package FILE --sha256 DIGEST --panel URL'
+[[ $ROLE == agent || $ROLE == panel ]] || fail 'Unknown role'
+NAME=monitor-$ROLE
+APP=/opt/$NAME
+CONFIG=/etc/$NAME
+DATA=/var/lib/$NAME
+ENVFILE=$CONFIG/$ROLE.env
+RELEASE=$APP/releases/@VERSION@
+if [[ -n $REMOVE ]]; then
+  [[ ! -e $APP/uninstall-$ROLE.sh ]] || exec bash "$APP/uninstall-$ROLE.sh" ${PURGE:+--purge-data}
+  [[ -z $PURGE ]] || fail 'Reinstall before purging a retained data directory.'
+  exit 0
+fi
+[[ -z $PURGE ]] || fail '--purge-data requires --uninstall'
+exec 8>"/run/lock/$NAME-install.lock"
+flock -n 8 || fail 'An installation is in progress'
+[[ ! -f $APP/pending.json ]] || fail 'Interrupted upgrade. Recover before proceeding.'
+[[ -f $PACKAGE && $SHA =~ ^[a-fA-F0-9]{64}$ ]] || fail 'Required: --package FILE --sha256 DIGEST'
 . /etc/os-release
-[[ $ID == ubuntu && ($VERSION_ID == 24.04 || $VERSION_ID == 26.04) && $(uname -m) == x86_64 ]] || fail 'Supported: Ubuntu 24.04 / 26.04 LTS x86_64, apt, systemd.'
+case "$ID:$VERSION_ID" in
+  ubuntu:22.04|ubuntu:24.04|ubuntu:26.04|debian:12|debian:13) ;;
+  *) fail "Unsupported distribution: $ID $VERSION_ID";;
+esac
+case $(uname -m) in x86_64|aarch64) ;; *) fail 'Unsupported architecture';; esac
 [[ $(ps -p 1 -o comm=) == systemd ]] || fail 'systemd must run as PID 1.'
 if [[ -n $UPGRADE ]]; then
-  [[ -f /etc/monitor-agent/agent.env ]] || fail 'No existing installation. Generate a new enrollment command in Panel.'
+  [[ -f $ENVFILE && -L $APP/current ]] || fail 'No existing installation.'
+elif [[ -f $ENVFILE ]]; then
+  [[ ! -e $APP/current || $(readlink -f "$APP/current") == "$RELEASE" ]] || fail 'Use upgrade for existing installations.'
+elif [[ $ROLE == agent ]]; then
+  [[ -n $PANEL ]] || fail 'Missing --panel URL'
 else
-  [[ ! -e /etc/monitor-agent/agent.env ]] || fail 'Existing installation detected. Use the Panel update command, or uninstall while keeping data before enrolling again.'
+  [[ -f $PASSWORD_FILE && $(stat -c %a "$PASSWORD_FILE") == 600 && $(stat -c %u "$PASSWORD_FILE") == 0 ]] || fail 'Provide --password-file with root ownership and mode 0600'
 fi
 [[ $(sha256sum "$PACKAGE" | cut -d' ' -f1) == ${SHA,,} ]] || fail 'Package SHA-256 mismatch. Obtain the expected digest through a trusted channel.'
 command -v apt-get >/dev/null || fail 'apt-get is missing.'
 WORK=$(mktemp -d /var/tmp/monitor-agent-install.XXXXXX)
 trap 'rm -rf -- "$WORK"' EXIT
-echo 'wireshark-common wireshark-common/install-setuid boolean true' | debconf-set-selections
+if [[ $ROLE == agent ]]; then echo 'wireshark-common wireshark-common/install-setuid boolean true' | debconf-set-selections; fi
 apt-get update -qq
-if [[ -f /etc/apt/sources.list.d/monitor-agent-universe.list ]] || ! apt-cache show tshark >/dev/null 2>&1; then
+if [[ $ID == ubuntu ]] && ! apt-cache show tshark >/dev/null 2>&1; then
+  [[ $(uname -m) == x86_64 ]] || fail "Enable universe on Ubuntu Ports first."
   # Minimal Ubuntu images may omit universe, which contains Wireshark.
   printf 'deb https://archive.ubuntu.com/ubuntu %s main universe\ndeb https://archive.ubuntu.com/ubuntu %s-updates main universe\ndeb https://security.ubuntu.com/ubuntu %s-security main universe\n' "$VERSION_CODENAME" "$VERSION_CODENAME" "$VERSION_CODENAME" >/etc/apt/sources.list.d/monitor-agent-universe.list
   apt-get update -qq
 fi
 apt-get install -y -qq python3 python3-venv python3-pip tshark iproute2 libcap2-bin ca-certificates >/dev/null
-python3 - "$PACKAGE" "$WORK" <<'PY'
+python3 - "$PACKAGE" "$WORK" "$ROLE" <<'PY'
 import hashlib,json,sys,tarfile
 from pathlib import Path
 target=Path(sys.argv[2])
 with tarfile.open(sys.argv[1]) as archive:
     for member in archive.getmembers():
         if not member.isfile() or not (target/member.name).resolve().is_relative_to(target):raise SystemExit('Unsafe package member')
-    archive.extractall(target,filter='data')
+        with archive.extractfile(member) as src:
+            dest = target/member.name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with dest.open("xb") as output:
+                import shutil
+                shutil.copyfileobj(src,output)
 manifest=json.loads((target/'MANIFEST.json').read_text())
+if {str(p.relative_to(target).as_posix()) for p in target.rglob("*") if p.is_file()} != set(manifest["sha256"]) | {"MANIFEST.json"}:raise SystemExit("Incomplete manifest")
+if manifest.get("role") != sys.argv[3]:raise SystemExit("Incorrect package role")
 if manifest['version']!='@VERSION@':raise SystemExit('Unsupported package version')
 for name,digest in manifest['sha256'].items():
     if not (target/name).resolve().is_relative_to(target) or hashlib.sha256((target/name).read_bytes()).hexdigest()!=digest:raise SystemExit('Manifest mismatch')
 PY
+id "$NAME" >/dev/null 2>&1 || useradd --system --user-group --home-dir "$DATA" --shell /usr/sbin/nologin "$NAME"
+install -d -m 0755 "$APP" "$APP/releases"
+install -d -o "$NAME" -g "$NAME" -m 0700 "$DATA" "$DATA/captures"
+install -d -o root -g "$NAME" -m 0750 "$CONFIG"
+install -m 0755 "$WORK/scripts/uninstall-agent.sh" "$APP/uninstall-$ROLE.sh"
+install -m 0700 "$WORK/scripts/deployment.py" "$APP/deployment.py"
+if [[ $ROLE == agent ]]; then
 getent group wireshark >/dev/null || groupadd --system wireshark
-id monitor-agent >/dev/null 2>&1 || useradd --system --user-group --home-dir /var/lib/monitor-agent --shell /usr/sbin/nologin monitor-agent
 usermod -a -G wireshark monitor-agent
 chown root:wireshark /usr/bin/dumpcap
 chmod 0750 /usr/bin/dumpcap
 setcap cap_net_raw,cap_net_admin=eip /usr/bin/dumpcap
-install -d -m 0755 /opt/monitor-agent /opt/monitor-agent/releases
-install -m 0755 "$WORK/scripts/uninstall-agent.sh" /opt/monitor-agent/uninstall-agent.sh
-install -d -o monitor-agent -g monitor-agent -m 0700 /var/lib/monitor-agent
-install -d -o root -g monitor-agent -m 0750 /etc/monitor-agent
 install -d -o root -g root -m 0700 /etc/monitor-agent/credentials
-install -d -o monitor-agent -g monitor-agent -m 0700 /var/lib/monitor-agent/captures
+else
+  install -d -o root -g monitor-panel -m 0750 "$CONFIG/credentials"
+fi
 # Ubuntu may confine TShark with AppArmor. Extend its site-local include only
 # for service-owned capture files; keep the distribution profile enforcing.
 for PROFILE in /etc/apparmor.d/tshark /etc/apparmor.d/usr.bin.tshark; do
@@ -70,36 +110,39 @@ for PROFILE in /etc/apparmor.d/tshark /etc/apparmor.d/usr.bin.tshark; do
   command -v apparmor_parser >/dev/null || fail 'AppArmor profile found but apparmor_parser is unavailable.'
   LOCAL_NAME=$(basename "$PROFILE")
   grep -q "<local/$LOCAL_NAME>" "$PROFILE" || fail "Review $PROFILE: expected a site-local include."
-  printf 'owner /var/lib/monitor-agent/captures/** r,\n' > /etc/apparmor.d/local/monitor-agent-tshark
-  chmod 0644 /etc/apparmor.d/local/monitor-agent-tshark
+  printf 'owner /var/lib/monitor-%s/captures/** r,\n' "$ROLE" > "/etc/apparmor.d/local/monitor-$ROLE-tshark"
+  chmod 0644 /etc/apparmor.d/local/monitor-$ROLE-tshark
   touch "/etc/apparmor.d/local/$LOCAL_NAME"
-  grep -q '^include if exists <local/monitor-agent-tshark>$' "/etc/apparmor.d/local/$LOCAL_NAME" || printf '\ninclude if exists <local/monitor-agent-tshark>\n' >> "/etc/apparmor.d/local/$LOCAL_NAME"
+  grep -q "^include if exists <local/monitor-$ROLE-tshark>$" "/etc/apparmor.d/local/$LOCAL_NAME" || printf "\ninclude if exists <local/monitor-$ROLE-tshark>\n" >> "/etc/apparmor.d/local/$LOCAL_NAME"
   apparmor_parser -r "$PROFILE"
 done
-RELEASE=/opt/monitor-agent/releases/@VERSION@
 if [[ -e $RELEASE ]]; then
-  if [[ -n $UPGRADE ]] && cmp -s "$WORK/MANIFEST.json" "$RELEASE/MANIFEST.json" && [[ $(readlink -f /opt/monitor-agent/current) == "$RELEASE" ]]; then
-    echo 'Agent @VERSION@ is already installed. Local credentials and data are preserved.'; exit 0
+  if cmp -s "$WORK/MANIFEST.json" "$RELEASE/MANIFEST.json" && [[ $(readlink -f "$APP/current") == "$RELEASE" ]]; then
+    systemctl is-active --quiet "$NAME" || systemctl start "$NAME"
+    python3 "$WORK/scripts/deployment.py" "$ROLE" health "$RELEASE"
+    echo "$NAME @VERSION@ already installed"; exit 0
   fi
   cmp -s "$WORK/MANIFEST.json" "$RELEASE/MANIFEST.json" || fail 'Release directory already exists with different content; do not overwrite an immutable release.'
 fi
 install -d -m 0755 "$RELEASE"
 cp -a "$WORK/backend" "$WORK/requirements.txt" "$WORK/VERSION" "$WORK/MANIFEST.json" "$RELEASE/"
+if [[ $ROLE == panel ]]; then cp -a "$WORK/frontend" "$WORK/artifacts" "$RELEASE/"; fi
 chmod -R a+rX "$RELEASE"
 python3 -m venv "$RELEASE/.venv"
 "$RELEASE/.venv/bin/pip" install --disable-pip-version-check --no-cache-dir -q -r "$RELEASE/requirements.txt"
 chmod -R a+rX "$RELEASE"
 "$RELEASE/.venv/bin/python" -c 'import fastapi,uvicorn,zstandard,multipart,httpx'
+if [[ $ROLE == agent ]]; then
 runuser -u monitor-agent -- /usr/bin/dumpcap -D >/dev/null || fail 'dumpcap cannot enumerate interfaces. Check file capabilities, wireshark group and host capture restrictions.'
 runuser -u monitor-agent -- /usr/bin/tshark -v >/dev/null
-PROBE=/var/lib/monitor-agent/captures/.install-probe.pcapng
+PROBE=$(runuser -u monitor-agent -- mktemp /var/lib/monitor-agent/captures/.install-probe.XXXXXX)
 runuser -u monitor-agent -- /usr/bin/dumpcap -q -i lo -f 'udp and port 9' -a duration:1 -w "$PROBE" >/dev/null 2>&1 || fail 'Low-privilege capture failed; check capabilities and host capture policy.'
 if ! runuser -u monitor-agent -- /usr/bin/tshark -n -r "$PROBE" -T fields -e frame.number >/dev/null; then
   rm -f -- "$PROBE"
   fail 'TShark cannot read service-owned PCAPNG. Review the AppArmor local include and file permissions.'
 fi
 rm -f -- "$PROBE"
-if [[ -z $UPGRADE ]]; then
+if [[ ! -f $ENVFILE ]]; then
 if [[ -z $TOKEN_FILE ]]; then
   read -r -s -p 'One-time enrollment token (valid 10 minutes): ' ENROLLMENT </dev/tty; echo
   printf '%s' "$ENROLLMENT" > "$WORK/enrollment"
@@ -141,17 +184,28 @@ print('Enrolled node '+result['node_id'])
 PY
 chown root:monitor-agent /etc/monitor-agent/agent.env
 if [[ -n $CA_FILE ]]; then install -o root -g monitor-agent -m 0640 "$CA_FILE" /etc/monitor-agent/panel-ca.pem; fi
-else
-  python3 "$WORK/scripts/deployment.py" agent upgrade "$RELEASE" "$WORK/scripts/monitor-agent.service"
+fi
+elif [[ ! -f $ENVFILE ]]; then
+  python3 - "$PASSWORD_FILE" "$PANEL" <<'PY'
+import sys
+from pathlib import Path
+if not 12 <= len(Path(sys.argv[1]).read_text().strip()) <= 1024:
+    raise SystemExit("Password must be 12 to 1024 characters")
+if sys.argv[2] and (not sys.argv[2].startswith("https://") or any(c.isspace() for c in sys.argv[2])):
+    raise SystemExit("Expected HTTPS Panel origin")
+PY
+  install -m 0640 -g "$NAME" "$PASSWORD_FILE" "$CONFIG/credentials/admin-password"
+  install -m 0640 -g "$NAME" "$WORK/scripts/panel.env.example" "$ENVFILE"
+  if [[ -n $PANEL ]]; then printf 'PANEL_PUBLIC_URL=%s\n' "$PANEL" >> "$ENVFILE"; fi
+fi
+if [[ -n $UPGRADE ]]; then
+  python3 "$APP/deployment.py" "$ROLE" upgrade "$RELEASE" "$WORK/scripts/$NAME.service"
   exit 0
 fi
-ln -s "$RELEASE" /opt/monitor-agent/current.new
-mv -Tf /opt/monitor-agent/current.new /opt/monitor-agent/current
-install -m 0644 "$WORK/scripts/monitor-agent.service" /etc/systemd/system/monitor-agent.service
+ln -s "$RELEASE" "$APP/current.new"
+mv -Tf "$APP/current.new" "$APP/current"
+install -m 0644 "$WORK/scripts/$NAME.service" "/etc/systemd/system/$NAME.service"
 systemctl daemon-reload
-systemctl enable monitor-agent.service
-systemctl restart monitor-agent.service
-python3 "$WORK/scripts/deployment.py" agent health "$RELEASE"
-systemctl is-active --quiet monitor-agent.service || fail 'Service failed. Inspect: journalctl -u monitor-agent -n 50 (credentials are never logged).'
-echo 'Agent installed: @VERSION@. WSS enrollments open no Agent listening port. Check the online state and version in Panel.'
-echo 'Update: copy the versioned update command from Panel. Uninstall (keep data): sudo /opt/monitor-agent/uninstall-agent.sh'
+systemctl enable --now "$NAME"
+python3 "$WORK/scripts/deployment.py" "$ROLE" health "$RELEASE"
+echo "$NAME @VERSION@ installed"

@@ -90,3 +90,44 @@ def test_release_templates_and_package_share_version(tmp_path):
             assert b"@VERSION@" not in script and VERSION.encode() in script
     build(tmp_path)
     assert data == path.read_bytes()
+
+
+def test_native_panel_package_and_role_guard(tmp_path):
+    import json
+    import runpy
+    import subprocess
+    import sys
+    import tarfile
+
+    root = Path(__file__).resolve().parents[1]
+    build = runpy.run_path(str(root / "scripts/build-agent-release.py"))["build"]
+    # Supply an isolated mock web build, even in backend-only CI.
+    import shutil
+    for name in ("scripts", "backend"):
+        shutil.copytree(root / name, tmp_path / name, ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copy2(root / "requirements.txt", tmp_path)
+    dist = tmp_path / "frontend/dist"
+    dist.mkdir(parents=True)
+    (dist / "index.html").write_text("panel")
+    build.__globals__["ROOT"] = tmp_path
+    out = tmp_path / "packages"
+    build(out)
+    build(out, panel=True)
+    script = (out / "install.sh").read_text()
+    snippets = [part.split("\nPY\n")[0] for part in script.split("<<'PY'\n")[1:]]
+    assert len(snippets) == 3
+    for code in snippets:
+        compile(code, "<installer>", "exec")
+    for role in ("panel", "agent"):
+        pkg = out / f"monitor-{role}-{VERSION}.tar.gz"
+        with tarfile.open(pkg) as t:
+            manifest = json.load(t.extractfile("MANIFEST.json"))
+            assert manifest["role"] == role
+            assert ("frontend/dist/index.html" in t.getnames()) == (role == "panel")
+            if role == "panel":
+                name = f"monitor-agent-{VERSION}.tar.gz"
+                assert t.extractfile("artifacts/releases/" + name).read() == (out / name).read_bytes()
+        cmd = [sys.executable, "-c", snippets[0], str(pkg)]
+        subprocess.run([*cmd, str(tmp_path / ("valid-" + role)), role], check=True)
+        invalid = subprocess.run([*cmd, str(tmp_path / ("invalid-" + role)), "other"], capture_output=True)
+        assert invalid.returncode != 0 and b"Incorrect package role" in invalid.stderr

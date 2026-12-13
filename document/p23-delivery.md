@@ -17,3 +17,23 @@
 切换后由服务用户运行已有的幂等迁移，等待应用 lifespan 启动完成并检查主进程 PID、版本、稳定存活和 schema。此项不保证远端 WSS 已连通。失败时停止候选进程，移走失败数据和配置，换回原目录、程序链接与服务单元，恢复此前运行状态。中断后保留 /opt/monitor-{role}/pending.json，排除故障后以 root 执行 python3 scripts/deployment.py agent recover 或对应的 panel 命令。恢复会回到停机时刻，升级期间应保持入口停写。此流程针对原生安装，未对 Docker 卷执行自动回滚。
 
 本地覆盖成功迁移、模拟健康失败且原包丢失、配置变化、数据库损坏、低空间拒绝。Windows 测试模拟目录软链接覆盖和 POSIX 备份目录权限。Linux 真机、断电恢复和大库停机时间待 P2.3.8 验证。
+
+## P2.3.3 统一原生安装入口
+
+先在 frontend 下执行 npm ci 和 npm run build，再在仓库根目录运行以下命令。用可信渠道核对安装入口与发行物摘要。使用构建输出的 install.sh，不直接运行带版本占位符的源码模板。
+
+```bash
+python scripts/build-agent-release.py --with-panel --output artifacts/p23-release
+cd artifacts/p23-release
+sha256sum -c monitor-panel-0.8.0.tar.gz.sha256
+sudo bash install.sh --role panel --package monitor-panel-0.8.0.tar.gz --sha256 "$PANEL_SHA" \
+  --password-file /root/panel-password --panel https://monitor.example.org
+sudo bash install.sh --role agent --package monitor-agent-0.8.0.tar.gz --sha256 "$AGENT_SHA" \
+  --panel https://monitor.example.org --enrollment-file /root/enrollment
+```
+
+PANEL_SHA 和 AGENT_SHA 为对应的可信 SHA-256。首次安装密码文件和注册文件须 root 所有且权限 0600。Panel 管理密码长度为 12 至 1024 字符。Agent 也可由面板提供引导命令。升级使用新版发行包、相应摘要和 --upgrade，沿用配置。相同版本重复安装核查清单与运行状态。中断时用 python3 /opt/monitor-agent/deployment.py agent recover 恢复，Panel 对应替换角色与路径。恢复前不得同时运行其他维护操作。
+
+卸载使用 sudo bash install.sh --role agent --uninstall 或 panel 对应命令。默认保留配置、凭据、数据和服务账户，可重新安装。另加 --purge-data 会删除该角色配置和数据，不删除独立备份或系统共享依赖。旧版本随包附带的卸载器语义不同，执行前请核对版本。
+
+当前入口支持检查 Debian 12/13、Ubuntu 22.04/24.04/26.04 上的 systemd、apt、x86_64 和 aarch64。依赖 Python 与 TShark 等系统软件，实际发行版兼容性待验证。发行包测试验证包角色、逐文件清单、内嵌脚本语法及 Panel 携带的 Agent 下载包。尚未声称实机安装通过。
