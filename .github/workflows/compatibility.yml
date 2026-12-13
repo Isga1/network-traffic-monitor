@@ -50,6 +50,15 @@ jobs:
           done
           systemctl --version | head -1
           df -h /var/lib
+          sudo journalctl -u monitor-agent -n 150 -o cat --no-pager | grep -E '^(Traceback|  File |[a-zA-Z_.]+(Error|Exception):)' | tail -40 || true
+          sudo ps -C dumpcap,tshark -o comm,etime,state,wchan || true
+          sudo python3 - <<'PY' || true
+          import sqlite3
+          print(sqlite3.sqlite_version)
+          with sqlite3.connect("file:/var/lib/monitor-agent/monitor.sqlite3?mode=ro", uri=True) as db:
+              for table in ("capture_jobs", "captures"):
+                  print(table, db.execute("SELECT status,error_code FROM " + table).fetchall())
+          PY
           getcap /usr/bin/dumpcap || true
           pid=$(systemctl show monitor-agent -p MainPID --value)
           sudo grep -E '^(NoNewPrivs|CapBnd|CapEff|Seccomp):' "/proc/$pid/status" || true

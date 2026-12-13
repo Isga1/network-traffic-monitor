@@ -100,7 +100,7 @@ python3 /opt/monitor-panel/deployment.py panel health "$(readlink -f /opt/monito
 verify_connection
 python3 "$checker" "$W" verify
 echo 'Verified WSS reconnection after Panel restart'
-python3 "$checker" "$W" capture
+python3 "$checker" "$W" capture candidate
 
 # Exercise the production switch with synthetic version IDs on this throwaway
 # runner. Do not label these fixtures as actual historical releases.
@@ -124,6 +124,9 @@ test "$(readlink -f "$app/current")" = "$old"
 test ! -e "$app/pending.json"
 python3 "$app/deployment.py" agent health "$old"
 test "$(cat "$data/captures/.rollback-probe")" = keep
+verify_connection
+python3 "$checker" "$W" verify
+python3 "$checker" "$W" verify candidate
 cp "$unit" "$W/healthy.service"
 python3 "$app/deployment.py" agent upgrade "$app/releases/9000.0.2" "$W/healthy.service"
 test "$(readlink -f "$app/current")" = "$app/releases/9000.0.2"
@@ -131,12 +134,14 @@ test "$snapshot" = "$(sha256sum /etc/monitor-agent/agent.env)"
 test "$(cat "$data/captures/.rollback-probe")" = keep
 verify_connection
 python3 "$checker" "$W" verify
+python3 "$checker" "$W" verify candidate
 echo 'Rollback and synthetic version switch passed'
 bash install.sh --role agent --uninstall
 test -s /var/lib/monitor-agent/monitor.sqlite3
 deploy agent "$agent"
 verify_connection
 python3 "$checker" "$W" verify
+python3 "$checker" "$W" verify candidate
 for role in agent panel; do
   bash install.sh --role "$role" --uninstall --purge-data
   test ! -e "/var/lib/monitor-$role"

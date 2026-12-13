@@ -27,7 +27,7 @@ def api(route, body=None):
 api("auth/login", {"password": (work / "password").read_text().strip()})
 node, = api("nodes")["items"]
 root = "nodes/" + node["node_id"]
-record = work / "capture.json"
+record = work / ("candidate.json" if sys.argv[3:] == ["candidate"] else "capture.json")
 payload = b"monitor-owned-upgrade-test"
 if sys.argv[2] == "capture":
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
@@ -48,18 +48,21 @@ if sys.argv[2] == "capture":
             raise RuntimeError(result.get("error") or result.get("end_reason"))
         time.sleep(.5)
     else:
-        raise TimeoutError("loopback capture not published")
+        raise TimeoutError(f"loopback capture not published ({result['status']})")
     capture = result["capture_id"]
 else:
     capture = json.loads(record.read_text())["capture"]
 route = root + "/captures/" + capture + "/packets"
 page = api(route + "?limit=20")
-assert page["total"] >= 12
-packet = page["items"][0]
-raw = api(route + "/" + str(packet["packet_id"]) + "/bytes")
-assert payload in raw
-values = dict(node=node["node_id"], capture=capture, total=page["total"],
-              stamp=packet["timestamp"], frame=packet["packet_id"], sha256=hashlib.sha256(raw).hexdigest())
+assert page["total"] == len(page["items"]) == 12
+frames = []
+for packet in page["items"]:
+    raw = api(route + "/" + str(packet["packet_id"]) + "/bytes")
+    assert payload in raw
+    frames.append(dict(stamp=packet["timestamp"], frame=packet["packet_id"],
+                       sha256=hashlib.sha256(raw).hexdigest()))
+assert len({item["frame"] for item in frames}) == 12
+values = dict(node=node["node_id"], capture=capture, frames=frames)
 if sys.argv[2] == "capture":
     record.write_text(json.dumps(values))
 else:
