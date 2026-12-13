@@ -367,14 +367,16 @@ def create_ip_router(app, completed_capture):
         def query(cancelled, timing):
             with db.read(cancelled) as c:
                 scope = MonitorScope(db, job_id, body.start, body.end, c, timing)
-                if scope.segments and not any(metadata_ready(row) for row in scope.segments):
+                window = Window(scope, c)
+                extra = window.retained("ips") if body.view in ("remote", "endpoints") else set()
+                if scope.segments and not extra and not any(metadata_ready(row) for row in scope.segments):
                     raise APIError(410, "IP_METADATA_UNAVAILABLE", "选区仅有汇总或元数据已过期，无法计算 IP 统计")
-                page = monitor_ip_page(Window(scope, c), resolve(c, body))
+                page = monitor_ip_page(window, resolve(c, body))
                 if settings.mode == "panel":
                     with timing.measure("annotate"):
                         page = annotate_page(c, deepcopy(page), ("ip",), geoip=app.state.geoip)
                 from .retention import participation
-                result = {**page, "participation": participation(scope, "ips", metadata_ready), "coverage": scope.coverage(), "data_version": scope.job["data_version"]}
+                result = {**page, "participation": participation(scope, "ips", lambda r: metadata_ready(r) or r["capture_id"] in extra), "coverage": scope.coverage(), "data_version": scope.job["data_version"]}
             return timing.response(result)
 
         return await run_analysis(request, query)

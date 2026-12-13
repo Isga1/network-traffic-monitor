@@ -86,6 +86,36 @@ class Window:
             self.version = self.revision(retained)
         self.bounds, self.bound_args = time_clause(self.low, self.high)
 
+    def retained(self, kind, filters=None):
+        """Extend only this resource's window. Never make packet-only operations see rollups."""
+        if kind == "flows" and self.filters(filters or {})[2] is None:
+            return set()
+        if kind == "insights" and self.filters(filters or {})[0]:
+            return set()
+        extra = {}
+        for row in self.scope.segments:
+            cid = row["capture_id"]
+            if not cid or row["packet_index_status"] == "ready" or not whole_capture(row, self.low, self.high):
+                continue
+            if kind == "insights":
+                if not row["local_ips"] or set(json.loads(row["local_ips"])) != set(self.local_ips):
+                    continue
+            elif not row["metadata_available"]:
+                continue
+            elif kind == "ips" and row["total_packet_count"] != row["analyzed_packet_count"]:
+                # Unclassified frames cannot be reconstructed from the five-tuples.
+                continue
+            extra[cid] = row
+        if kind == "insights" and extra:
+            condition, args = captures_in(list(extra))
+            extra = {r[0]: extra[r[0]] for r in self.c.execute(
+                f"SELECT capture_id FROM capture_insights WHERE {condition}", args)}
+        if extra:
+            self.whole.extend(extra)
+            self.captures.update(extra)
+            self.version = self.revision((self.version, kind, sorted(extra)))
+        return set(extra)
+
     def capture_stamp(self, cid, order):
         row = self.c.execute(
             "SELECT time_seconds,time_nanoseconds FROM packets WHERE capture_id=? "

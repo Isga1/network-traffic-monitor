@@ -37,6 +37,8 @@ def test_packet_expiry_precedes_flow_expiry_and_keeps_leases(client, tmp_path):
     policy = store.policy().model_dump()
     assert client.put("/api/v1/storage", json={**policy,"flow_days":29}).status_code == 422
     assert client.put("/api/v1/storage", json={**policy,"flow_days":60}).status_code == 200
+    if store.maintenance_task:
+        store.maintenance_task.result(timeout=10)
     with db.connect() as c:
         c.execute("UPDATE captures SET completed_at=? WHERE monitor_id=?", (time.time()-31*86400,job))
     store._balance("maintenance")
@@ -57,3 +59,29 @@ def test_packet_expiry_precedes_flow_expiry_and_keeps_leases(client, tmp_path):
         assert c.execute("SELECT 1 FROM flows WHERE capture_id=?", (ids[1],)).fetchone()
         assert not c.execute("PRAGMA foreign_key_check").fetchall()
         assert c.execute("SELECT 1 FROM storage_events WHERE layer='L2b'").fetchone()
+
+def test_aggregate_queries_after_packet_retirement(client, tmp_path):
+    from test_workspace import session
+    job, ids = session(client, tmp_path)
+    root = "/api/v1/analysis/monitors/" + job
+    original = client.get(root + "/insights").json()
+    flows = client.get(root + "/flows").json()["items"]
+    ips = client.post(root + "/ips/query", json={"view":"endpoints"}).json()["items"]
+    with client.app.state.database.connect() as c:
+        c.execute("DELETE FROM packets")
+        c.execute("UPDATE captures SET packet_index_status='unavailable' WHERE monitor_id=?", (job,))
+    assert client.get(root + "/packets").json()["total"] == 0
+    assert client.get(root + "/flows").json()["items"] == flows
+    assert client.post(root + "/ips/query", json={"view":"endpoints"}).json()["items"] == ips
+    assert client.post(root + "/ips/query", json={"view":"source"}).status_code == 410
+    edge = client.get(root + "/flows?start=1970-01-01T00:01:40.000000001Z").json()
+    assert edge["items"][0]["packet_count"] == 2
+    assert edge["participation"]["missing_count"] == 1
+    with client.app.state.database.connect() as c:
+        c.execute("DELETE FROM flows")
+        c.execute("UPDATE captures SET metadata_available=0")
+    assert client.get(root + "/flows").json()["total"] == 0
+    kept = client.get(root + "/insights").json()
+    for key in ("total_packet_count", "distribution", "remote_hosts", "remote_ports"):
+        assert kept[key] == original[key]
+    assert client.get(root + "/insights?port=1").status_code == 410

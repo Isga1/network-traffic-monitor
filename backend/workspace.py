@@ -48,7 +48,7 @@ class MonitorScope:
                     args.append(epoch(boundary))
             self.segments = c.execute(
                 """SELECT s.id,s.sequence,s.capture_id,s.coverage_start,s.coverage_end,s.start_time,s.end_time,
-                    s.coverage_source, s.closed_at,
+                    s.coverage_source, s.closed_at,c.completed_at,
                     (c.raw_path IS NULL AND EXISTS(SELECT 1 FROM storage_events e
                          WHERE e.reason='missing_file' AND e.capture_id=c.id)) AS raw_missing,
                     s.packet_count,s.byte_count,c.raw_path,c.raw_layer,c.metadata_available,c.packet_index_status,
@@ -189,6 +189,7 @@ class MonitorScope:
                 expired_packets, expired_bytes = self.expired_totals(c)
                 packet_count += expired_packets
                 byte_count += expired_bytes
+            window.retained("flows")
             flows = window.flow_count(light)
             with self.timing.measure("count"):
                 low, high = epoch(self.low), epoch(self.high)
@@ -295,13 +296,15 @@ def create_workspace_router(app):
         direction = filters.pop("direction", None)
 
         def page(c, selected):
-            result = Window(selected, c).flow_page(filters, ordering, direction, limit, offset)
+            window = Window(selected, c)
+            extra = window.retained("flows", filters)
+            result = window.flow_page(filters, ordering, direction, limit, offset)
             if app.state.settings.mode == "panel":
                 with selected.timing.measure("annotate"):
                     result = annotate_page(c, deepcopy(result), ("a_ip", "b_ip"), geoip=app.state.geoip)
             return {
                 **result, **sort_echo(sort, order), "count_scope": "window",
-                "participation": participation(selected, "flows", metadata_ready),
+                "participation": participation(selected, "flows", lambda r: metadata_ready(r) or r["capture_id"] in extra),
                 "coverage": selected.coverage(), "data_version": selected.job["data_version"],
             }
 
@@ -330,17 +333,20 @@ def create_workspace_router(app):
             raise APIError(422, "INVALID_PARAMETER", "统计指标须为 packets 或 bytes")
 
         def page(c, selected):
-            retained = min((s for s in selected.segments if metadata_ready(s)), key=lambda row: row["sequence"], default=None)
+            window = Window(selected, c)
+            filters = request.query_params
+            extra = window.retained("insights", filters)
+            def eligible(row):
+                return metadata_ready(row) or row["capture_id"] in extra
+            retained = min((s for s in selected.segments if eligible(s)), key=lambda row: row["sequence"], default=None)
             if selected.segments and retained is None:
                 raise APIError(
                     410, "INSIGHTS_FILTER_UNAVAILABLE",
                     "该范围的包元数据已不可用；请查看仍保留的聚合粒度或其他时间范围",
                 )
-            evidence = participation(selected, "insights", metadata_ready)
-            window = Window(selected, c)
-            filters = request.query_params
+            evidence = participation(selected, "insights", eligible)
             compiled = window.filters(filters)
-            local_ips = json.loads((retained or selected.job)["local_ips"])
+            local_ips = window.local_ips if extra else json.loads((retained or selected.job)["local_ips"])
             key = window.key("insights_page", window.filter_values(filters), tuple(local_ips), metric, top_n)
             if (cached := window.cache.get(key, selected.timing)) is not None:
                 return {**cached, "participation": evidence, "coverage": selected.coverage()}
