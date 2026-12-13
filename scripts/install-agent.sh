@@ -22,10 +22,10 @@ done
 fail() { echo "Installation failed: $*" >&2; exit 1; }
 [[ $EUID == 0 ]] || fail 'Run with sudo or as root.'
 [[ $ROLE == agent || $ROLE == panel ]] || fail 'Unknown role'
-NAME=monitor-$ROLE
-APP=/opt/$NAME
-CONFIG=/etc/$NAME
-DATA=/var/lib/$NAME
+SERVICE_NAME=monitor-$ROLE
+APP=/opt/$SERVICE_NAME
+CONFIG=/etc/$SERVICE_NAME
+DATA=/var/lib/$SERVICE_NAME
 ENVFILE=$CONFIG/$ROLE.env
 RELEASE=$APP/releases/@VERSION@
 if [[ -n $REMOVE ]]; then
@@ -34,7 +34,7 @@ if [[ -n $REMOVE ]]; then
   exit 0
 fi
 [[ -z $PURGE ]] || fail '--purge-data requires --uninstall'
-exec 8>"/run/lock/$NAME-install.lock"
+exec 8>"/run/lock/$SERVICE_NAME-install.lock"
 flock -n 8 || fail 'An installation is in progress'
 [[ ! -f $APP/pending.json ]] || fail 'Interrupted upgrade. Recover before proceeding.'
 [[ -f $PACKAGE && $SHA =~ ^[a-fA-F0-9]{64}$ ]] || fail 'Required: --package FILE --sha256 DIGEST'
@@ -88,10 +88,10 @@ if manifest['version']!='@VERSION@':raise SystemExit('Unsupported package versio
 for name,digest in manifest['sha256'].items():
     if not (target/name).resolve().is_relative_to(target) or hashlib.sha256((target/name).read_bytes()).hexdigest()!=digest:raise SystemExit('Manifest mismatch')
 PY
-id "$NAME" >/dev/null 2>&1 || useradd --system --user-group --home-dir "$DATA" --shell /usr/sbin/nologin "$NAME"
+id "$SERVICE_NAME" >/dev/null 2>&1 || useradd --system --user-group --home-dir "$DATA" --shell /usr/sbin/nologin "$SERVICE_NAME"
 install -d -m 0755 "$APP" "$APP/releases"
-install -d -o "$NAME" -g "$NAME" -m 0700 "$DATA" "$DATA/captures"
-install -d -o root -g "$NAME" -m 0750 "$CONFIG"
+install -d -o "$SERVICE_NAME" -g "$SERVICE_NAME" -m 0700 "$DATA" "$DATA/captures"
+install -d -o root -g "$SERVICE_NAME" -m 0750 "$CONFIG"
 install -m 0755 "$WORK/scripts/uninstall-agent.sh" "$APP/uninstall-$ROLE.sh"
 install -m 0700 "$WORK/scripts/deployment.py" "$APP/deployment.py"
 if [[ $ROLE == agent ]]; then
@@ -119,9 +119,9 @@ for PROFILE in /etc/apparmor.d/tshark /etc/apparmor.d/usr.bin.tshark; do
 done
 if [[ -e $RELEASE ]]; then
   if cmp -s "$WORK/MANIFEST.json" "$RELEASE/MANIFEST.json" && [[ $(readlink -f "$APP/current") == "$RELEASE" ]]; then
-    systemctl is-active --quiet "$NAME" || systemctl start "$NAME"
+    systemctl is-active --quiet "$SERVICE_NAME" || systemctl start "$SERVICE_NAME"
     python3 "$WORK/scripts/deployment.py" "$ROLE" health "$RELEASE"
-    echo "$NAME @VERSION@ already installed"; exit 0
+    echo "$SERVICE_NAME @VERSION@ already installed"; exit 0
   fi
   cmp -s "$WORK/MANIFEST.json" "$RELEASE/MANIFEST.json" || fail 'Release directory already exists with different content; do not overwrite an immutable release.'
 fi
@@ -195,18 +195,18 @@ if not 12 <= len(Path(sys.argv[1]).read_text().strip()) <= 1024:
 if sys.argv[2] and sys.argv[2] != 'http://127.0.0.1:8765' and (not sys.argv[2].startswith("https://") or any(c.isspace() for c in sys.argv[2])):
     raise SystemExit("Expected HTTPS Panel origin")
 PY
-  install -m 0640 -g "$NAME" "$PASSWORD_FILE" "$CONFIG/credentials/admin-password"
-  install -m 0640 -g "$NAME" "$WORK/scripts/panel.env.example" "$ENVFILE"
+  install -m 0640 -g "$SERVICE_NAME" "$PASSWORD_FILE" "$CONFIG/credentials/admin-password"
+  install -m 0640 -g "$SERVICE_NAME" "$WORK/scripts/panel.env.example" "$ENVFILE"
   if [[ -n $PANEL ]]; then printf 'PANEL_PUBLIC_URL=%s\n' "$PANEL" >> "$ENVFILE"; fi
 fi
 if [[ -n $UPGRADE ]]; then
-  python3 "$APP/deployment.py" "$ROLE" upgrade "$RELEASE" "$WORK/scripts/$NAME.service"
+  python3 "$APP/deployment.py" "$ROLE" upgrade "$RELEASE" "$WORK/scripts/$SERVICE_NAME.service"
   exit 0
 fi
 ln -s "$RELEASE" "$APP/current.new"
 mv -Tf "$APP/current.new" "$APP/current"
-install -m 0644 "$WORK/scripts/$NAME.service" "/etc/systemd/system/$NAME.service"
+install -m 0644 "$WORK/scripts/$SERVICE_NAME.service" "/etc/systemd/system/$SERVICE_NAME.service"
 systemctl daemon-reload
-systemctl enable --now "$NAME"
+systemctl enable --now "$SERVICE_NAME"
 python3 "$WORK/scripts/deployment.py" "$ROLE" health "$RELEASE"
-echo "$NAME @VERSION@ installed"
+echo "$SERVICE_NAME @VERSION@ installed"

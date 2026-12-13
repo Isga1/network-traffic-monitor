@@ -15,6 +15,8 @@ def test_native_service_paths(role):
     assert f"ReadWritePaths=/var/lib/{name}\n" in unit
     assert "ProtectSystem=strict" in unit
     assert "TOKEN=" not in unit
+    installer = (SCRIPTS / "install-agent.sh").read_text()
+    assert "SERVICE_NAME=monitor-$ROLE" in installer and "$NAME" not in installer
     if role == "agent":
         assert "EnvironmentFile=-/etc/monitor-agent/credentials/token.env" in unit
     else:
