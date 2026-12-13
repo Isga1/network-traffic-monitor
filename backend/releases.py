@@ -9,9 +9,9 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter
 from fastapi.responses import FileResponse
 
+from . import VERSION
 from .http_utils import APIError
 
-VERSION = "0.7.10"
 FILES = (
     "bootstrap-agent.sh",
     f"monitor-agent-{VERSION}.tar.gz",

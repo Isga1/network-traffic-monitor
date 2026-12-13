@@ -9,6 +9,7 @@ import ssl
 import httpx
 from websockets.asyncio.client import connect
 
+from . import VERSION
 from .config import Settings
 from .http_utils import APIError
 from .link import RPCPeer, allowed, MAX_BODY
@@ -83,7 +84,7 @@ async def run_link(app, settings, stop):
                             await peer.request(
                                 "GET",
                                 "/link/status",
-                                body={"version": "0.7.10", "cancel_queries": True},
+                                body={"version": VERSION, "cancel_queries": True},
                                 timeout=15,
                             )
                             await asyncio.sleep(10)

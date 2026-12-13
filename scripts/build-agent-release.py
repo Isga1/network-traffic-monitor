@@ -5,11 +5,14 @@ import gzip
 import hashlib
 import io
 import json
+import re
 import tarfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.7.10"
+VERSION = (ROOT / "VERSION").read_text(encoding="ascii").strip()
+if not re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+", VERSION):
+    raise ValueError("Invalid release version")
 
 
 def build(destination):
@@ -27,6 +30,9 @@ def build(destination):
         "scripts/monitor-agent.service",
     ):
         files[name] = (ROOT / name).read_bytes().replace(b"\r\n", b"\n")
+    for name, data in files.items():
+        if name.endswith(".sh"):
+            files[name] = data.replace(b"@VERSION@", VERSION.encode("ascii"))
     files["VERSION"] = (VERSION + "\n").encode()
     files["MANIFEST.json"] = (
         json.dumps(

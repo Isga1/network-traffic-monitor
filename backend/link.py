@@ -13,6 +13,7 @@ from uuid import UUID, uuid4
 import httpx
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
+from . import VERSION
 from .analysis_query import monitor_query
 from .http_utils import APIError
 
@@ -325,7 +326,7 @@ def create_link_router(app):
                         str(node_id),
                     ),
                 )
-            return httpx.Response(200, json={"connected": True, "version": "0.7.10"})
+            return httpx.Response(200, json={"connected": True, "version": VERSION})
 
         peer = RPCPeer(ws.send_text, ws.send_bytes, handler)
         hub.connections[str(node_id)] = (ws, peer)

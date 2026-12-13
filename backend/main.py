@@ -16,6 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException
 
+from . import VERSION
 from .config import ROOT, Settings
 from .core.analyzer import check_tshark
 from .db import Database
@@ -223,7 +224,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(
         title="流量观测台" if settings.mode == "panel" else "流量采集 Agent",
-        version="0.7.10",
+        version=VERSION,
         lifespan=lifespan,
         description="离线与远程采集、多节点查询、协议与字节双向定位、协议分布、批次清理和秒级阈值告警。",
     )

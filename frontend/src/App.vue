@@ -1,4 +1,6 @@
 <script setup lang="ts">
+declare const __MONITOR_VERSION__: string;
+const appVersion = __MONITOR_VERSION__;
 import ParticipationNote from "./components/ParticipationNote.vue";
 import {
   computed,
@@ -1199,7 +1201,7 @@ onUnmounted(() => {
             ></span
           >
         </div>
-        <div class="version">网络观测工作空间 <span>v0.7.10</span></div>
+        <div class="version">网络观测工作空间 <span>v{{ appVersion }}</span></div>
       </div>
     </aside>
 

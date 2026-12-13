@@ -11,6 +11,7 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl
 
+from . import VERSION
 from .http_utils import APIError, utc
 
 
@@ -164,7 +165,7 @@ def create_enrollment_router(app):
         return {
             "node_id": node_id,
             "agent_token": agent_token,
-            "version": "0.7.10",
+            "version": VERSION,
             "transport": row["transport"],
         }
 

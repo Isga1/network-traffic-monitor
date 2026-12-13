@@ -3,6 +3,7 @@ WORKDIR /build
 COPY frontend/package*.json ./
 RUN npm ci
 COPY frontend/ ./
+COPY VERSION /VERSION
 RUN npm run build
 
 FROM python:3.12-slim
@@ -14,6 +15,7 @@ RUN apt-get update \
 WORKDIR /app
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
+COPY VERSION ./VERSION
 COPY backend ./backend
 COPY scripts/build-agent-release.py scripts/install-agent.sh scripts/bootstrap-agent.sh scripts/uninstall-agent.sh scripts/monitor-agent.service ./scripts/
 RUN python scripts/build-agent-release.py --output /app/artifacts/releases
