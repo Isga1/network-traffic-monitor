@@ -142,7 +142,14 @@ P1 的告警提供只读查询：本地结果使用 `GET /captures/{capture_id}/
 
 历史 `/captures/{capture_id}/traffic` 增加 interval_seconds=1/60/3600。该粒度已过保留目标时返回 `410 / TRAFFIC_RESOLUTION_EXPIRED`，不以空秒冒充有效零值。批次摘要提供 traffic_resolutions、metadata_available、raw_layer、raw_snaplen、protected_until、monitor_id、segment_index、tool_statistics、flow_identity。
 
-L1 包响应的 captured_length 为当前保留长度，original_captured_length 为入库时捕获长度，frame_length 始终为原始帧长；bytes 长度与当前 captured_length 一致。元数据过期返回 `410 / PACKET_METADATA_EXPIRED` 或 `FLOW_METADATA_EXPIRED`；没有原包时字段/bytes 为 410，未过期元数据列表可继续访问。手动原包清理继续清除包索引并保留流和聚合。
+常驻索引的 L1 包响应中，captured_length 为当前保留长度，original_captured_length 为入库时捕获长度，frame_length 始终为原始帧长；bytes 长度与当前 captured_length 一致。元数据过期返回 `410 / PACKET_METADATA_EXPIRED` 或 `FLOW_METADATA_EXPIRED`；没有原包时字段/bytes 为 410，未过期元数据列表可继续访问。手动原包清理继续清除包索引并保留流和聚合。
+
+0.7.10 新增的查询和留存字段如下。
+
+- 存储策略 `metadata_days` 为逐包目标，`flow_days` 可空，空值跟随逐包，填写时不得短于逐包，最长 365 天。共享 `metadata_quota_bytes`。快照增加 `usage.packet_bytes`、`usage.flow_bytes` 与 `usage.retained_spans`。前两项含所属索引，未知为 null。跨度按 packets、flows 分别给出最早时间、最晚时间和批次数，中间可能有缺口。逐包回收后仍可有 `metadata_available=true` 和 `packet_index_status=unavailable`，此时仅会话仍保留。持续任务历史增加 `retained.flow_only_segments`。
+- 持续任务 `/analysis/monitors/{job_id}` 下的 traffic、flows、ips/query、packets、insights、alerts 返回 `participation`。请求边界 `requested` 是原始时间对，确认区间 `ranges` 为 Unix 秒半开区间并集，最多 512 项，超限 `truncated=true`。另给来源 `source`、粒度秒数 `grain`（无固定粒度为空）、`status`（complete、partial、unavailable、unknown）、`known_count`、`missing_count`、`unknown_count`。计数按分段，曲线按当页有效桶，告警按全量相交事件。无匹配不表示数据不可用。无告警记录不代表完整执行检测。
+- 曲线 `retention` 分列 packets、flows、L0、L1、aggregate、raw_missing 及已出现的桶状态区间，`retention_truncated` 标记数量上限。`coverage.retention_version` 按所选范围的分段留存计算，可用于更新展开的缺口明细。只有具备逐包索引的区间才支持任意精确包筛选。
+- 持续任务包列表及其物理分段的 `/captures/{capture_id}/packets/{packet_id}`、`/bytes` 可显式指定 `?replay=true`。列表最多 4 文件、16 MiB、25,000 帧，临时索引 60 秒过期。列表来源 replay 或 replay_l1，重解析的帧标记 `replay=true`，L1 的 `original_captured_length` 未知时为 null。字节响应头 `X-Packet-Source` 区分 index-L0、index-L1、replay-L0、replay-L1。超限 413，缺少原包 410，繁忙 503，超时 504。缩小选区或导出原包，不将结果写回常驻层。
 
 `usage.metadata_accounting` 为 `table_pages`（L2 表与索引页）、`l2_allocation_upper_bound`（缺少 dbstat 时从整库活跃页起算的 L2 增量上界）或旧节点的 `database_active_page_upper_bound`。缺少 dbstat 时 L3 显示整库活跃页，两层数值不可相加。原包容量为实际文件加采集和转换预留，最高 5 GiB，包含异常保护。配额降到当前用量以下返回 409。
 
