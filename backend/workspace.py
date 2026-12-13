@@ -270,6 +270,23 @@ def create_workspace_router(app):
         sort: str | None = Query(None, max_length=24), order: str = "asc",
     ):
         ordering = order_sql(PACKET_SORT, sort, order, "time_seconds,time_nanoseconds,capture_id,packet_id", "capture_id,packet_id")
+        if request.query_params.get("replay") == "true":
+            def replay(cancelled, timing):
+                with db.read(cancelled) as reader:
+                    selected = MonitorScope(db, job_id, start, end, reader, timing)
+                    window = Window(selected, reader)
+                    clauses, values, _, _ = window.filters(request.query_params)
+                    coverage = selected.coverage()
+                # Release WAL snapshot before starting TShark. Replay takes fresh file leases.
+                with timing.measure("replay"):
+                    result = db.replay.page(selected, window.bounds + clauses, window.bound_args + values,
+                                            ordering, limit, offset, cancelled)
+                if app.state.settings.mode == "panel":
+                    with db.read(cancelled) as c:
+                        result = annotate_page(c, result, ("source_ip","destination_ip"), geoip=app.state.geoip)
+                return timing.response({**result, **sort_echo(sort, order), "coverage": coverage,
+                                        "data_version": selected.job["data_version"]})
+            return await run_analysis(request, replay)
 
         def page(c, selected):
             result = Window(selected, c).packet_page(

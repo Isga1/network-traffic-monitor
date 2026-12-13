@@ -48,10 +48,12 @@ def create_packet_router(settings: Settings, database: Database, completed_captu
     router = APIRouter(prefix="/api/v1/captures/{capture_id}/packets", tags=["离线包查询"])
     dissector = PacketDissector(settings.tshark_path, settings.packet_query_timeout_seconds)
 
-    def available(capture_id,raw=False):
+    def available(capture_id,raw=False,replay=False):
         capture = completed_capture(capture_id)
         if raw and (capture["raw_path"] is None or not (settings.data_dir / capture["raw_path"]).is_file()):
             raise APIError(410, "RAW_CAPTURE_EXPIRED", "原始抓包已清理或丢失，包查询不可用，流与曲线汇总仍可查询")
+        if replay and raw and capture["monitor_id"]:
+            return capture
         if not capture['metadata_available']:
             raise APIError(410,'PACKET_METADATA_EXPIRED','逐包元数据已回收，保留的聚合仍可查询')
         if capture['packet_index_status']=='unavailable':
@@ -121,10 +123,10 @@ def create_packet_router(settings: Settings, database: Database, completed_captu
                 return annotate_page(connection, page, ("source_ip", "destination_ip"), geoip=geoip) if settings.mode == "panel" else page
 
     @router.get("/{packet_id}", response_model=PacketDetail, response_model_exclude={"address_geo"})
-    def get_packet(capture_id: str, packet_id: int = Path(..., ge=1)):
+    def get_packet(capture_id: str, packet_id: int = Path(..., ge=1), replay: bool = False):
         with database.file_lease(capture_id):
-            capture = available(capture_id,raw=True)
-            row = packet_row(capture_id, packet_id)
+            capture = available(capture_id, raw=True, replay=replay)
+            row = database.replay.single(capture, packet_id) if replay and capture["monitor_id"] else packet_row(capture_id, packet_id)
             try:
                 tree = dissector.protocol_tree(settings.data_dir / capture["raw_path"], packet_id)
             except AnalysisError as error:
@@ -133,10 +135,10 @@ def create_packet_router(settings: Settings, database: Database, completed_captu
 
     @router.get("/{packet_id}/bytes", response_class=Response,
                 responses={200: {"content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}}})
-    def get_bytes(capture_id: str, packet_id: int = Path(..., ge=1)):
+    def get_bytes(capture_id: str, packet_id: int = Path(..., ge=1), replay: bool = False):
         with database.file_lease(capture_id):
-            capture = available(capture_id,raw=True)
-            row = packet_row(capture_id, packet_id)
+            capture = available(capture_id, raw=True, replay=replay)
+            row = database.replay.single(capture, packet_id) if replay and capture["monitor_id"] else packet_row(capture_id, packet_id)
             try:
                 retained=packet_summary(row,capture)['captured_length']
                 data = dissector.raw_bytes(settings.data_dir / capture["raw_path"], packet_id, retained)

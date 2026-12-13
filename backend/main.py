@@ -216,6 +216,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             else:
                 await application.state.links.close()
                 await application.state.gateway.close()
+            await asyncio.to_thread(database.replay.close)
             application.state.imports.close()
             await asyncio.to_thread(database.detector.close)
             application.state.storage.close()
@@ -247,6 +248,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.add_middleware(SameOriginWrites)
         app.add_middleware(PanelAuthorization, database=database)
     app.state.database, app.state.settings = database, settings
+    from .replay import Replay
+    database.replay = Replay(app)
     geoip = IPEnricher(settings.geoip_country_db, settings.geoip_asn_db) if settings.mode == "panel" else None
     app.state.geoip = geoip
 

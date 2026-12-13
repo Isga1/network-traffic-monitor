@@ -85,3 +85,43 @@ def test_aggregate_queries_after_packet_retirement(client, tmp_path):
     for key in ("total_packet_count", "distribution", "remote_hosts", "remote_ports"):
         assert kept[key] == original[key]
     assert client.get(root + "/insights?port=1").status_code == 410
+
+def test_explicit_replay_is_bounded_cached_and_never_republishes(client,tmp_path,monkeypatch):
+    from test_workspace import session
+    import backend.replay as replay
+    job, ids = session(client,tmp_path)
+    db = client.app.state.database
+    root = "/api/v1/analysis/monitors/"+job+"/packets"
+    params = dict(port=443,protocol="tcp",sort="frame_length",order="desc",limit=2)
+    expected = client.get(root, params=params).json()
+    with db.connect() as c:
+        c.execute("DELETE FROM packets")
+        c.execute("UPDATE captures SET packet_index_status='unavailable'")
+    assert client.get(root).json()["total"] == 0
+    path = "/api/v1/captures/"+ids[0]+"/packets/1"
+    assert client.get(path).status_code == 410
+    assert client.get(path+"?replay=true").json()["protocol_tree"]
+    calls = []
+    original = replay.analyze_capture
+    def counted(*a,**kw):
+        calls.append(True)
+        return original(*a,**kw)
+    monkeypatch.setattr(replay,"analyze_capture",counted)
+    params["replay"] = "true"
+    result = client.get(root,params=params)
+    assert result.status_code == 200,result.text
+    assert result.json()["total"] == 4
+    assert result.json()["participation"]["source"] == "replay"
+    assert [(p["capture_id"],p["packet_id"]) for p in result.json()["items"]] == [
+        (p["capture_id"],p["packet_id"]) for p in expected["items"]]
+    assert client.get(root,params={**params,"offset":2}).json()["items"]
+    assert client.get(path+"/bytes?replay=true").status_code == 200
+    assert len(calls) == 2
+    assert not db.raw_readers
+    with db.connect() as c:
+        assert not c.execute("SELECT 1 FROM packets").fetchall()
+        c.execute("UPDATE captures SET raw_path=NULL WHERE id=?", (ids[1],))
+    assert client.get(root,params=params).status_code == 410
+    monkeypatch.setattr(replay,"MAX_FILES",1)
+    assert client.get(root,params=params).status_code == 413
+    assert not db.raw_readers

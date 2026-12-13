@@ -106,6 +106,13 @@ watch(layout, () => {
     /* Session still works without persistence. */
   }
 });
+const replay = ref(false);
+function toggleReplay() {
+  replay.value = !replay.value;
+  resetSelection();
+  resetExportSelection();
+  void load();
+}
 const packets = ref<Page<PacketSummary>>({
   items: [],
   total: 0,
@@ -474,8 +481,9 @@ async function choose(packet: PacketSummary) {
   detailBusy.value = true;
   bytesBusy.value = true;
   const path = `${props.apiPrefix}/captures/${packet.capture_id}/packets/${packet.packet_id}`;
+  const replayQuery = replay.value ? "?replay=true" : "";
   await Promise.allSettled([
-    readPacket(() => request<PacketDetail>(path, { signal }), signal)
+    readPacket(() => request<PacketDetail>(path + replayQuery, { signal }), signal)
       .then((result) => {
         if (current === detailVersion) detail.value = result;
       })
@@ -486,7 +494,7 @@ async function choose(packet: PacketSummary) {
       .finally(() => {
         if (current === detailVersion) detailBusy.value = false;
       }),
-    readPacket(() => requestBytes(path + "/bytes", signal), signal)
+    readPacket(() => requestBytes(path + "/bytes" + replayQuery, signal), signal)
       .then((result) => {
         if (current === detailVersion) data.value = result;
       })
@@ -518,7 +526,7 @@ async function load(offset = 0, preserve = false) {
     const result = time.start && time.end && time.start >= time.end
       ? { items: [], total: 0, limit: size.value, offset: 0 }
       : await checkedPage((pageOffset) => request<Page<PacketSummary>>(
-        `${props.apiPrefix}${props.queryBase || "/captures/" + props.capture.capture_id}/packets${query({ ...applied, ...time, ip_side: applied.ip === props.scopeIp ? props.scopeIpSide : "", limit: size.value, offset: pageOffset, ...sort })}`,
+        `${props.apiPrefix}${props.queryBase || "/captures/" + props.capture.capture_id}/packets${query({ ...applied, ...time, replay: replay.value ? "true" : "", ip_side: applied.ip === props.scopeIp ? props.scopeIpSide : "", limit: size.value, offset: pageOffset, ...sort })}`,
         { signal },
       ), offset, sort);
     if (current !== version || disposed) return;
@@ -553,7 +561,7 @@ async function load(offset = 0, preserve = false) {
     return true;
   } catch (reason) {
     if (current !== version || disposed) return;
-    if (!preserve) {
+    if (!preserve || replay.value || (reason instanceof APIError && reason.status === 410)) {
       resetSelection();
       packets.value = { items: [], total: 0, limit: size.value, offset: 0 };
     }
@@ -664,7 +672,12 @@ onUnmounted(() => {
 watch(
   () => [props.refreshTick, props.rangeRevision],
   ([, revision], [, previous]) => {
-    if (revision !== previous) {
+    if (revision !== previous || replay.value) {
+      if (replay.value) {
+        replay.value = false;
+        resetSelection();
+        packets.value = { items: [], total: 0, limit: size.value, offset: 0 };
+      }
       resetExportSelection();
       void load(0, true);
     }
@@ -690,6 +703,12 @@ watch(
       >
         <Icon name="refresh" :size="15" />刷新
       </button>
+    </div>
+    <div v-if="queryBase && (replay || packets.coverage?.partial_metadata)" class="notice warning">
+      <button class="button small" :disabled="busy" @click="toggleReplay">
+        {{ replay ? "返回常驻索引" : "从原包临时解析" }}
+      </button>
+      <span>最多 4 段、16 MiB、25,000 包。临时结果按保留字节重新解析，截断包的协议、Info 和上下文可能不同。不会写回常驻索引。</span>
     </div>
     <GeoIpProvenance :datasets="packets.geoip_status" />
     <form class="packet-filters" @submit.prevent="apply()">

@@ -108,10 +108,12 @@ def check_tshark(executable: str | None) -> dict:
 
 def analyze_capture(path: Path, executable: str, local_ips: set[str], timeout: float = 300,
                     progress: Callable[[int], None] | None = None,
-                    packet_sink: Callable[[PacketRecord], None] | None = None) -> Analysis:
+                    packet_sink: Callable[[PacketRecord], None] | None = None, *, only_frame: int | None = None) -> Analysis:
     command = [executable, "-n", "-r", str(path), "-T", "fields", "-E", "occurrence=l",
                "-E", "quote=d", "-o", "ip.defragment:FALSE", "-o", "ipv6.defragment:FALSE",
                "-o", "tcp.desegment_tcp_streams:FALSE"]
+    if only_frame is not None:
+        command.extend(["-c", str(only_frame), "-Y", f"frame.number == {only_frame}"])
     for name in FIELDS:
         command.extend(["-e", name])
     result = Analysis()
