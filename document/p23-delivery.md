@@ -45,3 +45,7 @@ PANEL_SHA 和 AGENT_SHA 为对应的可信 SHA-256。首次安装密码文件和
 ## P2.3.5 双架构 Agent
 
 每次构建同时生成 monitor-agent-版本-linux-amd64.tar.gz 和 monitor-agent-版本-linux-arm64.tar.gz，另保留原通用包。Panel 发行物打包同一组 Agent 文件。清单声明目标架构，安装器将 uname -m 映射为 amd64 或 arm64，拒绝交叉安装。当前为在线安装的 Python 源码发行物，目标机安装自身架构的系统工具和 Python 依赖，未捆绑解释器。测试在两个方向验证接受匹配包、拒绝错包。原生机器的依赖可用性另行验证。
+
+## P2.3.6 Panel 镜像
+
+release.yml 在标签验证和测试后调用 docker.yml，先校验本地 amd64 镜像、后端导入与两个 Agent 包，再发布 linux/amd64、linux/arm64 的版本标签和 latest。目标为 ghcr.io/isga1/network-traffic-monitor/panel。仅镜像作业有 packages:write，手工运行 docker.yml 只验证构建。首次发布需复核 GHCR 包可见性。镜像发布和 GitHub Release 为两个独立操作，后者失败时检查已有镜像再重试。使用现有 /app/data 卷及外部密码文件配置。

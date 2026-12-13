@@ -1,0 +1,43 @@
+name: Panel image
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - name: Validate image and packaged downloads
+        run: |
+          docker buildx build --load --platform linux/amd64 -t panel:verify .
+          docker run --rm panel:verify python -c 'import backend.main; from backend import VERSION; from pathlib import Path; assert all(Path(f"artifacts/releases/monitor-agent-{VERSION}-linux-{arch}.tar.gz").is_file() for arch in ("amd64","arm64"))'
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build both platforms and publish only from release tags
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}/panel"
+          version=$(cat VERSION)
+          outputs=(--output type=cacheonly)
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == tag ]]; then
+            test "$GITHUB_REF_NAME" = "v$version"
+            outputs=(--push)
+          fi
+          docker buildx build --platform linux/amd64,linux/arm64 "${outputs[@]}" \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            -t "$image:$version" -t "$image:latest" .

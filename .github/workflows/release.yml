@@ -23,8 +23,14 @@ jobs:
   build:
     needs: validate
     uses: ./.github/workflows/ci.yml
-  publish:
+  image:
     needs: build
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/docker.yml
+  publish:
+    needs: image
     runs-on: ubuntu-24.04
     permissions:
       contents: write
