@@ -6,6 +6,7 @@ from dataclasses import fields
 from operator import attrgetter
 from pathlib import Path
 
+from . import compact
 from .core.analyzer import PacketRecord
 from .insights import MAX_FRAME_LENGTH_BINS, aggregate_packets
 
@@ -58,6 +59,9 @@ class PacketStage:
         connection.execute("ATTACH DATABASE ? AS packet_stage", (str(self.path),))
         connection.execute("CREATE TEMP TABLE packet_flow_map (flow_index INTEGER PRIMARY KEY, flow_id INTEGER NOT NULL)")
         connection.executemany("INSERT INTO packet_flow_map VALUES (?,?)", flow_ids)
+        if compact.compact(connection):
+            compact.publish(connection, capture_id)
+            return
         columns = PACKET_COLUMNS[:-1]
         connection.execute(
             f"INSERT INTO packets (capture_id,{','.join(columns)},flow_id) "

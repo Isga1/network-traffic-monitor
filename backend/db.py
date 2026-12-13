@@ -4,6 +4,8 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+from .compact import VERSION as COMPACT_VERSION
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS captures (
     id TEXT PRIMARY KEY,
@@ -371,6 +373,7 @@ BEGIN UPDATE monitor_jobs SET data_version=data_version+1 WHERE id=NEW.monitor_i
 class Database:
     def __init__(self, path: Path):
         self.path = path
+        self.compact = False
         self.writer = None
         # Capacity changes acquire storage_lock before raw_lock, then SQLite.
         # Publication through SQLite alone never takes either process lock.
@@ -470,7 +473,15 @@ class Database:
             # Publish the schema version only after idempotent column additions
             # and statistic markers have completed, so an interrupted upgrade
             # can safely run the backfill again.
-            connection.executescript(SCHEMA)
+            self.compact = version == COMPACT_VERSION
+            if version > COMPACT_VERSION:
+                raise RuntimeError("unsupported newer database schema")
+            if self.compact:
+                start = SCHEMA.index("CREATE TABLE IF NOT EXISTS packets (")
+                end = SCHEMA.index("CREATE TABLE IF NOT EXISTS capture_jobs (", start)
+                connection.executescript(SCHEMA[:start] + SCHEMA[end:])
+            else:
+                connection.executescript(SCHEMA)
             columns = {
                 row["name"] for row in connection.execute("PRAGMA table_info(captures)")
             }
@@ -605,11 +616,13 @@ class Database:
             # layout. Keep the index and version change atomic on upgrade.
             connection.execute("SAVEPOINT packet_flow_index")
             connection.execute("DROP INDEX IF EXISTS packets_capture_flow")
-            connection.execute("CREATE INDEX IF NOT EXISTS packets_flow_capture ON packets(flow_id,capture_id,packet_id)")
+            if not self.compact:
+                connection.execute("CREATE INDEX IF NOT EXISTS packets_flow_capture ON packets(flow_id,capture_id,packet_id)")
             from .storage_capacity import install_accounting
 
             install_accounting(connection)
-            connection.execute("PRAGMA user_version = 14")
+            if not self.compact:
+                connection.execute("PRAGMA user_version = 14")
             connection.execute("RELEASE packet_flow_index")
 
     def recover_interrupted(self):
@@ -633,7 +646,8 @@ class Database:
                 "WHERE metadata_available=0 OR status='failed'"
             )
             connection.execute(
-                "DELETE FROM packets WHERE capture_id IN (SELECT id FROM captures WHERE metadata_available=0)"
+                ("DELETE FROM packet_keys WHERE uuid" if self.compact else "DELETE FROM packets WHERE capture_id")
+                + " IN (SELECT id FROM captures WHERE metadata_available=0)"
             )
             connection.execute(
                 "UPDATE capture_jobs SET status='failed', end_reason='interrupted', error_code='CAPTURE_INTERRUPTED', "

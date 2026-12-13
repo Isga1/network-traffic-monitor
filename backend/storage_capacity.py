@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from .core.analyzer import AnalysisError
 
 
-METADATA_TABLES = ("packets", "flows")
+METADATA_TABLES = ("packets", "flows", "packet_keys", "packet_codes", "packet_data")
 AGGREGATE_TABLES = (
     "traffic_buckets", "traffic_rollups", "monitor_buckets", "alerts", "capture_insights",
 )
@@ -65,7 +65,10 @@ def install_accounting(connection):
         INSERT INTO storage_l2_ledger(id,schema_version,exact) VALUES (1,-1,0)
         ON CONFLICT(id) DO UPDATE SET used_bytes=NULL,revision=revision+1
     """)
+    physical = {r[0] for r in connection.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
     for table in METADATA_TABLES + AGGREGATE_TABLES:
+        if table not in physical:
+            continue
         update = ("revision=revision+1, used_bytes=NULL" if table in METADATA_TABLES
                   else "aggregate_revision=aggregate_revision+1")
         for action in ("INSERT", "DELETE", "UPDATE"):

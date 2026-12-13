@@ -11,6 +11,7 @@ from .db import Database
 from .packet_index import PacketStage
 from .alerts import evaluate_capture
 from .insights import save_insights, ensure_saved_insights
+from .compact import delete_packets
 from .storage_capacity import CalibrationRequired, MetadataPressure, confirm_publication, metadata_write
 
 logger = logging.getLogger(__name__)
@@ -79,7 +80,7 @@ class ImportService:
                         mapping = [(flow.index, flow_map[key]) for key, flow in analysis.flows.items()]
                         quota = self.database.storage.policy(connection).metadata_quota_bytes
                         with metadata_write(connection, quota):
-                            connection.execute("DELETE FROM packets WHERE capture_id=?", (capture_id,))
+                            delete_packets(connection, capture_id)
                             stage.publish(connection, capture_id, mapping)
                         save_insights(connection, capture_id)
                         connection.execute("UPDATE captures SET packet_index_status='ready', packet_index_error=NULL WHERE id=?",
@@ -300,7 +301,7 @@ def _maintain_storage(settings: Settings, database: Database, reserve_bytes: int
                         size = path.stat().st_size
                         path.unlink()
                         used -= size
-                    connection.execute("DELETE FROM packets WHERE capture_id=?", (row["id"],))
+                    delete_packets(connection, row["id"])
                     connection.execute("UPDATE captures SET raw_path=NULL, packet_index_status='unavailable', packet_index_error=NULL WHERE id=?",
                                        (row["id"],))
         return used + reserve_bytes <= settings.raw_quota_bytes

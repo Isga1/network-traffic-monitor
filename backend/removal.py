@@ -11,6 +11,7 @@ from starlette.responses import JSONResponse
 
 from .http_utils import APIError
 from .insights import ensure_saved_insights
+from .compact import delete_packets
 from .storage_capacity import metadata_write
 
 logger = logging.getLogger(__name__)
@@ -59,7 +60,7 @@ def finish_removal(settings, database, capture_id):
             connection.execute("BEGIN IMMEDIATE")
             # Isolate the L2 page delta from any other cascaded deletes.
             with metadata_write(connection):
-                connection.execute("DELETE FROM packets WHERE capture_id=?", (capture_id,))
+                delete_packets(connection, capture_id)
                 if operation["mode"] == "batch":
                     connection.execute("DELETE FROM flows WHERE capture_id=?", (capture_id,))
             if operation["mode"] == "batch":

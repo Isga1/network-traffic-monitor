@@ -1,0 +1,58 @@
+from contextlib import closing
+import sqlite3
+
+import pytest
+from fastapi.testclient import TestClient
+
+from backend.compact import migrate_copy
+from backend.main import create_app
+from backend.storage_capacity import table_bytes, ledger_bytes
+from conftest import import_file
+from test_workspace import session
+
+
+def test_compact_migration_and_restart(settings, tmp_path, baseline):
+    with TestClient(create_app(settings)) as client:
+        job, ids = session(client, tmp_path)
+        root = "/api/v1/analysis/monitors/"+job
+        urls = [root+"/flows",root+"/packets?protocol=tcp&port=443&sort=frame_length&order=desc",
+                root+"/insights", root+"/packets?start=1970-01-01T00:01:40.9Z"]
+        expected = [client.get(url).json() for url in urls]
+        path = client.app.state.database.path
+        available = client.app.state.storage.dbstat_available
+    with closing(sqlite3.connect(path)) as c:
+        c.execute("PRAGMA foreign_keys=ON")
+        if not available:
+            with pytest.raises(sqlite3.OperationalError):
+                migrate_copy(c)
+            assert c.execute("PRAGMA user_version").fetchone()[0] == 14
+            return
+        policy = c.execute("SELECT configuration FROM storage_policy").fetchone()[0]
+        with c:
+            c.execute("UPDATE storage_policy SET configuration=json_set(configuration,'$.metadata_quota_bytes',1)")
+        with pytest.raises(ValueError):
+            migrate_copy(c)
+        with c:
+            c.execute("UPDATE storage_policy SET configuration=?", (policy,))
+        assert c.execute("SELECT count(*) FROM packets").fetchone()[0] == 4
+        assert c.execute("PRAGMA user_version").fetchone()[0] == 14
+        assert migrate_copy(c)["rows"] == 4
+        assert "packet_keys" in str(c.execute("EXPLAIN QUERY PLAN SELECT * FROM packets WHERE capture_id=?", (ids[0],)).fetchall())
+    with TestClient(create_app(settings)) as client:
+        db = client.app.state.database
+        assert db.compact
+        client.app.state.storage._balance('maintenance')
+        for url,reference in zip(urls,expected):
+            assert client.get(url).json() == reference
+        assert client.post(root+"/ips/query", json={"view":"endpoints"}).json()["window_packets"] == 4
+        capture = import_file(client, baseline)["capture_id"]
+        prefix = "/api/v1/captures/"+capture
+        assert client.get(prefix+"/packets?sort=frame_length&order=desc").json()["total"] == 1379
+        with db.read() as c:
+            assert ledger_bytes(c) == table_bytes(c)
+            assert c.execute("SELECT COUNT(*) FROM packet_codes").fetchone()[0] > 0
+            assert not c.execute("PRAGMA foreign_key_check").fetchall()
+        assert client.delete(prefix+"/raw").status_code in (200,204)
+        with db.read() as c:
+            assert c.execute("SELECT COUNT(*) FROM packet_data").fetchone()[0] == 4
+            assert ledger_bytes(c) == table_bytes(c)

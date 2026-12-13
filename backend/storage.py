@@ -18,6 +18,7 @@ from .http_utils import APIError, utc
 from .insights import ensure_saved_insights
 from .pcap import compress_capture, truncate_capture
 from .performance import Performance
+from .compact import delete_packets
 from .storage_capacity import (
     AGGREGATE_TABLES, CapacitySnapshot, accounting, active_page_bytes, dbstat_missing,
     capacity_phase, metadata_write,
@@ -1342,7 +1343,7 @@ class StorageManager:
                 remove_flows = layer == "flows" or current["stamp"] <= flow_cutoff
                 if layer == "packets":
                     with metadata_write(connection):
-                        connection.execute("DELETE FROM packets WHERE capture_id=?", (capture_id,))
+                        delete_packets(connection, capture_id)
                     connection.execute("UPDATE captures SET packet_index_status='unavailable' WHERE id=?", (capture_id,))
                     if not connection.execute("SELECT 1 FROM flows WHERE capture_id=? LIMIT 1", (capture_id,)).fetchone():
                         connection.execute("UPDATE captures SET metadata_available=0 WHERE id=?", (capture_id,))

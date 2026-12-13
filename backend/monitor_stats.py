@@ -46,6 +46,7 @@ def time_clause(low, high):
 class Window:
     def __init__(self, scope, connection):
         self.scope, self.c = scope, connection
+        self.compact = scope.db.compact
         self.timing, self.cache = scope.timing, scope.db.analysis_cache
         self.low, self.high = scope.low, scope.high
         self.local_ips = json.loads(scope.job["local_ips"])
@@ -147,7 +148,11 @@ class Window:
         selected = set(ids)
         whole = [cid for cid in self.whole if cid in selected]
         partial = [cid for cid in self.edges if cid in selected]
-        if whole:
+        if whole and self.compact:
+            where = " WHERE " + " AND ".join(extra) if extra else ""
+            statements.append(f"SELECT {columns} FROM json_each(?) x CROSS JOIN packets p ON p.capture_id=x.value{where}")
+            args.extend((json.dumps(whole), *values))
+        elif whole:
             dense = []
             if sum(self.captures[cid]["total_packet_count"] for cid in whole) >= 200_000:
                 dense = [cid for cid in whole if self.packet_span(cid)]
@@ -405,7 +410,9 @@ class Window:
                 bounds, args = (self.bounds, self.bound_args) if partial else ([], [])
                 index = "packets_capture_time" if partial else "sqlite_autoindex_packets_1"
                 source = "packets INDEXED BY " + index
-                if not partial and (span := self.packet_span(cid)):
+                if self.compact:
+                    source = "packets"
+                elif not partial and (span := self.packet_span(cid)):
                     source = "packets NOT INDEXED"
                     bounds, args = ("rowid BETWEEN ? AND ?",), span
                 where = " AND ".join(("capture_id=?", *bounds))
