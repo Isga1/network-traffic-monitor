@@ -11,6 +11,7 @@ done
 W=$(mktemp -d)
 trap 'rm -rf -- "$W"' EXIT
 case $(uname -m) in x86_64) ARCH=amd64;; aarch64) ARCH=arm64;; *) exit 2;; esac
+checker=$(realpath "$(dirname "$0")/verify-upgrade.py")
 cd "${2:?expected release directory}"
 sha256sum -c SHA256SUMS
 panel=(monitor-panel-*.tar.gz)
@@ -36,7 +37,21 @@ post("auth/login", {"password":(root/"password").read_text().strip()})
 token=post("enrollments", {"name":"native-test", "transport":"wss"})["enrollment_token"]
 (root/"token").write_text(token)
 PY
-deploy agent "$agent" --enrollment-file "$W/token"
+if [[ -n ${3:-} ]]; then
+  previous=$(realpath "$3")
+  (cd "$previous" && sha256sum -c monitor-agent-0.7.10.tar.gz.sha256)
+  legacy=$previous/monitor-agent-0.7.10.tar.gz
+  tar xzf "$legacy" -C "$W" scripts/install-agent.sh
+  bash "$W/scripts/install-agent.sh" --package "$legacy" --sha256 "$(cut -d' ' -f1 "$legacy.sha256")" --panel "$origin" --enrollment-file "$W/token"
+  test "$(cat /opt/monitor-agent/current/VERSION)" = 0.7.10
+else
+  deploy agent "$agent" --enrollment-file "$W/token"
+fi
+cat >> /etc/monitor-agent/agent.env <<'PROFILE'
+CAPTURE_INTERFACES='["lo"]'
+CAPTURE_PROFILES='{"compat":"udp and dst port 38917"}'
+PROFILE
+systemctl restart monitor-agent
 verify_connection() {
   python3 - "$W" "$origin" <<'PY'
 import http.cookiejar,json,sys,time,urllib.request
@@ -56,7 +71,10 @@ else:
 PY
 }
 verify_connection
+python3 "$checker" "$W" capture
 deploy agent "$agent" --upgrade
+verify_connection
+python3 "$checker" "$W" verify
 
 # Exercise the production switch with synthetic version IDs on this throwaway
 # runner. Do not label these fixtures as actual historical releases.
@@ -86,11 +104,13 @@ test "$(readlink -f "$app/current")" = "$app/releases/9000.0.2"
 test "$snapshot" = "$(sha256sum /etc/monitor-agent/agent.env)"
 test "$(cat "$data/captures/.rollback-probe")" = keep
 verify_connection
+python3 "$checker" "$W" verify
 echo 'Rollback and synthetic version switch passed'
 bash install.sh --role agent --uninstall
 test -s /var/lib/monitor-agent/monitor.sqlite3
 deploy agent "$agent"
 verify_connection
+python3 "$checker" "$W" verify
 for role in agent panel; do
   bash install.sh --role "$role" --uninstall --purge-data
   test ! -e "/var/lib/monitor-$role"

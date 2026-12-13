@@ -1,0 +1,67 @@
+"""Round-trip a disposable runner's own UDP packets through the Panel and Agent."""
+import hashlib
+import http.cookiejar
+import json
+import socket
+import sys
+import time
+import urllib.request
+import uuid
+from pathlib import Path
+
+work = Path(sys.argv[1])
+client = urllib.request.build_opener(urllib.request.ProxyHandler({}),
+                                     urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+
+
+def api(route, body=None):
+    req = urllib.request.Request("http://127.0.0.1:8765/api/v1/" + route,
+                                 data=json.dumps(body).encode() if body else None,
+                                 headers={"Content-Type": "application/json"})
+    with client.open(req, timeout=30) as response:
+        if route.endswith("/bytes"):
+            return response.read()
+        return json.load(response)
+
+
+api("auth/login", {"password": (work / "password").read_text().strip()})
+node, = api("nodes")["items"]
+root = "nodes/" + node["node_id"]
+record = work / "capture.json"
+payload = b"monitor-owned-upgrade-test"
+if sys.argv[2] == "capture":
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+        receiver.bind(("127.0.0.1", 38917))
+        receiver.settimeout(2)
+        task = api(root + "/capture/jobs", dict(request_id=str(uuid.uuid4()), interface="lo",
+                                                 profile="compat", duration_seconds=5))
+        time.sleep(1)
+        for _ in range(12):
+            sender.sendto(payload, receiver.getsockname())
+            assert receiver.recv(128) == payload
+            time.sleep(.08)
+    for _ in range(60):
+        result = api(root + "/capture/jobs/" + task["job_id"])
+        if result["status"] == "completed":
+            break
+        if result["status"] == "failed":
+            raise RuntimeError(result.get("error_code"))
+        time.sleep(.5)
+    else:
+        raise TimeoutError("loopback capture not published")
+    capture = result["capture_id"]
+else:
+    capture = json.loads(record.read_text())["capture"]
+route = root + "/captures/" + capture + "/packets"
+page = api(route + "?limit=20")
+assert page["total"] >= 12
+packet = page["items"][0]
+raw = api(route + "/" + str(packet["packet_id"]) + "/bytes")
+assert payload in raw
+values = dict(node=node["node_id"], capture=capture, total=page["total"],
+              stamp=packet["timestamp"], frame=packet["packet_id"], sha256=hashlib.sha256(raw).hexdigest())
+if sys.argv[2] == "capture":
+    record.write_text(json.dumps(values))
+else:
+    assert json.loads(record.read_text()) == values
+print("Verified loopback frames, node, capture, timestamp and raw bytes:", page["total"])

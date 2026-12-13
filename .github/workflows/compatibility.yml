@@ -27,8 +27,21 @@ jobs:
           python3 scripts/build-agent-release.py --with-panel --output dist
           cd dist
           sha256sum *.tar.gz *.sh > SHA256SUMS
+      - name: Check out the actual 0.7.10 release for its supported Ubuntu host
+        if: matrix.os == 'ubuntu-24.04'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: aef9a81091a8473b2246dc42644ae248d381541d
+          path: previous
+          persist-credentials: false
+      - name: Build the previous Agent from its own sources
+        if: matrix.os == 'ubuntu-24.04'
+        run: python3 previous/scripts/build-agent-release.py --output previous/dist
       - name: Verify on disposable runner
-        run: sudo bash scripts/verify-native.sh --disposable-host "$PWD/dist"
+        run: |
+          previous=()
+          if [[ "${{ matrix.os }}" == ubuntu-24.04 ]]; then previous=("$PWD/previous/dist"); fi
+          sudo bash scripts/verify-native.sh --disposable-host "$PWD/dist" "${previous[@]}"
       - name: Report service state on error
         if: failure()
         run: |
