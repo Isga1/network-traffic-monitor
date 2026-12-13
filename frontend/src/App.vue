@@ -1199,7 +1199,7 @@ onUnmounted(() => {
             ></span
           >
         </div>
-        <div class="version">网络观测工作空间 <span>v0.7.9</span></div>
+        <div class="version">网络观测工作空间 <span>v0.7.10</span></div>
       </div>
     </aside>
 
