@@ -57,3 +57,11 @@ release.yml 在标签验证和测试后调用 docker.yml，先校验本地 amd64
 ## P2.3.8 兼容验收准备
 
 compatibility.yml 仅允许在 main 手动触发，先用 GitHub 托管的独立 Ubuntu 22.04 和 24.04 runner 验证原生安装。scripts/verify-native.sh 仅用于全新可销毁主机，检测已有程序、配置、数据和服务单元时拒绝运行。脚本通过本机回环注册节点并验证连接、同版本升级、保留数据重装和清理。远端 WSS/TLS、跨版本升级、ECS 抢占式实例、ARM 实机和其他发行版需要分别验收，不能从该脚本的结果推断。
+
+### 2026-12-14 阶段验收
+
+- [GitHub CI](https://github.com/Isga1/network-traffic-monitor/actions/runs/49156293192) 已验证 Python 和前端回归、安装包构建与校验。[Panel 镜像手动构建](https://github.com/Isga1/network-traffic-monitor/actions/runs/49155550282) 已通过 amd64 运行检查及 amd64、arm64 双平台构建。未发布镜像，未创建版本标签或正式 Release。
+- 两个 Ubuntu 版本首次均在安装系统用户组时失败。原因是读取 /etc/os-release 覆盖了安装器的 NAME。已改为 SERVICE_NAME。[22.04 和 24.04 复测](https://github.com/Isga1/network-traffic-monitor/actions/runs/49156012828) 均通过安装、回环连接、重复安装、保留配置和数据后重装、显式清理。
+- [原生失败回滚和切换](https://github.com/Isga1/network-traffic-monitor/actions/runs/49156298283) 在两个版本均通过。使用同一份程序的两个合成版本目录。先给候选单元注入失败的 ExecStartPre，核对程序链接、服务健康、原包目录探针及节点连接，再切换至可启动的候选，复核配置摘要和连接。此项没有验证真实旧发行版升级。另有本地用例验证先恢复数据、尚未恢复配置时再次中断的恢复能力。
+- 本地 Windows 后端启用真实回环与 dbstat 的全量回归通过 176 项，新增恢复中断用例后部署专项 9 项通过。前端构建和 13 项单元测试通过。浏览器回归通过 40 项，缺少本地 GeoIP 数据库的 1 项条件跳过。候选文件和 SHA256SUMS 在本地 artifacts/p23-release。仅供验证，正式分发应使用标签工作流产生的同一组文件和摘要。
+- 暂未创建或改变任何 ECS。后续只在美国硅谷使用指定的 ecs.e-c2m1.large、ecs.c8y.small 抢占式实例，系统盘固定 20 GiB。按[工作计划](next-iteration-workplan.md)在创建请求中写入 60 分钟自动释放时间并核验，验收完成立即释放。抢占式实例保护时长与自动释放时间是两个独立参数。
