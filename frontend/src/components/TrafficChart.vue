@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, useId, watch } from "vue";
+import { computed, onMounted, onUnmounted, ref, shallowRef, useId, watch } from "vue";
 import { bytes, date, number, type TrafficPoint } from "../api";
 import type { AxisRange } from "../analysis-time";
+import { clickThreshold, trafficBrush, type BrushPart } from "../traffic-brush";
 const props = defineProps<{
   points: TrafficPoint[];
   metric: "bytes" | "packets";
@@ -9,9 +10,8 @@ const props = defineProps<{
   respectGaps?: boolean;
   brush?: boolean;
   selection?: AxisRange | null;
-  extent?: AxisRange | null;
 }>();
-const emit = defineEmits<{ selection: [range: AxisRange]; viewport: [range: AxisRange]; interacting: [active: boolean] }>();
+const emit = defineEmits<{ selection: [range: AxisRange]; interacting: [active: boolean] }>();
 const unit = computed(() =>
   props.intervalSeconds === 60
     ? "min"
@@ -21,6 +21,7 @@ const unit = computed(() =>
 );
 const hoveredBucket = ref<string | null>(null);
 const hovered = computed(() => {
+  if (!hoveredBucket.value) return null;
   const index = props.points.findIndex((point) => point.bucket_start === hoveredBucket.value);
   return index < 0 ? null : index;
 });
@@ -32,98 +33,159 @@ const left = 52,
 const right = computed(() => chartWidth.value - 20);
 const clipId = useId();
 const grain = computed(() => (props.intervalSeconds || 1) * 1000);
-const loaded = computed<AxisRange>(() => {
+const axis = computed<AxisRange>(() => {
   const start = Date.parse(props.points[0]?.bucket_start || "");
   return { start, end: Date.parse(props.points.at(-1)?.bucket_start || "") + grain.value };
 });
-const viewport = ref<AxisRange>();
+const plotWidth = computed(() => right.value - left);
+const scale = computed(() => trafficBrush(axis.value, plotWidth.value));
 const preview = ref<AxisRange>();
-const axis = computed(() => viewport.value || loaded.value);
-const selected = computed(() => preview.value || props.selection || loaded.value);
-let drag: { part: "start" | "end" | "move"; origin: number; range: AxisRange; changed: boolean } | undefined;
-let wheelTimer: ReturnType<typeof setTimeout> | undefined;
-watch(loaded, () => {
-  if (!wheelTimer) viewport.value = undefined;
-});
-const clamp = (value: number, low: number, high: number) => Math.min(Math.max(value, low), high);
+const selected = computed(() => preview.value ?? props.selection ?? axis.value);
+const inAxis = (time: number) => Math.max(axis.value.start, Math.min(axis.value.end, time));
+const clipRange = (range: AxisRange) => ({ start: inAxis(range.start), end: inAxis(range.end) });
+const visible = computed(() => clipRange(selected.value));
+const overlaps = computed(() => visible.value.start < visible.value.end);
 const positionOf = (time: number) => left + (time - axis.value.start) /
-  Math.max(1000, axis.value.end - axis.value.start) * (right.value - left);
-const brushX = (time: number) => clamp(positionOf(time), left, right.value);
-const brushVisible = computed(() =>
-  props.brush && selected.value.end > axis.value.start && selected.value.start < axis.value.end,
-);
-const selectedSeconds = computed(() => Math.round((selected.value.end - selected.value.start) / 1000));
-const iso = (time: number) => new Date(time).toISOString();
-function axisPosition(event: MouseEvent, svg: SVGSVGElement) {
+  (axis.value.end - axis.value.start) * plotWidth.value;
+const startX = computed(() => positionOf(visible.value.start));
+const endX = computed(() => positionOf(visible.value.end));
+const selectedSeconds = computed(() => (Math.round(selected.value.end) - Math.round(selected.value.start)) / 1000);
+const boundaryFormat = new Intl.DateTimeFormat("zh-CN", {
+  hour12: false, month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit",
+});
+function boundaryLabel(time: number) {
+  const stamp = new Date(Math.round(time));
+  return boundaryFormat.format(stamp) + (stamp.getMilliseconds() ? stamp.toISOString().slice(19, 23) : "");
+}
+
+type Drag = {
+  id: number;
+  part: BrushPart | "create";
+  origin: number;
+  onPlot: boolean;
+  range: AxisRange;
+  svg: SVGSVGElement;
+};
+const drag = shallowRef<Drag>();
+let timer: ReturnType<typeof setTimeout> | undefined;
+let interacting = false;
+
+function coordinates(event: MouseEvent, svg: SVGSVGElement) {
   const rect = svg.getBoundingClientRect();
-  return (event.clientX - rect.left) / rect.width * chartWidth.value;
+  return {
+    x: (event.clientX - rect.left) * chartWidth.value / rect.width - left,
+    y: (event.clientY - rect.top) * 245 / rect.height,
+  };
 }
-function pointerTime(event: MouseEvent, svg: SVGSVGElement) {
-  return axis.value.start + (axisPosition(event, svg) - left) / (right.value - left)
-    * (axis.value.end - axis.value.start);
-}
-function adjust(range: AxisRange, part: "start" | "end" | "move", delta: number) {
-  const rounded = Math.round(delta / 1000) * 1000;
-  const lo = axis.value.start;
-  const hi = axis.value.end;
-  if (part === "start") return { ...range, start: clamp(range.start + rounded, lo, Math.min(hi, range.end - 1000)) };
-  if (part === "end") return { ...range, end: clamp(range.end + rounded, Math.max(lo, range.start + 1000), hi) };
-  const distance = clamp(rounded, Math.min(0, lo - range.start), Math.max(0, hi - range.end));
-  return { start: range.start + distance, end: range.end + distance };
-}
-function begin(event: PointerEvent, part: "start" | "end" | "move") {
-  const svg = (event.currentTarget as SVGElement).ownerSVGElement;
-  if (!svg || event.button !== 0 || drag) return;
-  drag = { part, origin: pointerTime(event, svg), range: { ...selected.value }, changed: false };
-  svg.setPointerCapture(event.pointerId);
+
+function startInteraction() {
+  if (timer) clearTimeout(timer);
+  timer = undefined;
   hoveredBucket.value = null;
-  emit("interacting", true);
+  if (!interacting) {
+    interacting = true;
+    emit("interacting", true);
+  }
 }
-function finish(event: PointerEvent) {
-  if (!drag) return;
-  if (event.type !== "pointercancel" && drag.changed && preview.value) emit("selection", preview.value);
-  drag = undefined;
+
+function cancelInteraction() {
+  if (timer) clearTimeout(timer);
+  timer = undefined;
+  const gesture = drag.value;
+  drag.value = undefined;
+  if (gesture?.svg.hasPointerCapture(gesture.id)) gesture.svg.releasePointerCapture(gesture.id);
   preview.value = undefined;
-  emit("interacting", false);
-}
-function adjustKey(event: KeyboardEvent, part: "start" | "end" | "move") {
-  if (!["ArrowLeft", "ArrowRight"].includes(event.key)) return;
-  event.preventDefault();
-  event.stopPropagation();
-  const delta = (event.key === "ArrowLeft" ? -1 : 1) * grain.value * (event.shiftKey ? 5 : 1);
-  const range = adjust(selected.value, part, delta);
-  if (range.start < range.end) emit("selection", range);
-}
-function wheel(event: WheelEvent) {
-  if (!props.brush || !props.points.length || drag || event.deltaY === 0) return;
-  const svg = event.currentTarget as SVGSVGElement;
-  const focus = axisPosition(event, svg);
-  if (focus < left || focus > right.value) return;
-  event.preventDefault();
-  const bounds = props.extent || loaded.value;
-  const low = Math.min(bounds.start, loaded.value.start);
-  const high = Math.max(bounds.end, loaded.value.end);
-  const span = axis.value.end - axis.value.start;
-  const direction = Math.sign(event.deltaY);
-  const ratio = clamp((focus - left) / (right.value - left), 0, 1);
-  const width = event.ctrlKey
-    ? clamp(span * (direction > 0 ? 1.2 : 0.8), Math.min(high - low, grain.value * 3), high - low)
-    : span;
-  const offset = event.ctrlKey ? (span - width) * ratio : direction * span * 0.14;
-  const start = clamp(Math.round((axis.value.start + offset) / 1000) * 1000, low, high - width);
-  viewport.value = { start, end: Math.min(high, Math.ceil((start + width) / 1000) * 1000) };
-  if (wheelTimer) clearTimeout(wheelTimer);
-  emit("interacting", true);
-  wheelTimer = setTimeout(() => {
-    wheelTimer = undefined;
-    if (viewport.value) emit("viewport", viewport.value);
+  if (interacting) {
+    interacting = false;
     emit("interacting", false);
+  }
+}
+
+function schedule(range: AxisRange) {
+  startInteraction();
+  preview.value = range;
+  timer = setTimeout(() => {
+    const start = Math.round(range.start), end = Math.round(range.end);
+    const current = props.selection ?? axis.value;
+    if (start < end && (start !== current.start || end !== current.end)) {
+      emit("selection", { start, end });
+    }
+    cancelInteraction();
   }, 170);
 }
+
+function begin(event: PointerEvent, part: Drag["part"]) {
+  const svg = (event.currentTarget as SVGElement).ownerSVGElement;
+  if (!svg || event.button !== 0 || !event.isPrimary || drag.value) return;
+  const { x, y } = coordinates(event, svg);
+  drag.value = {
+    id: event.pointerId, part, origin: x, range: selected.value, svg,
+    onPlot: y >= top && x >= 0 && x <= plotWidth.value,
+  };
+  svg.setPointerCapture(event.pointerId);
+  startInteraction();
+}
+
+function dragRange(event: PointerEvent, gesture: Drag) {
+  const x = coordinates(event, gesture.svg).x;
+  const dx = x - gesture.origin;
+  // A click near a boundary below the grip still belongs to the plot.
+  if (gesture.part === "create" || (gesture.onPlot && event.type === "pointerup" && Math.abs(dx) < clickThreshold))
+    return scale.value.create(gesture.origin, x);
+  if (!dx) return gesture.range;
+  return scale.value.adjust(clipRange(gesture.range), gesture.part, dx * scale.value.timePerPixel);
+}
+
+function finish(event: PointerEvent) {
+  if (!drag.value || event.pointerId !== drag.value.id) return;
+  if (event.type !== "pointerup") {
+    cancelInteraction();
+    return;
+  }
+  const range = dragRange(event, drag.value);
+  drag.value = undefined;
+  schedule(range);
+}
+
+function resetSelection(event: MouseEvent) {
+  if (!props.brush || event.button !== 0) return;
+  const { x, y } = coordinates(event, event.currentTarget as SVGSVGElement);
+  if (x < 0 || x > plotWidth.value || y < top || y > bottom) return;
+  event.preventDefault();
+  schedule(axis.value);
+}
+
+function adjustKey(event: KeyboardEvent, part: BrushPart) {
+  if (drag.value || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const step = grain.value * (event.shiftKey ? 5 : 1);
+  const delta = event.key === "Home" ? -Infinity : event.key === "End" ? Infinity
+    : event.key === "ArrowLeft" ? -step : step;
+  schedule(scale.value.adjust(visible.value, part, delta));
+}
+
+function wheel(event: WheelEvent) {
+  if (!props.brush || !props.points.length) return;
+  if (event.ctrlKey) event.preventDefault();
+  const svg = event.currentTarget as SVGSVGElement;
+  const { x, y } = coordinates(event, svg);
+  if (x < 0 || x > plotWidth.value || y > bottom || !event.deltaY) return;
+  event.preventDefault();
+  if (drag.value) return;
+  const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16
+    : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? svg.clientHeight : 1;
+  const range = overlaps.value ? visible.value : axis.value;
+  const next = scale.value.zoom(range, x, event.deltaY * unit);
+  if (next !== range || timer) schedule(next);
+}
+
+watch([() => axis.value.start, () => axis.value.end, () => props.selection?.start,
+  () => props.selection?.end], cancelInteraction);
 let observer: ResizeObserver | undefined;
 onMounted(() => {
   observer = new ResizeObserver(([entry]) => {
-    if (entry) chartWidth.value = Math.max(300, entry.contentRect.width);
+    if (entry) chartWidth.value = Math.max(100, entry.contentRect.width);
   });
   if (chartElement.value) observer.observe(chartElement.value);
 });
@@ -133,7 +195,7 @@ watch(chartElement, (element) => {
 });
 onUnmounted(() => {
   observer?.disconnect();
-  if (wheelTimer) clearTimeout(wheelTimer);
+  cancelInteraction();
 });
 const values = computed(() =>
   props.points.map((point) =>
@@ -203,9 +265,10 @@ const area = computed(
 );
 const labels = computed(() => {
   const count = Math.min(chartWidth.value < 500 ? 4 : 6, props.points.length);
-  return Array.from({ length: count }, (_, index) =>
-    Math.round((index / Math.max(1, count - 1)) * (props.points.length - 1)),
-  );
+  return Array.from({ length: count }, (_, index) => {
+    const i = Math.round((index / Math.max(1, count - 1)) * (props.points.length - 1));
+    return { x: x(i), text: date(props.points[i]!.bucket_start, true) };
+  });
 });
 const active = computed(() =>
   hovered.value !== null ? props.points[hovered.value] : null,
@@ -218,10 +281,13 @@ const isolated = computed(() =>
     }),
 );
 function move(event: PointerEvent) {
-  if (drag) {
-    const delta = pointerTime(event, event.currentTarget as SVGSVGElement) - drag.origin;
-    preview.value = adjust(drag.range, drag.part, delta);
-    drag.changed ||= Math.abs(delta) >= 500;
+  if (drag.value) {
+    if (drag.value.id === event.pointerId) preview.value = dragRange(event, drag.value);
+    return;
+  }
+  if (interacting) return;
+  if (props.brush && coordinates(event, event.currentTarget as SVGSVGElement).y < top) {
+    hoveredBucket.value = null;
     return;
   }
   const rect = (event.currentTarget as SVGElement).getBoundingClientRect();
@@ -268,6 +334,8 @@ function keyboard(event: KeyboardEvent) {
     </div>
     <svg
       :viewBox="`0 0 ${chartWidth} 245`"
+      :class="{ 'brush-chart': brush }"
+      :data-drag="drag?.part"
       :role="brush ? 'group' : 'img'"
       :aria-label="`${props.intervalSeconds || 1} 秒粒度的${metric === 'bytes' ? '字节' : '包'}流量曲线，共 ${points.length} 桶，可用左右方向键查看`"
       tabindex="0"
@@ -275,7 +343,10 @@ function keyboard(event: KeyboardEvent) {
       @pointerleave="hoveredBucket = null"
       @pointerup="finish"
       @pointercancel="finish"
+      @lostpointercapture="finish"
+      @dblclick="resetSelection"
       @wheel="wheel"
+      @keydown.esc="cancelInteraction"
       @keydown="keyboard"
     >
       <defs>
@@ -327,30 +398,47 @@ function keyboard(event: KeyboardEvent) {
         fill="#188665"
       />
       </g>
-      <g v-if="brushVisible" class="time-brush">
-        <rect :x="brushX(selected.start)" :y="top" :width="brushX(selected.end)-brushX(selected.start)"
-          :height="bottom-top" class="brush-selection" tabindex="0" role="button" aria-label="平移时间选区"
-          @pointerdown="begin($event, 'move')" @keydown="adjustKey($event, 'move')" />
-        <g v-for="edge in (['start', 'end'] as const)" :key="edge" role="slider" tabindex="0"
-          :aria-label="edge === 'start' ? '时间选区起点' : '时间选区终点'"
-          :aria-valuemin="Math.floor(axis.start/1000)" :aria-valuemax="Math.floor(axis.end/1000)"
-          :aria-valuenow="Math.floor(selected[edge]/1000)" :aria-valuetext="date(iso(selected[edge]))"
-          class="brush-edge" @pointerdown="begin($event, edge)" @keydown="adjustKey($event, edge)">
-          <line :x1="brushX(selected[edge])" :x2="brushX(selected[edge])" :y1="top" :y2="bottom" />
-          <rect :x="brushX(selected[edge])-6" :y="top" width="12" :height="bottom-top" fill="transparent" />
+      <g v-if="brush" class="time-brush">
+        <rect class="brush-shade" :x="left" :y="top" :width="startX - left" :height="bottom - top" />
+        <rect class="brush-shade" :x="endX" :y="top" :width="right - endX" :height="bottom - top" />
+        <rect class="brush-plot" :x="left" :y="top" :width="plotWidth" :height="bottom - top"
+          @pointerdown="begin($event, 'create')" />
+        <g class="brush-rail" :tabindex="overlaps ? 0 : -1" role="slider" aria-label="平移时间选区"
+          :aria-valuemin="axis.start / 1000" :aria-valuemax="(axis.end - (visible.end - visible.start)) / 1000"
+          :aria-valuenow="visible.start / 1000" :aria-disabled="!overlaps"
+          :aria-valuetext="overlaps ? boundaryLabel(visible.start) + ' 至 ' + boundaryLabel(visible.end) : '选区在视窗外'"
+          @pointerdown="overlaps && begin($event, 'move')" @keydown="overlaps && adjustKey($event, 'move')">
+          <rect class="brush-track" :x="left" y="1" :width="plotWidth" :height="top - 1" rx="2" />
+          <rect class="brush-selection" :x="startX" y="1" :width="endX - startX" :height="top - 1" rx="2" />
+          <path v-if="endX - startX > 40" class="brush-dots" :transform="`translate(${(startX + endX) / 2} 10)`"
+            d="M-5 0h.1 M0 0h.1 M5 0h.1" />
         </g>
+        <template v-if="overlaps">
+          <g v-for="edge in (['start', 'end'] as const)" :key="edge" role="slider" tabindex="0"
+            :aria-label="edge === 'start' ? '时间选区起点' : '时间选区终点'"
+            :aria-valuemin="(edge === 'start' ? axis.start : Math.min(visible.end, visible.start + scale.minimum)) / 1000"
+            :aria-valuemax="(edge === 'end' ? axis.end : Math.max(visible.start, visible.end - scale.minimum)) / 1000"
+            :aria-valuenow="visible[edge] / 1000" :aria-valuetext="boundaryLabel(visible[edge])"
+            class="brush-edge" :transform="`translate(${edge === 'start' ? startX : endX} 0)`"
+            @pointerdown="begin($event, edge)" @keydown="adjustKey($event, edge)">
+            <rect x="-6" y="0" width="12" :height="bottom" fill="transparent" />
+            <line :y1="top - 2" :y2="bottom" />
+            <rect class="brush-handle" x="-5" y="2" width="10" height="16" rx="2" />
+            <path class="brush-grip" d="M-1.6 6v8 M1.6 6v8" />
+          </g>
+        </template>
       </g>
       <text
-        v-for="(index, i) in labels"
+        v-for="(label, i) in labels"
         :key="i"
-        :x="x(index)"
+        :x="label.x"
         y="232"
         :text-anchor="
           i === 0 ? 'start' : i === labels.length - 1 ? 'end' : 'middle'
         "
         class="axis-label"
       >
-        {{ date(points[index]!.bucket_start, true) }}
+        {{ label.text }}
       </text>
       <g v-if="hovered !== null && active" pointer-events="none">
         <line
@@ -373,8 +461,8 @@ function keyboard(event: KeyboardEvent) {
       </g>
     </svg>
     <p v-if="brush && Number.isFinite(selected.start)" class="brush-summary">
-      {{ date(iso(selected.start)) }} 至 {{ date(iso(selected.end)) }} · {{ number(selectedSeconds) }} 秒
-      <span class="muted">滚轮平移视窗，Ctrl＋滚轮缩放</span>
+      <span>{{ boundaryLabel(selected.start) }} 至 {{ boundaryLabel(selected.end) }} · {{ number(selectedSeconds) }} 秒</span>
+      <span class="muted">单击或拖动框选 · 滚轮缩放选区 · 拖动顶栏平移 · 双击全选</span>
     </p>
     <div v-if="active" class="chart-tooltip" aria-live="polite">
       <span>{{ date(active.bucket_start) }}</span><span v-if="active.state">{{
@@ -410,11 +498,69 @@ function keyboard(event: KeyboardEvent) {
   <div v-else class="empty chart-empty">当前时段没有已覆盖的数据</div>
 </template>
 <style scoped>
-.brush-selection { fill: #229274; fill-opacity: .075; cursor: grab; touch-action: none; }
-.brush-edge { cursor: ew-resize; touch-action: none; }
-.brush-edge line { stroke: #187e63; stroke-width: 2px; }
-.brush-edge:focus-visible line { stroke: #0a5448; stroke-width: 4px; }
-.brush-summary { font-size: 12px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px; }
+.brush-chart {
+  --cursor-color: var(--green, #167c61);
+  --cursor-surface: #fff;
+  --shade: rgb(63 86 93 / 17%);
+  --rail: rgb(103 131 132 / 13%);
+  --selected-rail: rgb(22 124 97 / 13%);
+  user-select: none;
+  touch-action: none;
+}
+@media (prefers-color-scheme: dark) {
+  .brush-chart {
+    --cursor-color: #299b80;
+    --cursor-surface: #132e28;
+    --shade: rgb(104 128 148 / 28%);
+    --rail: rgb(117 147 161 / 20%);
+    --selected-rail: rgb(70 189 160 / 18%);
+  }
+}
+.brush-chart:focus,
+.brush-rail:focus,
+.brush-edge:focus {
+  outline: none;
+}
+.brush-chart[data-drag="create"] { cursor: crosshair; }
+.brush-chart[data-drag="move"] { cursor: grabbing; }
+.brush-chart:is([data-drag="start"], [data-drag="end"]) { cursor: ew-resize; }
+.brush-plot { fill: transparent; cursor: crosshair; }
+.brush-shade { fill: var(--shade); pointer-events: none; }
+.brush-rail { cursor: grab; }
+.brush-rail:active { cursor: grabbing; }
+.brush-track { fill: var(--rail); }
+.brush-selection { fill: var(--selected-rail); }
+.brush-dots {
+  stroke: var(--cursor-color);
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  opacity: .7;
+}
+.brush-edge { cursor: ew-resize; }
+.brush-edge line { stroke: var(--cursor-color); stroke-width: 1; }
+.brush-handle {
+  fill: var(--cursor-surface);
+  stroke: var(--cursor-color);
+  stroke-width: 1.2;
+}
+.brush-grip { fill: none; stroke: var(--cursor-color); stroke-width: 1.2; }
+.brush-edge:is(:hover, :focus-visible, :active) .brush-handle { fill: var(--cursor-color); }
+.brush-edge:is(:hover, :focus-visible, :active) .brush-grip { stroke: var(--cursor-surface); }
+.brush-edge:focus-visible .brush-handle { stroke-width: 2; filter: drop-shadow(0 0 2px var(--cursor-color)); }
+.brush-chart:focus-visible .brush-track,
+.brush-rail:focus-visible .brush-selection {
+  stroke: var(--cursor-color);
+  stroke-dasharray: 3 2;
+}
+.brush-chart ~ .chart-tooltip { top: 42px; }
+.brush-summary {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
 @media (prefers-reduced-motion: no-preference) {
   .traffic-series { transition: d 220ms ease-out; }
   .observed-point { transition: cx 220ms ease-out, cy 220ms ease-out; }

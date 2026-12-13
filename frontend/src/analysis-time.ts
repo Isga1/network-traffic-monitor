@@ -4,7 +4,7 @@ export type AxisRange = { start: number; end: number };
 export function localInput(iso: string) {
   if (!iso) return "";
   const value = new Date(iso);
-  return new Date(value.getTime() - value.getTimezoneOffset() * 60_000).toISOString().slice(0, 19);
+  return new Date(value.getTime() - value.getTimezoneOffset() * 60_000).toISOString().replace(/(\.000)?Z$/, "");
 }
 
 export function intersectRanges(scope: TimeRange | undefined, filter: TimeRange): TimeRange {

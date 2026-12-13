@@ -10,7 +10,7 @@
     "build-only": "vite build",
     "type-check": "vue-tsc --build",
     "test:e2e": "playwright test",
-    "test:unit": "node --experimental-strip-types --test tests/packet-fields.test.ts tests/packet-colors.test.ts"
+    "test:unit": "node --experimental-strip-types --test tests/packet-fields.test.ts tests/packet-colors.test.ts tests/traffic-brush.test.ts"
   },
   "dependencies": {
     "@lucide/vue": "^1.89.0",

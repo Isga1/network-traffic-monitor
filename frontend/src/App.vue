@@ -404,14 +404,6 @@ const brushing = ref(false);
 const chartSelection = computed<AxisRange | null>(() => appliedRange.start && appliedRange.end
   ? { start: Date.parse(appliedRange.start), end: Date.parse(appliedRange.end) }
   : null);
-const chartExtent = computed<AxisRange | null>(() => {
-  const start = Date.parse(capture.value?.start_time || traffic.value?.coverage_start || "");
-  const end = analysisKind.value === "monitor" && capture.value?.monitor_status === "running"
-    ? Date.now() : Date.parse(capture.value?.end_time || traffic.value?.coverage_end || "");
-  return Number.isFinite(start + end) && end >= start
-    ? { start: Math.floor(start / 1000) * 1000, end: Math.floor(end / 1000) * 1000 + trafficInterval.value * 1000 }
-    : null;
-});
 function updateWindow() {
   if (analysisKind.value === "monitor" && windowPreset.value !== "custom") {
     const end = Math.floor(Date.now() / 1000) * 1000;
@@ -437,7 +429,9 @@ function monitorSummary(id = selectedId.value) {
   return analysisRoot(id) + query({ ...timeParams(), light: "true" });
 }
 
-async function refreshScope(automatic = false, resetPage = false) {
+async function refreshScope(reason: "manual" | "automatic" | "window" | "selection" = "manual") {
+  const automatic = reason === "automatic";
+  const resetPage = reason === "window" || reason === "selection";
   if (analysisKind.value !== "monitor" || !selectedId.value || captureLoading.value) return;
   if (automatic && (scopeRefreshState.value !== "idle" || fixedHistory.value || brushing.value ||
     flowLoading.value || trafficLoading.value)) return;
@@ -472,7 +466,7 @@ async function refreshScope(automatic = false, resetPage = false) {
       }
     })];
     if (analysisTab.value === "overview") work.push(loadFlows(resetPage ? 0 : flows.value.offset, automatic));
-    if (!(resetPage && chartRange.value && traffic.value))
+    if (reason !== "selection")
       work.push(loadTraffic(resetPage ? 0 : traffic.value?.offset || 0, automatic));
     const results = await Promise.allSettled(work);
     const failure = results.find((result) => result.status === "rejected");
@@ -635,7 +629,8 @@ async function loadFlows(offset = 0, automatic = false) {
     if (
       id === selectedId.value &&
       nodeId === sourceNodeId.value &&
-      version === flowVersion
+      version === flowVersion &&
+      !signal.aborted
     ) {
       if (windowed && data.count_scope !== "window") {
         flows.value = { items: [], total: 0, limit: flowSize.value, offset: 0 };
@@ -678,7 +673,8 @@ async function loadTraffic(offset = 0, automatic = false) {
     if (
       id === selectedId.value &&
       nodeId === sourceNodeId.value &&
-      version === trafficVersion
+      version === trafficVersion &&
+      !signal.aborted
     )
       traffic.value = { ...data, interval_seconds: data.interval_seconds ?? grain };
   } catch (reason) {
@@ -800,7 +796,7 @@ async function applyRange(reset = false) {
     Object.assign(range, { start: "", end: "" });
     chartRange.value = null;
   }
-  if (range.start && range.end && range.start >= range.end) {
+  if (range.start && range.end && Date.parse(range.start) >= Date.parse(range.end)) {
     error.value = "开始时间必须早于结束时间";
     return;
   }
@@ -808,9 +804,9 @@ async function applyRange(reset = false) {
     start: range.start ? new Date(range.start).toISOString() : "",
     end: range.end ? new Date(range.end).toISOString() : "",
   });
-  if (reset) await run(() => loadTraffic());
 }
 async function commitSelection(selection: TimeRange) {
+  if (selection.start === appliedRange.start && selection.end === appliedRange.end) return;
   if (analysisKind.value === "monitor") {
     pinViewport();
     windowPreset.value = "custom";
@@ -819,7 +815,7 @@ async function commitSelection(selection: TimeRange) {
   if (analysisKind.value !== "monitor") rangeRevision.value++;
   await run(() =>
     analysisKind.value === "monitor"
-      ? refreshScope(false, true)
+      ? refreshScope("selection")
       : analysisTab.value === "overview" ? loadFlows() : Promise.resolve(),
   );
 }
@@ -830,11 +826,6 @@ function selectTimeline(selection: AxisRange) {
 }
 function pinViewport() {
   chartRange.value ||= { ...appliedRange };
-}
-function panTimeline(viewport: AxisRange) {
-  if (analysisKind.value === "monitor") windowPreset.value = "custom";
-  chartRange.value = { start: new Date(viewport.start).toISOString(), end: new Date(viewport.end).toISOString() };
-  void run(() => loadTraffic());
 }
 function interactTimeline(active: boolean) {
   brushing.value = active;
@@ -851,7 +842,7 @@ async function changePreset() {
     return;
   }
   chartRange.value = null;
-  await refreshScope(false, true);
+  await refreshScope("window");
 }
 async function resumeLive() {
   windowPreset.value = "300";
@@ -1082,7 +1073,7 @@ onMounted(async () => {
       analysisKind.value === "monitor" &&
       autoRefresh.value
     )
-      void refreshScope(true);
+      void refreshScope("automatic");
   }, 2000);
 });
 onUnmounted(() => {
@@ -1430,12 +1421,14 @@ onUnmounted(() => {
                   >开始<input
                     v-model="range.start"
                     type="datetime-local"
+                    step="0.001"
                     aria-label="工作区开始时间"
                 /></label>
                 <label
                   >结束（不含）<input
                     v-model="range.end"
                     type="datetime-local"
+                    step="0.001"
                     aria-label="工作区结束时间（不含）"
                 /></label>
                 <button class="button primary small" @click="applyRange()">
@@ -1687,14 +1680,14 @@ onUnmounted(() => {
                     >开始<input
                       v-model="range.start"
                       type="datetime-local"
-                      step="1"
+                      step="0.001"
                       aria-label="开始时间" /></label
                   ><span>至</span
                   ><label
                     >结束<input
                       v-model="range.end"
                       type="datetime-local"
-                      step="1"
+                      step="0.001"
                       aria-label="结束时间（不含）" /></label
                   ><button class="text-button" type="submit">应用</button
                   ><button
@@ -1711,15 +1704,14 @@ onUnmounted(() => {
                   :aria-busy="trafficLoading"
                 >
                   <TrafficChart
+                    :key="sourceNodeId + ':' + analysisKind + ':' + selectedId"
                     :points="traffic?.items || []"
                     :metric="metric"
                     :interval-seconds="trafficInterval"
                     :respect-gaps="analysisKind === 'monitor'"
                     :selection="chartSelection"
-                    :extent="chartExtent"
                     brush
                     @selection="selectTimeline"
-                    @viewport="panTimeline"
                     @interacting="interactTimeline"
                   />
                 </div>
