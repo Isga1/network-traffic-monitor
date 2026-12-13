@@ -59,18 +59,49 @@ def participation(scope, source, accepts, grain=None, intervals=None):
                 known_count=count, missing_count=missing, unknown_count=unknown)
 
 
+def clip(scope, start, end):
+    if scope.low is not None:
+        start = max(start, epoch(scope.low))
+    if scope.high is not None:
+        end = min(end, epoch(scope.high))
+    return start, end
+
+
+def alert_evidence(scope, windows):
+    """Consume ordered matching events once. A saved event never certifies detector uptime."""
+    evidence = participation(scope, "alerts", None, intervals=[])
+    ranges = evidence["ranges"]
+    for start, end in windows:
+        evidence["known_count"] += 1
+        a, b = clip(scope, start, end)
+        if b <= a:
+            continue
+        if ranges and a <= ranges[-1][1]:
+            ranges[-1][1] = max(b, ranges[-1][1])
+        elif len(ranges) < MAX_RANGES:
+            ranges.append([a, b])
+        else:
+            evidence["truncated"] = True
+    evidence["status"] = "partial" if ranges else "unknown"
+    return evidence
+
+
 def chart_evidence(scope, result):
     grain = result.get("interval_seconds", 1)
     intervals = []
     states = {}
     for point in result["items"]:
         start = datetime.fromisoformat(point["bucket_start"].replace("Z", "+00:00")).timestamp()
-        span = (start, start + grain)
+        span = clip(scope, start, start + grain)
+        if span[0] >= span[1]:
+            continue
         if point.get("state") in ("observed", "zero"):
             intervals.append(span)
         else:
             states.setdefault(point.get("state", "unavailable"), []).append(span)
     result["participation"] = participation(scope, "buckets", None, grain, intervals)
+    if states.get("observed_partial"):
+        result["participation"]["status"] = "partial"
     layers = {key: [] for key in ("packets", "flows", "L0", "L1", "aggregate", "raw_missing")}
     for row in scope.segments:
         span = bounds(scope, row)

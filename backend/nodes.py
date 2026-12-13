@@ -373,6 +373,7 @@ def create_node_router(app):
                 "x-packet-id",
                 "x-frame-length",
                 "x-captured-length",
+                "x-packet-source",
             )
         }
         if metrics:

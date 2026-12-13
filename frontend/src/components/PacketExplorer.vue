@@ -639,6 +639,7 @@ watch(
       return;
     if (!previous || captureId !== previous[0] || prefix !== previous[1]) {
       version++;
+      replay.value = false;
       resetSelection();
       packets.value = { items: [], total: 0, limit: size.value, offset: 0 };
       sorting.value = null;
@@ -704,7 +705,7 @@ watch(
         <Icon name="refresh" :size="15" />刷新
       </button>
     </div>
-    <div v-if="queryBase && (replay || packets.coverage?.partial_metadata)" class="notice warning">
+    <div v-if="queryBase && (replay || (packets.coverage?.partial_metadata && packets.coverage.retention_version))" class="notice warning">
       <button class="button small" :disabled="busy" @click="toggleReplay">
         {{ replay ? "返回常驻索引" : "从原包临时解析" }}
       </button>

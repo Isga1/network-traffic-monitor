@@ -146,7 +146,8 @@ class TrafficPage(Page[TrafficPoint]):
 class PacketSummary(BaseModel):
     address_notes: dict | None = None
     address_geo: dict | None = None
-    original_captured_length: int = 0
+    original_captured_length: int | None = 0
+    replay: bool = False
     raw_layer: str | None = None
     tcp_flags: int | None = None
     packet_id: int

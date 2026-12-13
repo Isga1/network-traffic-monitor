@@ -95,7 +95,7 @@ class Replay:
                                          (capture["id"], frame)).fetchone()
                 if row:
                     return row
-            if max(key[3], capture["file_size"]) > MAX_BYTES:
+            if max(key[3], capture["file_size"]) > MAX_BYTES or frame > MAX_FRAMES:
                 raise APIError(413, "REPLAY_LIMIT", LIMIT)
             rows = []
             self.decode(capture, key[1], rows.append,
@@ -167,7 +167,7 @@ class Replay:
                     count = c.execute("SELECT COUNT(*) FROM replay WHERE "+where, values).fetchone()[0]
                     rows = c.execute(f"SELECT * FROM replay WHERE {where} ORDER BY {ordering} LIMIT ? OFFSET ?",
                                      (*values,limit,offset))
-                    items = [packet_summary(r,captures[r["capture_id"]]) for r in rows]
+                    items = [packet_summary(r,captures[r["capture_id"]],replay=True) for r in rows]
                 finally:
                     c.set_progress_handler(None, 0)
                 source = "replay_l1" if any(r["raw_layer"] == "L1" for r in captures.values()) else "replay"

@@ -26,6 +26,16 @@ async function openMonitor(page: Page) {
       return route.fulfill({ json: { data_version: item.data_version, status: "running" } });
     requests.push(url);
     if (url.pathname === detail) return route.fulfill({ json: item });
+    if (url.pathname === detail + "/packets") {
+      const replay = url.searchParams.get("replay") === "true";
+      return route.fulfill({ json: {
+        ...list, coverage: { partial_metadata: true, retention_version: "first", layers: { L1: 1 },
+          unavailable_ranges: [], unavailable_count: 0, gaps: [] },
+        participation: { requested: [url.searchParams.get("start"), url.searchParams.get("end")],
+          status: replay ? "partial" : "unavailable", source: replay ? "replay_l1" : "packets",
+          known_count: replay ? 1 : 0, ranges: [[1, 2]], missing_count: 0, unknown_count: 0 },
+      } });
+    }
     if (url.pathname === detail + "/traffic") {
       const start = Date.parse(url.searchParams.get("start")!);
       const items = Array.from({ length: 300 }, (_, i) => ({
@@ -62,6 +72,18 @@ async function openMonitor(page: Page) {
   });
   return { box, count, geometry, series, plot, requests };
 }
+
+test("逐包缺失时按需回源，切回常驻索引不重载曲线", async ({ page }) => {
+  const { requests, count } = await openMonitor(page);
+  await page.getByRole("tab", { name: /数据包浏览/ }).click();
+  await expect(page.locator(".participation summary").filter({ hasText: "常驻逐包索引" })).toBeVisible();
+  await page.getByRole("button", { name: "从原包临时解析" }).click();
+  await expect(page.locator(".participation summary").filter({ hasText: "截断原包临时解析" })).toBeVisible();
+  await page.getByRole("button", { name: "返回常驻索引" }).click();
+  await expect(page.locator(".participation summary").filter({ hasText: "常驻逐包索引" })).toBeVisible();
+  expect(requests.filter(u => u.searchParams.get("replay") === "true")).toHaveLength(1);
+  expect(count("/traffic")).toBe(1);
+});
 
 test("普通与 Ctrl 滚轮以整个绘图区为基准缩放，仅提交最后一次选区", async ({ page }) => {
   const { box, count, geometry, series, plot, requests } = await openMonitor(page);

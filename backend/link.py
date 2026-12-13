@@ -81,6 +81,7 @@ def encode_response(request_id, response):
             "x-packet-id",
             "x-frame-length",
             "x-captured-length",
+            "x-packet-source",
         )
     }
     head = json.dumps(

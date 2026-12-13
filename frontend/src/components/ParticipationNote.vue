@@ -13,9 +13,9 @@ const stamp = (seconds: number) => new Date(seconds * 1000).toISOString();
   <details v-if="evidence" class="participation" :data-status="evidence.status">
     <summary>
       {{ sources[evidence.source] || evidence.source }} · {{ states[evidence.status] }} ·
-      {{ evidence.known_count }} {{ evidence.source === 'buckets' ? '个有效桶' : '个可用分段' }}
+      {{ evidence.known_count }} {{ evidence.source === 'buckets' ? '个有效桶' : evidence.source === 'alerts' ? '条留存事件' : '个可用分段' }}
       · {{ evidence.grain ? evidence.grain + ' 秒粒度' : '按选区统计' }}
-      <span v-if="empty && evidence.status !== 'unavailable'"> · 可用范围内无匹配</span>
+      <span v-if="empty && evidence.source !== 'alerts' && evidence.status !== 'unavailable'"> · 可用范围内无匹配</span>
       <span v-if="evidence.status === 'partial' || evidence.missing_count"> · 统计仅含可用部分</span>
     </summary>
     <p>请求范围 [{{ evidence.requested[0] || '起始' }}, {{ evidence.requested[1] || '末尾' }})</p>

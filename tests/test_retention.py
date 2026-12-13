@@ -118,10 +118,35 @@ def test_explicit_replay_is_bounded_cached_and_never_republishes(client,tmp_path
     assert client.get(path+"/bytes?replay=true").status_code == 200
     assert len(calls) == 2
     assert not db.raw_readers
+    storage = client.app.state.storage
+    assert storage.convert(ids[1], "truncate")
     with db.connect() as c:
         assert not c.execute("SELECT 1 FROM packets").fetchall()
-        c.execute("UPDATE captures SET raw_path=NULL WHERE id=?", (ids[1],))
+        assets = {a["layer"]:a for a in c.execute("SELECT * FROM storage_assets WHERE capture_id=?", (ids[1],))}
+    assert storage._delete(assets["L0"], "test")
+    assert client.get(root,params=params).json()["participation"]["source"] == "replay_l1"
+    assert len(calls) == 4
+    l1 = "/api/v1/captures/"+ids[1]+"/packets/1"
+    summary = client.get(l1+"?replay=true").json()
+    assert summary["replay"] and summary["original_captured_length"] is None
+    assert client.get(l1+"/bytes?replay=true").headers["x-packet-source"] == "replay-L1"
+    assert storage._delete(assets["L1"], "test")
     assert client.get(root,params=params).status_code == 410
     monkeypatch.setattr(replay,"MAX_FILES",1)
     assert client.get(root,params=params).status_code == 413
     assert not db.raw_readers
+
+
+def test_alert_evidence_uses_event_intersections_across_pages(client, tmp_path):
+    from test_workspace import session
+    job, ids = session(client, tmp_path)
+    url = "/api/v1/analysis/monitors/" + job + "/alerts"
+    assert client.get(url).json()["participation"]["status"] == "unknown"
+    with client.app.state.database.connect() as c:
+        for start in (100, 102, 109):
+            c.execute("""INSERT INTO alerts VALUES (?,?,'test','sample',1,'bytes','all','>',1,2,'low',?,?,0)""",
+                      (str(start), ids[0], start, start + 3))
+    result = client.get(url, params=dict(start="1970-01-01T00:01:41Z",end="1970-01-01T00:01:51Z",limit=1)).json()
+    assert len(result["items"]) == 1 and result["total"] == 3
+    assert result["participation"]["ranges"] == [[101,105],[109,111]]
+    assert result["participation"]["status"] == "partial"

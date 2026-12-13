@@ -8,11 +8,11 @@ const visible = computed(() => detail.value || props.coverage);
 const gaps = computed(() => props.coverage.gap_count ?? props.coverage.gaps.length);
 let controller: AbortController | undefined;
 
-watch(() => [expanded.value, props.detailPath] as const, async ([open, path]) => {
+watch([expanded, () => props.detailPath, () => props.coverage.retention_version, gaps], async ([open, path]) => {
   controller?.abort();
   detail.value = undefined;
-  if (!open || !path || props.coverage.detail_included !== false) return;
   problem.value = "";
+  if (!open || !path || props.coverage.detail_included !== false) return;
   controller = new AbortController();
   const { signal } = controller;
   try {

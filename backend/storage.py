@@ -575,12 +575,13 @@ class StorageManager:
                 measured_at = time.time()
                 # Same read snapshot as the shared ledger. Only the smaller flow trees
                 # are measured, and only during a scheduled background refresh.
-                flow_bytes = table_bytes(connection, ("flows",)) if row["exact"] and self.dbstat_available else None
-                spans = {}
-                for key, condition in (("packets", "packet_index_status='ready'"), ("flows", "metadata_available=1")):
-                    span = connection.execute(f"""SELECT MIN(start_time),MAX(end_time),COUNT(*) FROM captures
-                        WHERE status='completed' AND {condition}""").fetchone()
-                    spans[key] = [utc(span[0]), utc(span[1]), span[2]]
+                with timing.measure("l2"):
+                    flow_bytes = table_bytes(connection, ("flows",)) if row["exact"] and self.dbstat_available else None
+                    spans = {}
+                    for key, condition in (("packets", "packet_index_status='ready'"), ("flows", "metadata_available=1")):
+                        span = connection.execute(f"""SELECT MIN(start_time),MAX(end_time),COUNT(*) FROM captures
+                            WHERE status='completed' AND {condition}""").fetchone()
+                        spans[key] = [utc(span[0]), utc(span[1]), span[2]]
                 with timing.measure("l3"):
                     started = time.monotonic()
                     if self.dbstat_available:

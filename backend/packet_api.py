@@ -17,10 +17,14 @@ from .models import Direction, PacketDetail, PacketSummary, SortedPage
 from .query_order import PACKET_SORT, order_sql, sort_echo
 
 
-def packet_summary(row,capture=None):
+def packet_summary(row,capture=None, *, replay=False):
     item = dict(row)
     item['original_captured_length']=item['captured_length']
     item['raw_layer']=capture['raw_layer'] if capture and capture['raw_path'] else None
+    if replay:
+        item["replay"] = True
+        if item["raw_layer"] == "L1":
+            item["original_captured_length"] = None
     if capture and capture['raw_snaplen']:
         item['captured_length']=min(item['captured_length'],capture['raw_snaplen'])
     seconds, nanos = item.pop("time_seconds"), item.pop("time_nanoseconds")
@@ -131,7 +135,7 @@ def create_packet_router(settings: Settings, database: Database, completed_captu
                 tree = dissector.protocol_tree(settings.data_dir / capture["raw_path"], packet_id)
             except AnalysisError as error:
                 raise query_error(error) from error
-            return {**packet_summary(row,capture), "protocol_tree": tree}
+            return {**packet_summary(row,capture,replay=bool(replay and capture["monitor_id"])), "protocol_tree": tree}
 
     @router.get("/{packet_id}/bytes", response_class=Response,
                 responses={200: {"content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}}})
@@ -145,6 +149,7 @@ def create_packet_router(settings: Settings, database: Database, completed_captu
             except AnalysisError as error:
                 raise query_error(error) from error
             return Response(content=data, media_type="application/octet-stream", headers={
+                "X-Packet-Source": ("replay" if replay and capture["monitor_id"] else "index") + "-" + (capture["raw_layer"] or "raw"),
                 "X-Packet-Id": str(packet_id), "X-Frame-Length": str(row["frame_length"]),
                 "X-Captured-Length": str(retained), "Cache-Control": "no-store"})
 

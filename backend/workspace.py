@@ -16,7 +16,7 @@ from .query_order import FLOW_SORT, PACKET_SORT, order_sql, sort_echo
 from .insights import exclusive_distribution, protocol_hierarchy, CATEGORY_ORDER
 from .packet_api import packet_boundary
 from .monitor_coverage import traffic_window
-from .retention import chart_evidence, participation
+from .retention import alert_evidence, chart_evidence, participation
 from .monitor_stats import Window, epoch, whole_capture
 
 
@@ -145,6 +145,7 @@ class MonitorScope:
             "gaps": [dict(e, started_at=utc(e["started_at"]), ended_at=utc(e["ended_at"])) for e in events],
             "gaps_truncated": gap_count > 200,
             "detail_included": detail,
+            "retention_version": self.retention_version.hex(),
             "pending": self.job["status"] in ("queued", "running", "stopping"),
             "latest_analyzed_at": utc(self.job["latest_analyzed_at"]),
             "semantics": "closed_and_analyzed_segments_only",
@@ -419,12 +420,12 @@ def create_workspace_router(app):
         if selected.high:
             where += " AND a.window_start<?"
             args.append(selected.high[0] + bool(selected.high[1]))
-        with db.connect() as c:
-            total = c.execute(
-                "SELECT COUNT(*) FROM alerts a JOIN captures c ON c.id=a.capture_id WHERE "
-                + where,
-                args,
-            ).fetchone()[0]
+        with db.read() as c:
+            evidence = alert_evidence(selected, c.execute(
+                "SELECT a.window_start,a.window_end FROM alerts a JOIN captures c ON c.id=a.capture_id WHERE "
+                + where + " ORDER BY a.window_start", args,
+            ))
+            total = evidence["known_count"]
             rows = c.execute(
                 "SELECT a.* FROM alerts a JOIN captures c ON c.id=a.capture_id WHERE "
                 + where
@@ -446,7 +447,7 @@ def create_workspace_router(app):
             "total": total,
             "limit": limit,
             "offset": offset,
-            "participation": participation(selected, "alerts", lambda row: row["grains"] and "3600" in row["grains"].split(","), 1),
+            "participation": evidence,
             "coverage": selected.coverage(),
         }
 

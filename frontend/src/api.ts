@@ -132,6 +132,7 @@ export interface AnalysisCoverage {
   aggregate_resolutions?: number[];
   layers: Record<string, number>;
   partial_metadata: boolean;
+  retention_version?: string;
   unavailable_ranges: {
     start: string | null;
     end: string | null;
@@ -199,7 +200,8 @@ export interface PacketSummary {
   address_notes?: Record<string, AddressNote> | null;
   address_geo?: Record<string, AddressGeo> | null;
   raw_layer?: string | null;
-  original_captured_length?: number;
+  original_captured_length?: number | null;
+  replay?: boolean;
   tcp_flags?: number | null;
   packet_id: number;
   capture_id: string;
