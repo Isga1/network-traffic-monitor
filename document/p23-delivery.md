@@ -41,3 +41,7 @@ PANEL_SHA 和 AGENT_SHA 为对应的可信 SHA-256。首次安装密码文件和
 ## P2.3.4 Actions 和 Release
 
 分支推送、PR 和手动 CI 使用只读权限构建。仅文档的分支推送跳过。CI 上传 native-bundles 保留五天。推送与 VERSION 一致的 vX.Y.Z 标签才会执行发布，复用同一套 CI 产物，校验 SHA256SUMS 后由独立发布任务使用仓库令牌创建 Release。不需要把云凭据交给 CI。仅提交工作流不发布版本。
+
+## P2.3.5 双架构 Agent
+
+每次构建同时生成 monitor-agent-版本-linux-amd64.tar.gz 和 monitor-agent-版本-linux-arm64.tar.gz，另保留原通用包。Panel 发行物打包同一组 Agent 文件。清单声明目标架构，安装器将 uname -m 映射为 amd64 或 arm64，拒绝交叉安装。当前为在线安装的 Python 源码发行物，目标机安装自身架构的系统工具和 Python 依赖，未捆绑解释器。测试在两个方向验证接受匹配包、拒绝错包。原生机器的依赖可用性另行验证。

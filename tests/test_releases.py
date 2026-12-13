@@ -128,6 +128,13 @@ def test_native_panel_package_and_role_guard(tmp_path):
                 name = f"monitor-agent-{VERSION}.tar.gz"
                 assert t.extractfile("artifacts/releases/" + name).read() == (out / name).read_bytes()
         cmd = [sys.executable, "-c", snippets[0], str(pkg)]
-        subprocess.run([*cmd, str(tmp_path / ("valid-" + role)), role], check=True)
-        invalid = subprocess.run([*cmd, str(tmp_path / ("invalid-" + role)), "other"], capture_output=True)
+        subprocess.run([*cmd, str(tmp_path / ("valid-" + role)), role, "amd64"], check=True)
+        invalid = subprocess.run([*cmd, str(tmp_path / ("invalid-" + role)), "other", "amd64"], capture_output=True)
         assert invalid.returncode != 0 and b"Incorrect package role" in invalid.stderr
+
+    for arch, wrong in (("amd64", "arm64"), ("arm64", "amd64")):
+        pkg = out / f"monitor-agent-{VERSION}-linux-{arch}.tar.gz"
+        cmd = [sys.executable, "-c", snippets[0], str(pkg)]
+        subprocess.run([*cmd, str(tmp_path / arch), "agent", arch], check=True)
+        result = subprocess.run([*cmd, str(tmp_path / ("wrong-" + arch)), "agent", wrong], capture_output=True)
+        assert result.returncode and b"Incorrect package architecture" in result.stderr

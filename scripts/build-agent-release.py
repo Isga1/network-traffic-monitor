@@ -15,7 +15,15 @@ if not re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+", VERSION):
     raise ValueError("Invalid release version")
 
 
-def build(destination, panel=False):
+ARCHES = ("amd64", "arm64")
+
+
+def build(destination, panel=False, arch=None):
+    if arch and (arch not in ARCHES or panel):
+        raise ValueError("Invalid architecture")
+    if not panel and not arch:
+        for target_arch in ARCHES:
+            build(destination, arch=target_arch)
     destination.mkdir(parents=True, exist_ok=True)
     files = {
         str(p.relative_to(ROOT)).replace("\\", "/"): p.read_bytes()
@@ -45,13 +53,18 @@ def build(destination, panel=False):
                 files[path.relative_to(ROOT).as_posix()] = path.read_bytes()
         for name in ("scripts/panel.env.example", "scripts/monitor-panel.service"):
             files[name] = (ROOT / name).read_bytes().replace(b"\r\n", b"\n")
-        for name in ("bootstrap-agent.sh", f"monitor-agent-{VERSION}.tar.gz", f"monitor-agent-{VERSION}.tar.gz.sha256"):
+        names = ["bootstrap-agent.sh"]
+        for suffix in ("", "-linux-amd64", "-linux-arm64"):
+            package = f"monitor-agent-{VERSION}{suffix}.tar.gz"
+            names.extend((package, package + ".sha256"))
+        for name in names:
             files["artifacts/releases/" + name] = (destination / name).read_bytes()
     files["MANIFEST.json"] = (
         json.dumps(
             {
                 "version": VERSION,
                 "role": role,
+                "architecture": arch or "any",
                 "sha256": {
                     name: hashlib.sha256(data).hexdigest()
                     for name, data in sorted(files.items())
@@ -62,7 +75,8 @@ def build(destination, panel=False):
         ).encode()
         + b"\n"
     )
-    target = destination / f"monitor-{role}-{VERSION}.tar.gz"
+    suffix = f"-linux-{arch}" if arch else ""
+    target = destination / f"monitor-{role}-{VERSION}{suffix}.tar.gz"
     with target.open("wb") as raw, gzip.GzipFile(
         fileobj=raw, mode="wb", mtime=0, filename=""
     ) as compressed, tarfile.open(fileobj=compressed, mode="w") as archive:

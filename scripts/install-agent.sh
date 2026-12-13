@@ -43,7 +43,7 @@ case "$ID:$VERSION_ID" in
   ubuntu:22.04|ubuntu:24.04|ubuntu:26.04|debian:12|debian:13) ;;
   *) fail "Unsupported distribution: $ID $VERSION_ID";;
 esac
-case $(uname -m) in x86_64|aarch64) ;; *) fail 'Unsupported architecture';; esac
+case $(uname -m) in x86_64) ARCH=amd64 ;; aarch64) ARCH=arm64 ;; *) fail 'Unsupported architecture';; esac
 [[ $(ps -p 1 -o comm=) == systemd ]] || fail 'systemd must run as PID 1.'
 if [[ -n $UPGRADE ]]; then
   [[ -f $ENVFILE && -L $APP/current ]] || fail 'No existing installation.'
@@ -67,7 +67,7 @@ if [[ $ID == ubuntu ]] && ! apt-cache show tshark >/dev/null 2>&1; then
   apt-get update -qq
 fi
 apt-get install -y -qq python3 python3-venv python3-pip tshark iproute2 libcap2-bin ca-certificates >/dev/null
-python3 - "$PACKAGE" "$WORK" "$ROLE" <<'PY'
+python3 - "$PACKAGE" "$WORK" "$ROLE" "$ARCH" <<'PY'
 import hashlib,json,sys,tarfile
 from pathlib import Path
 target=Path(sys.argv[2])
@@ -82,6 +82,7 @@ with tarfile.open(sys.argv[1]) as archive:
                 shutil.copyfileobj(src,output)
 manifest=json.loads((target/'MANIFEST.json').read_text())
 if {str(p.relative_to(target).as_posix()) for p in target.rglob("*") if p.is_file()} != set(manifest["sha256"]) | {"MANIFEST.json"}:raise SystemExit("Incomplete manifest")
+if manifest.get("architecture") not in ("any",sys.argv[4]):raise SystemExit("Incorrect package architecture")
 if manifest.get("role") != sys.argv[3]:raise SystemExit("Incorrect package role")
 if manifest['version']!='@VERSION@':raise SystemExit('Unsupported package version')
 for name,digest in manifest['sha256'].items():
