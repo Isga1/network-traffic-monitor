@@ -8,6 +8,12 @@ conservative invalidation on the next writer checkout if they commit to main.
 
 import sqlite3
 import threading
+import time
+
+
+def busy(error):
+    code = getattr(error, "sqlite_errorcode", 0) & 255
+    return code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) or str(error) == "database is locked"
 
 
 class Writer:
@@ -29,13 +35,23 @@ class Writer:
         finally:
             self.lock.release()
 
-    def acquire(self):
-        if not self.lock.acquire(timeout=30):
+    def acquire(self, timeout=None):
+        deadline = time.monotonic() + timeout if timeout is not None else None
+        if not self.lock.acquire(timeout=30 if timeout is None else timeout):
             raise sqlite3.OperationalError("database is locked")
         c = self.connection
         try:
             for _ in range(2):
-                c.execute("BEGIN IMMEDIATE")
+                if deadline is None:
+                    c.execute("BEGIN IMMEDIATE")
+                else:
+                    remaining = max(0, int(1000 * (deadline - time.monotonic())))
+                    previous = c.execute("PRAGMA busy_timeout").fetchone()[0]
+                    c.execute(f"PRAGMA busy_timeout={remaining}")
+                    try:
+                        c.execute("BEGIN IMMEDIATE")
+                    finally:
+                        c.execute(f"PRAGMA busy_timeout={previous}")
                 current = self.data_version()
                 if current == self.version:
                     return c
@@ -71,10 +87,11 @@ class Writer:
 
 
 class Session:
-    def __init__(self, private, writer):
+    def __init__(self, private, writer, write_timeout=None):
         self.private = private
         self.writer = writer
         self.connection = private
+        self.write_timeout = write_timeout
 
     @property
     def transaction(self):
@@ -89,7 +106,7 @@ class Session:
         words = sql.lstrip()[:40].upper().split(None, 2)
         explicit = words[:2] == ["BEGIN", "IMMEDIATE"]
         if explicit or (words and words[0] in ("INSERT", "UPDATE", "REPLACE", "DELETE")):
-            self.connection = self.writer.acquire()
+            self.connection = self.writer.acquire(self.write_timeout)
         return explicit
 
     def execute(self, sql, parameters=()):

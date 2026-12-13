@@ -203,7 +203,10 @@ WSS RPC 使用 UUID 请求 ID 关联双向并发请求。JSON 请求字段为 ty
 ## P2.1.2 长期运行与实时刷新（0.6.2 / schema v8）
 
 - `GET /monitor/jobs/{job_id}?light=true` 返回 `data_version` 和 `status`。原任务详情、分页任务和跨段摘要携带相同的 `data_version`，版本按任务递增，适合检测当前监控数据是否需要重新查询。节点代理路径接受相同参数。
-- 任务详情新增 `lost_segments`、`failed_segments` 和 `queue_pauses`，分别统计可确认的轮转文件丢失、解析失败和队列压力暂停。独立的 `tool_statistics` 保留最近一次结束的 dumpcap 进程实测值。已迁移的旧任务从升级后的新事件开始累加这些计数。
+- 任务详情新增 `lost_segments`、`failed_segments` 和 `queue_pauses`，分别统计可确认的轮转文件丢失、解析失败和队列压力暂停。自 0.7.9 起，`tool_statistics` 绑定单次 dumpcap 的 `run_id`。重新入队立即清空旧值，运行中和无法解析工具报告时 `available=false`，`received` 和 `dropped` 均为 null。旧节点无运行标识时面板标为未绑定。已迁移的旧任务从升级后的新事件开始累加这些计数。
+- 工具记录还可返回 `launched_at`、`stop_requested_at`、`process_exited_at`、`coverage_started_at`、`coverage_ended_at`、`drained_at`、`drain_ms`、`ring_files_at_stop`、`unregistered_at_stop`、`pending_at_stop`、`heartbeat_retries` 及 `resume_gap_ms`。时刻均为 UTC。进程退出进入 stopping，最终状态在排空后发布。覆盖以文件证据和最后确认的进程边界为准。恢复前的缺口只有在新文件出现后才闭合。
+- `coverage_write_busy` 表示用于记录覆盖的写入持续受阻，`coverage_failed` 表示停止边界无法确认，`finalization_failed` 表示清算未能写入。守护流程在写库恢复后重放文件。自动恢复需现有策略明确允许、两次连续健康、环形文件和待解析段排空、原包预留与元数据水位满足条件、SQLite 可写。手动暂停和普通 `process_failed` 不触发自动重启。
+- 触顶后的有界提前回收在 `storage_events` 中单列 `metadata_watermark`，与 `metadata_quota`、`metadata_retention` 分开记录。事件的 `capture_id` 标明对应段，`byte_count` 表示释放的 L2 活跃页字节，主文件大小可能保持不变。阈值计算和边界见 [P2.2.8 交付记录](p228-delivery.md)。
 - `performance` 返回本进程最近 128 个分段中属于当前任务的样本，以及节点后台压缩、截断和维护耗时。阶段字段包含 `samples`、`latest_ms`、`average_ms`、`p50_ms`、`p95_ms`、`p99_ms`、`max_ms` 和 `over_period`。最后一项为超过本机 `segment_seconds` 的次数。吞吐量使用解析开始至提交的阶段总耗时，队列深度见 `pending_segments`。
 - `stages.capacity` 包含 `capacity_precheck`、`capacity_page_count`、`capacity_transaction_check`、`capacity_reclaim_wait` 和 `capacity_dbstat`。常态发布不扫描 dbstat。写权等待 `lock_wait`、持有区间 `lock_hold` 在重试时各自累计。计算 `processing` 时排除接收、排队、容量子项及与写入阶段重叠的持锁区间。
 - `background` 按阶段各保留 128 次，包含共享核算 `l2_calibration`、实际扫描 `capacity_dbstat`、回收互斥等待 `retirement_lock_wait`、删除 `capacity_reclaim_delete`、复核 `capacity_recheck`。后台耗时可与分段等待重叠。`capacity_counters` 是节点进程级累计值，按来源区分扫描、复用、加入等待、版本过期及回收。节点有界记录最近 64 个超周期事件，`slow_operations` 最多返回当前任务和后台最近 20 个。重启后重置。

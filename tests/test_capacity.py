@@ -348,3 +348,69 @@ def test_post_meter_trigger_cannot_bypass_quota(settings):
             assert ledger_bytes(c) == quota - 65536
     finally:
         store.close()
+
+
+def test_watermark_requires_proven_pressure_and_an_active_run(settings):
+    db, storage = fixture_store(settings)
+    try:
+        now = time.time()
+        with db.connect() as c:
+            c.execute("""INSERT INTO monitor_jobs(id,request_id,parameters,interface,profile,local_ips,
+                source_label,status,created_at) VALUES ('job','request','{}','lo','all','[]','','running',?)""",
+                      (now,))
+            c.execute("INSERT INTO monitor_capture_runs VALUES ('run','job',?,NULL,?,'running')", (now, now))
+            c.execute("""INSERT INTO monitor_segments(id,monitor_id,sequence,source_path,status,closed_at,capture_run_id)
+                VALUES ('open','job',1,'file','writing',?,'run')""", (now,))
+            for index in range(12):
+                insert_packet(c, str(index), 2**17)
+                c.execute("UPDATE captures SET completed_at=? WHERE id=?", (now - 100 + index, str(index)))
+        used = storage._balance("test")
+        with db.connect() as c:
+            policy = storage.policy(c).model_copy(update={"metadata_quota_bytes": used})
+            c.execute("UPDATE storage_policy SET configuration=? WHERE id=1", (policy.model_dump_json(),))
+        storage.observe_growth("run", 16384, False)
+        storage.expire_metadata()
+        with db.read() as c:
+            assert ledger_bytes(c) == used
+            assert not c.execute("SELECT 1 FROM storage_events WHERE reason='metadata_watermark'").fetchone()
+        storage.observe_growth("run", 16384, True)
+        with db.read() as c:
+            run, target = storage._watermark(c, used, used)
+            assert run == "run" and used - used // 128 <= target < used
+        with db.file_lease("0"):
+            storage.expire_metadata()
+        with db.read() as c:
+            events = c.execute("SELECT capture_id,byte_count FROM storage_events WHERE reason='metadata_watermark'").fetchall()
+            if storage.dbstat_available:
+                assert len(events) == 1 and events[0][0] == "1"
+                assert events[0][1] == used - ledger_bytes(c) > 0
+                assert ledger_bytes(c) == table_bytes(c)
+            else:
+                assert not events
+        with db.connect() as c:
+            c.execute("UPDATE monitor_jobs SET status='paused'")
+            assert storage._watermark(c, used, used) == (None, used)
+            c.execute("UPDATE monitor_jobs SET status='running'")
+            storage.observe_growth("other", 16384, False)
+            assert storage._watermark(c, used, used) == (None, used)
+    finally:
+        storage.close()
+
+
+def test_idle_conservative_upper_bound_does_not_evict_unexpired_metadata(settings, monkeypatch):
+    db, storage = fixture_store(settings)
+    try:
+        monkeypatch.setattr(storage, "dbstat_available", False)
+        with db.connect() as c:
+            insert_packet(c)
+            c.execute("CREATE TABLE side(payload BLOB)")
+            c.execute("INSERT INTO side VALUES(zeroblob(2097152))")
+            policy = storage.policy(c).model_copy(update={"metadata_quota_bytes": 2**20})
+            c.execute("UPDATE storage_policy SET configuration=?", (policy.model_dump_json(),))
+        assert storage._balance("test") > 2**20
+        assert not storage.expire_metadata()
+        with db.read() as c:
+            assert c.execute("SELECT COUNT(*) FROM packets").fetchone()[0] == 1
+            assert not c.execute("SELECT 1 FROM storage_events WHERE layer='L2'").fetchone()
+    finally:
+        storage.close()

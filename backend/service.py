@@ -102,7 +102,7 @@ class ImportService:
                 pressure = None
                 try:
                     policy = storage.policy(connection) if storage else None
-                    with metadata_write(connection, policy.metadata_quota_bytes if policy else None, phases):
+                    with metadata_write(connection, policy.metadata_quota_bytes if policy else None, phases) as allocation:
                         started = time.monotonic()
                         flow_ids = []
                         for flow_index, values in flow_rows:
@@ -114,7 +114,7 @@ class ImportService:
                             flow_ids.append((flow_index, cursor.lastrowid))
                         stage.publish(connection, capture_id, flow_ids)
                         phases["insert"] = phases.get("insert", 0) + time.monotonic() - started
-                    yield connection, policy
+                    yield connection, policy, allocation, attempt
                     return
                 except MetadataPressure as error:
                     pressure = error
@@ -197,7 +197,8 @@ class ImportService:
                 ]
                 raw_size = raw_file.stat().st_size
                 phases["prepare"] = time.monotonic() - started
-                with self._publication(stage, capture_id, flow_rows, phases, storage) as (connection, policy):
+                with self._publication(stage, capture_id, flow_rows, phases, storage) as publication:
+                    connection, policy, allocation, retry = publication
                     started = time.monotonic()
                     connection.executemany(
                         "INSERT INTO traffic_buckets VALUES (?,?,?,?,?)",
@@ -215,7 +216,7 @@ class ImportService:
                     save_insights(connection, capture_id, insights)
                     publish_rollups(connection, capture_id)
                     protect_alerts(connection, capture_id, policy.full_hours if policy else 24)
-                    publish_segment(connection, capture_id)
+                    run_id = publish_segment(connection, capture_id)
                     if storage:
                         storage.register_asset(connection, capture_id, size=raw_size, policy=policy)
                     if detector:
@@ -229,6 +230,8 @@ class ImportService:
                     phases["commit"] = time.monotonic() - started
                 if storage:
                     storage.performance.count("publication", "commits")
+                    if run_id and allocation.growth is not None:
+                        storage.observe_growth(run_id, allocation.growth, retry)
                 if detector:
                     detector.wake.set()
                 return analysis.total_packets, analysis.total_bytes

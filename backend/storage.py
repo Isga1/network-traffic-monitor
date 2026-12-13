@@ -6,6 +6,7 @@ import shutil
 import sqlite3
 import threading
 import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -140,6 +141,10 @@ class StorageManager:
         self.metadata_lock = threading.Lock()
         self.metadata_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="storage-l2")
         self.metadata_task = None
+        self.growth_run = None
+        self.recent_growth = deque(maxlen=8)
+        self.growth_at = 0
+        self.quota_reached = False
         self.retirement_lock = threading.Lock()
         self.capacity_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="storage-capacity")
         self.capacity_task = None
@@ -500,11 +505,52 @@ class StorageManager:
         if growth <= 0 or growth >= self.policy().metadata_quota_bytes:
             return False
         with capacity_phase(phases, "capacity_reclaim_wait"):
-            future = self.maintenance_executor.submit(self.expire_metadata, growth)
+            timeout = min(2, self.settings.monitor_segment_seconds)
+            future = self.maintenance_executor.submit(self.expire_metadata, growth, time.monotonic() + timeout)
             try:
-                return future.result(timeout=min(2, self.settings.monitor_segment_seconds))
+                return future.result(timeout=timeout)
             except TimeoutError:
+                future.cancel()
+                self.performance.count("reclaim", "timed_out")
                 return False
+
+    def observe_growth(self, run_id, growth, retry):
+        # A forecast can trigger background work only after an actual quota
+        # rejection in this run. It never authorizes a publication.
+        with self.metadata_lock:
+            if run_id != self.growth_run:
+                self.recent_growth.clear()
+                self.quota_reached = False
+                self.growth_run = run_id
+            self.recent_growth.append(max(0, growth))
+            self.growth_at = time.monotonic()
+            self.quota_reached |= bool(retry)
+
+    @staticmethod
+    def _running(connection, run_id):
+        return connection.execute("""
+            SELECT 1 FROM monitor_capture_runs r JOIN monitor_jobs j ON j.id=r.monitor_id
+            WHERE r.id=? AND r.status='running' AND j.status='running'
+        """, (run_id,)).fetchone() is not None
+
+    def _watermark(self, reader, used, quota):
+        with self.metadata_lock:
+            if not self.quota_reached or time.monotonic() - self.growth_at > 2 * self.settings.monitor_segment_seconds:
+                return None, quota
+            run_id = self.growth_run
+            # Forecast one rotation plus 25% variation, at most three
+            # rotations of lead and one more to avoid chasing single pages.
+            estimate = sum(self.recent_growth) * 5 // (4 * len(self.recent_growth))
+        cap = quota // 128
+        if not estimate or used + cap <= quota or not self._running(reader, run_id):
+            return None, quota
+        pending = reader.execute("""
+            SELECT status FROM monitor_segments WHERE capture_run_id=?
+            AND status IN ('writing','transferring','queued','analyzing') LIMIT 3
+        """, (run_id,)).fetchall()
+        if not pending or used + len(pending) * estimate <= quota:
+            return None, quota
+        return run_id, quota - min(cap, (len(pending) + 1) * estimate)
 
     def check_metadata(self, connection, quota=None):
         if quota is None:
@@ -585,6 +631,7 @@ class StorageManager:
 
     def _invalidate_capacity(self):
         with self.metadata_lock:
+            self.quota_reached = False
             self.capacity_due = 0
             self.capacity_generation += 1
 
@@ -1170,7 +1217,7 @@ class StorageManager:
         for row in rows:
             self.schedule(row["capture_id"])
 
-    def expire_metadata(self, reserve_bytes=0):
+    def expire_metadata(self, reserve_bytes=0, deadline=None):
         # A timer is an opportunity to expire data, not a request for a full scan.
         with self.database.read() as reader:
             limit = self.policy(reader).metadata_quota_bytes - reserve_bytes
@@ -1185,12 +1232,12 @@ class StorageManager:
         acquired = time.monotonic()
         with self.retirement_lock:
             self.performance.record("retirement_lock_wait", acquired)
-            fits = self._expire_packet_metadata(reserve_bytes)
+            fits = self._expire_packet_metadata(reserve_bytes, deadline)
         if not reserve_bytes:
             self._expire_rollups()
         return fits
 
-    def _expire_packet_metadata(self, reserve_bytes):
+    def _expire_packet_metadata(self, reserve_bytes, deadline=None):
         now = time.time()
         with self.database.read() as reader:
             policy = self.policy(reader)
@@ -1199,10 +1246,16 @@ class StorageManager:
             if limit <= 0:
                 return False
             policy_at = reader.execute("SELECT updated_at FROM storage_policy WHERE id=1").fetchone()[0]
-            used = ledger_bytes(reader)
+            balance = accounting(reader)
+            used = balance["balance"]
+            forecast_run = None
+            if not reserve_bytes and balance["exact"] and used is not None and used <= limit:
+                forecast_run, limit = self._watermark(reader, used, limit)
             if used is None and active_page_bytes(reader) <= limit:
                 used = 0  # Sufficient for the threshold comparison only.
-        pressure = used is not None and used > limit
+        # On a dbstat-less restart the entire DB may exceed the L2 quota
+        # due to L3 alone. Never retire unexpired data on that timer signal.
+        pressure = used is not None and used > limit and (bool(reserve_bytes) or bool(balance["exact"]))
         if reserve_bytes and not pressure:
             return used is not None
         with self.database.read() as reader:
@@ -1213,19 +1266,25 @@ class StorageManager:
                 ORDER BY COALESCE(completed_at,created_at),id LIMIT 32
             """, (now if pressure else cutoff,)).fetchall()
         for capture in candidates:
+            if deadline is not None and time.monotonic() >= deadline:
+                return False
             expired = capture["expiry_base"] <= cutoff
             if not expired and not pressure:
                 break
             started = time.monotonic()
+            reason = "metadata_watermark" if forecast_run else "metadata_quota"
             amount = self._retire_packet_metadata(
                 capture["id"], policy_at, cutoff if expired else now,
-                "metadata_retention" if expired else "metadata_quota", limit,
+                "metadata_retention" if expired else reason, limit, forecast_run,
             )
             if amount is None:
                 continue
             self.performance.record("capacity_reclaim_delete", started)
             self.performance.count("reclaim", "batches")
             self.performance.count("reclaim", "released_bytes", amount)
+            if forecast_run and not expired:
+                self.performance.count("watermark", "batches")
+                self.performance.count("watermark", "released_bytes", amount)
             if pressure:
                 started = time.monotonic()
                 with self.database.read() as reader:
@@ -1237,14 +1296,16 @@ class StorageManager:
                 pressure = used > limit
         return used is not None and used <= limit
 
-    def _retire_packet_metadata(self, capture_id, policy_at, cutoff, reason, limit):
+    def _retire_packet_metadata(self, capture_id, policy_at, cutoff, reason, limit, forecast_run):
         with self.database.raw_lock:
             if self.database.raw_readers.get(capture_id):
                 return None
             with self.database.connect() as connection:
                 connection.execute("BEGIN IMMEDIATE")
                 before = ledger_bytes(connection)
-                if reason == "metadata_quota" and (before is None or before <= limit):
+                if reason != "metadata_retention" and (before is None or before <= limit):
+                    return None
+                if reason == "metadata_watermark" and not self._running(connection, forecast_run):
                     return None
                 if not connection.execute("""
                     UPDATE captures SET metadata_available=0,packet_index_status='unavailable'
@@ -1256,12 +1317,16 @@ class StorageManager:
                 with metadata_write(connection):
                     connection.execute("DELETE FROM packets WHERE capture_id=?", (capture_id,))
                     connection.execute("DELETE FROM flows WHERE capture_id=?", (capture_id,))
-                connection.execute("""
-                    INSERT INTO storage_events (capture_id,layer,reason,message,created_at)
-                    VALUES (?,'L2',?,'逐包元数据与流记录已回收，聚合按各层目标保留',?)
-                """, (capture_id, reason, time.time()))
                 after = ledger_bytes(connection)
-                return max(0, before - after) if before is not None and after is not None else 0
+                released = max(0, before - after) if before is not None and after is not None else 0
+                message = "逐包元数据与流记录已回收，聚合按各层目标保留"
+                if reason == "metadata_watermark":
+                    message = f"触顶后为待发布分段提前回收，L2 从 {before} 到 {after} 字节，目标 {limit} 字节"
+                connection.execute("""
+                    INSERT INTO storage_events (capture_id,layer,reason,byte_count,message,created_at)
+                    VALUES (?,'L2',?,?,?,?)
+                """, (capture_id, reason, released, message, time.time()))
+                return released
 
     def _expire_rollups(self):
         now = time.time()

@@ -137,6 +137,11 @@ def _isolated_write(action, arg, _column, db, source):
 _METERS = {f"meter_{t}_{action}" for t in METADATA_TABLES for action in ("insert", "delete", "update")}
 
 
+@dataclass(slots=True)
+class Allocation:
+    growth: int | None = None
+
+
 @contextmanager
 def metadata_write(connection, quota=None, phases=None):
     """Isolate all L2 allocation changes in one main-database write transaction."""
@@ -149,9 +154,10 @@ def metadata_write(connection, quota=None, phases=None):
         used = row["balance"]
         before, file_before = _page_state(connection)
         auto_vacuum = connection.execute("PRAGMA main.auto_vacuum").fetchone()[0]
+    allocation = Allocation()
     connection.set_authorizer(_isolated_write)
     try:
-        yield
+        yield allocation
     finally:
         connection.set_authorizer(None)
     with capacity_phase(phases, "capacity_transaction_check"):
@@ -174,6 +180,8 @@ def metadata_write(connection, quota=None, phases=None):
         if quota is not None and balance > quota:
             raise MetadataPressure(growth)
         set_balance(connection, balance, row["exact"] and not crossed, time.time())
+        if row["exact"] and not crossed:
+            allocation.growth = growth
 
 
 def confirm_publication(connection, quota, phases=None):

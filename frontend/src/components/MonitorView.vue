@@ -67,6 +67,15 @@ interface Job {
   latest_analyzed_at: string | null;
   lag_seconds: number | null;
   tool_statistics: {
+    run_id?: string;
+    process_exited_at?: string;
+    coverage_ended_at?: string;
+    drained_at?: string;
+    drain_ms?: number;
+    resume_gap_ms?: number;
+    unregistered_at_stop?: number;
+    pending_at_stop?: number;
+    heartbeat_retries?: number;
     available: boolean;
     received: number | null;
     dropped: number | null;
@@ -118,7 +127,11 @@ const timings = computed(() => {
   const performance = job.value?.performance;
   const rows: Record<string, Timing> = {};
   if (performance?.processing) rows.processing = performance.processing;
-  return Object.assign(rows, performance?.stages, performance?.background);
+  Object.assign(rows, performance?.stages);
+  for (const [stage, value] of Object.entries(performance?.background ?? {})) {
+    rows[stage === "capacity_dbstat" ? "background_dbstat" : stage] = value;
+  }
+  return rows;
 });
 const states: Record<string, string> = {
   queued: "等待启动",
@@ -126,10 +139,9 @@ const states: Record<string, string> = {
   paused: "已暂停",
   stopping: "正在结束并解析尾段",
   completed: "已停止",
-  interrupted: "服务重启中断",
+  interrupted: "采集已中断",
 };
 const reasons: Record<string, string> = {
-  notification_failed: "闭合文件通知失败",
   pending_recovery: "存在待恢复分段，请先重启服务完成恢复",
   user_pause: "用户暂停",
   storage_pressure: "原包配额不足",
@@ -137,6 +149,10 @@ const reasons: Record<string, string> = {
   queue_pressure: "解析队列已满",
   process_exit: "采集进程退出",
   process_failed: "采集进程失败",
+  coverage_write_busy: "写库持续繁忙，已暂停采集",
+  coverage_failed: "采集覆盖边界未能确认",
+  finalization_failed: "停采清算写入失败，正在等待恢复",
+  notification_failed: "分段关闭通知处理失败",
   analysis_failed: "分段解析失败",
   segment_failed: "分段处理失败",
   service_restart: "服务重启",
@@ -148,8 +164,10 @@ const stageNames: Record<string, string> = {
   capacity: "容量检查", prepare: "发布准备", lock_wait: "写锁等待",
   capacity_precheck: "容量预检", capacity_page_count: "页面计数",
   capacity_reclaim_wait: "回收等待", capacity_dbstat: "入库 dbstat 扫描",
+  background_dbstat: "后台 L2 dbstat 扫描",
   capacity_transaction_check: "事务内硬配额校验", capacity_reclaim_delete: "后台 L2 批次删除",
   capacity_recheck: "回收复核", lock_hold: "写锁持有（含回滚）",
+  retirement_lock_wait: "后台回收权等待",
   l2_calibration: "L2 账本校准", l3_sample: "后台 L3 统计",
   processing: "分段解析与发布",
   insert: "入库", aggregate: "聚合与告警", commit: "提交",
@@ -535,13 +553,26 @@ onUnmounted(() => {
           job.tool_statistics?.available
             ? job.tool_statistics.received
             : "不可用"
-        }}（最近一次结束的采集进程）
+        }}{{ job.tool_statistics?.run_id ? "（本轮采集）" : "（未绑定运行记录）" }}
         · 轮转文件丢失 {{ job.lost_segments ?? "—" }} 段
         · 解析失败 {{ job.failed_segments ?? "—" }} 段
         · 队列压力暂停 {{ job.queue_pauses ?? "—" }} 次
       </p>
       <details v-if="job.performance" class="monitor-performance">
         <summary>分段处理性能（{{ job.performance.segments }} 段）</summary>
+        <p v-if="job.tool_statistics?.run_id" class="muted">
+          采集进程 {{ job.tool_statistics.run_id.slice(0, 8) }}
+          <template v-if="job.tool_statistics.process_exited_at">
+            · 退出 {{ date(job.tool_statistics.process_exited_at) }}
+            · 停止时待解析 {{ job.tool_statistics.pending_at_stop ?? "—" }} 段
+            · 未登记 {{ job.tool_statistics.unregistered_at_stop ?? "—" }} 个文件
+            · 排空 {{ job.tool_statistics.drain_ms ?? "—" }} ms
+            · 心跳重试 {{ job.tool_statistics.heartbeat_retries ?? 0 }} 次
+          </template>
+          <template v-if="job.tool_statistics.resume_gap_ms != null">
+            · 恢复前缺口 {{ job.tool_statistics.resume_gap_ms }} ms
+          </template>
+        </p>
         <p v-if="job.performance.packets_per_second !== null" class="muted">
           平均处理速度 {{ job.performance.packets_per_second.toLocaleString() }} 包/秒
           · {{ bytes(job.performance.bytes_per_second ?? 0) }}/秒
@@ -555,6 +586,8 @@ onUnmounted(() => {
           当前进程最近 128 段按任务筛选，后台耗时为节点各阶段最近 128 次。
           节点启动至今累计回收 {{ job.performance.capacity_counters["reclaim.batches"] ?? 0 }} 批，
           释放 {{ bytes(job.performance.capacity_counters["reclaim.released_bytes"] ?? 0) }}。
+          其中提前回收 {{ job.performance.capacity_counters["watermark.batches"] ?? 0 }} 批，
+          超额回滚 {{ job.performance.capacity_counters["publication.rolled_back"] ?? 0 }} 次。
           预检快速通过 {{ job.performance.capacity_counters["precheck.fast"] ?? 0 }} 次。
         </p>
         <div class="table-wrap">
@@ -585,7 +618,8 @@ onUnmounted(() => {
             <li v-for="(operation, index) in job.performance.slow_operations" :key="index">
               {{ date(operation.at) }} ·
               {{ operation.scope === "background" ? "节点后台" : "分段 " + operation.sequence }} ·
-              {{ stageNames[operation.stage] ?? operation.stage }} · {{ operation.duration_ms }} ms
+              {{ operation.scope === "background" && operation.stage === "capacity_dbstat"
+                ? stageNames.background_dbstat : stageNames[operation.stage] ?? operation.stage }} · {{ operation.duration_ms }} ms
               <template v-if="operation.segment_id">
                 · {{ operation.segment_id.slice(0, 8) }} · 完成时待处理 {{ operation.pending_at_finish }} 段
               </template>

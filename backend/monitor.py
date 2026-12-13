@@ -5,6 +5,7 @@ import logging
 import math
 import os
 import re
+import sqlite3
 import subprocess
 import tempfile
 import threading
@@ -18,7 +19,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .capture import CaptureService, capture_interfaces
 from .http_utils import APIError, normalize_ip, utc
-from .monitor_coverage import CoverageRecorder, traffic_window
+from .monitor_coverage import CoverageBusy, CoverageRecorder, traffic_window
+from .sqlite_writer import busy
 from .storage_capacity import accounting, version
 
 logger = logging.getLogger(__name__)
@@ -85,6 +87,7 @@ def publish_segment(connection, capture_id):
             segment["monitor_id"],
         ),
     )
+    return segment["capture_run_id"]
 
 
 def monitor_job_summary(row):
@@ -125,6 +128,7 @@ class MonitorService:
         )
         self.lock = threading.Lock()
         self.controls = {}
+        self.recovery_busy = False
         self.closing = False
         self.process_factory = subprocess.Popen
         (settings.data_dir / "rings").mkdir(exist_ok=True)
@@ -137,6 +141,15 @@ class MonitorService:
         if not row:
             raise APIError(404, "MONITOR_NOT_FOUND", "未找到持续监控任务")
         return row
+
+    def job_summary(self, row):
+        result = monitor_job_summary(row)
+        control = self.controls.get(row["id"], {})
+        if control.get("finalization_failed"):
+            result.update(status="interrupted", pause_reason="finalization_failed", lag_seconds=None)
+        elif control.get("exited_at") and not control["done"].is_set() and result["status"] == "running":
+            result.update(status="stopping", lag_seconds=None)
+        return result
 
     def summary(self, row):
         with self.database.connect() as connection:
@@ -154,7 +167,7 @@ class MonitorService:
         performance = self.storage.performance.summary(row["id"])
         performance["capacity_counters"]["database.external_commits_detected"] = self.database.writer.invalidations
         return {
-            **monitor_job_summary(row),
+            **self.job_summary(row),
             "pending_segments": pending,
             "performance": performance,
             "events": events,
@@ -257,7 +270,8 @@ class MonitorService:
             "pool": threading.BoundedSemaphore(self.settings.monitor_queue_size + 1),
         }
         with self.lock:
-            self.controls = {key: value for key, value in self.controls.items() if not value["done"].is_set()}
+            self.controls = {key: value for key, value in self.controls.items()
+                             if not value["done"].is_set() or value.get("retry_at") or value.get("finalization_failed")}
             self.controls[job_id] = control
         self.executor.submit(self._run, job_id, control)
 
@@ -278,6 +292,8 @@ class MonitorService:
                     raise APIError(
                         409, "MONITOR_NOT_PAUSED", "仅暂停或中断的任务可恢复"
                     )
+                if not self._drained(job_id):
+                    raise APIError(409, "MONITOR_DRAINING", "尚有未处理的采集文件，请等待重放完成")
                 if not self.storage.has_capacity():
                     self.storage.request_maintenance()
                     raise APIError(507, "STORAGE_PRESSURE", "存储条件尚未恢复")
@@ -286,11 +302,7 @@ class MonitorService:
                     connection.execute("BEGIN IMMEDIATE")
                     self._check_slot(connection, job_id)
                     connection.execute(
-                        "UPDATE monitor_events SET ended_at=? WHERE monitor_id=? AND kind='gap' AND ended_at IS NULL",
-                        (time.time(), job_id),
-                    )
-                    connection.execute(
-                        "UPDATE monitor_jobs SET status='queued',pause_reason=NULL,error_code=NULL,error_message=NULL,stopped_at=NULL WHERE id=?",
+                        "UPDATE monitor_jobs SET status='queued',pause_reason=NULL,error_code=NULL,error_message=NULL,stopped_at=NULL,tool_statistics=NULL WHERE id=?",
                         (job_id,),
                     )
                 self._launch(job_id)
@@ -478,10 +490,42 @@ class MonitorService:
                 connection.execute("DELETE FROM storage_reservations WHERE id=?", (ring_id,))
         return ring_id
 
+    def _stopping(self, job_id, control, root, statistics):
+        exited = control.setdefault("exited_at", time.time())
+        statistics["process_exited_at"] = utc(exited)
+        paths = list(root.glob("*.pcapng"))
+        statistics["ring_files_at_stop"] = len(paths)
+        with self.database.connect() as c:
+            statistics["unregistered_at_stop"] = sum(
+                c.execute("SELECT 1 FROM monitor_segments WHERE monitor_id=? AND source_path=?",
+                          (job_id, path.relative_to(self.settings.data_dir).as_posix())).fetchone() is None
+                for path in paths
+            )
+            statistics["pending_at_stop"] = c.execute(
+                f"SELECT COUNT(*) FROM monitor_segments WHERE monitor_id=? AND {PENDING_SEGMENTS}", (job_id,)
+            ).fetchone()[0]
+            c.execute("UPDATE monitor_jobs SET status='stopping',tool_statistics=? WHERE id=?",
+                      (json.dumps(statistics), job_id))
+
     def _run(self, job_id, control):
+        try:
+            self._capture(job_id, control)
+        except Exception:
+            # If even the final status cannot be written, leave all durable
+            # transfers and the ring reservation for recovery after restart.
+            logger.exception("Monitor finalization failed: %s", job_id)
+            control["finalization_failed"] = True
+            self.storage.performance.count("capture", "finalization_failed")
+        finally:
+            control["done"].set()
+
+    def _capture(self, job_id, control):
         process = None
         reader = None
         recorder = None
+        run_id = uuid4()
+        statistics = dict(source="dumpcap_summary", run_id=str(run_id), available=False,
+                          received=None, dropped=None, estimated=False)
         last_alive_at = time.time()
         capture_stopped_at = None
         reservation = f"ring-{job_id}"
@@ -507,7 +551,6 @@ class MonitorService:
             size_kib = max(
                 1, (self.settings.monitor_segment_bytes - 65536 - 4096) // 1024
             )
-            run_id = uuid4()
             prefix = f"segment_{run_id.hex}"
             command = [
                 self.settings.dumpcap_path,
@@ -540,6 +583,7 @@ class MonitorService:
                 options["startupinfo"] = info
             with tempfile.TemporaryFile() as stderr:
                 launched_at = time.time()
+                statistics["launched_at"] = utc(launched_at)
                 process = self.process_factory(
                     command,
                     stdout=subprocess.PIPE,
@@ -555,8 +599,9 @@ class MonitorService:
                 recorder.poll()
                 with self.database.connect() as connection:
                     connection.execute(
-                        "UPDATE monitor_jobs SET status='running',started_at=COALESCE(started_at,?),epoch_started_at=?,process_starts=process_starts+1 WHERE id=?",
-                        (time.time(), time.time(), job_id),
+                        "UPDATE monitor_jobs SET status='running',started_at=COALESCE(started_at,?),epoch_started_at=?,"
+                        "tool_statistics=?,process_starts=process_starts+1 WHERE id=?",
+                        (launched_at, launched_at, json.dumps(statistics), job_id),
                     )
 
                 def read_closed():
@@ -570,6 +615,14 @@ class MonitorService:
                             ):
                                 continue
                             recorder.closed(candidate)
+                            # The notification may arrive after a slot was
+                            # overwritten. Check even while draining, when
+                            # there may be no durable 'writing' row to find.
+                            if not candidate.is_file():
+                                self._lost(job_id, candidate)
+                                control["reason"] = control["reason"] or "segment_missing"
+                                control["stop"].set()
+                                continue
                             if self.closing or control["stop"].is_set():
                                 continue
                             if not pool.acquire(blocking=False):
@@ -577,9 +630,10 @@ class MonitorService:
                                 control["stop"].set()
                                 continue
                             self._receive(job_id, candidate, reservation, control)
-                    except Exception:
+                    except Exception as error:
                         logger.exception("Closed-file notification failed: %s", job_id)
-                        control["reason"] = "notification_failed"
+                        blocked = isinstance(error, sqlite3.OperationalError) and busy(error)
+                        control["reason"] = "coverage_write_busy" if blocked else "notification_failed"
                         control["stop"].set()
                     finally:
                         process.stdout.close()
@@ -607,6 +661,8 @@ class MonitorService:
                             self.storage.request_maintenance()
                             control["reason"] = control["reason"] or "storage_pressure"
                             control["stop"].set()
+                statistics["stop_requested_at"] = utc(capture_stopped_at)
+                self._stopping(job_id, control, root, statistics)
                 reader.join()
                 recorder.finish(
                     confirmed=process.returncode == 0,
@@ -614,13 +670,6 @@ class MonitorService:
                 )
                 stderr.seek(0)
                 diagnostic = stderr.read(1024 * 1024).decode("utf-8", "replace")
-                statistics = {
-                    "source": "dumpcap_summary",
-                    "available": False,
-                    "received": None,
-                    "dropped": None,
-                    "estimated": False,
-                }
                 match = re.search(
                     r"Packets received/dropped on interface.*?:\s*(\d+)\s*/\s*(\d+)",
                     diagnostic,
@@ -636,6 +685,9 @@ class MonitorService:
                     )
                 if process.returncode and not control["reason"]:
                     control["reason"] = "process_exit"
+        except (CoverageBusy, sqlite3.OperationalError) as error:
+            logger.exception("Monitor write failed: %s", job_id)
+            control["reason"] = "coverage_write_busy" if isinstance(error, CoverageBusy) or busy(error) else "process_failed"
         except Exception:
             logger.exception("Monitor failed: %s", job_id)
             control["reason"] = "process_failed"
@@ -644,12 +696,23 @@ class MonitorService:
                 if process.poll() is None:
                     capture_stopped_at = time.time()
                 CaptureService._stop_owned(process)
+                if "exited_at" not in control:
+                    statistics["stop_requested_at"] = utc(capture_stopped_at)
+                    self._stopping(job_id, control, root, statistics)
             if reader and reader.is_alive():
                 reader.join()
             if recorder:
-                recorder.finish(
-                    confirmed=False, ended_at=capture_stopped_at or last_alive_at
-                )
+                try:
+                    recorder.finish(confirmed=False, ended_at=capture_stopped_at or last_alive_at)
+                except Exception:
+                    logger.exception("Unconfirmed capture boundary: %s", job_id)
+                    control["reason"] = "coverage_failed"
+                    with self.database.connect() as c:
+                        c.execute("UPDATE monitor_segments SET coverage_source='unconfirmed' WHERE capture_run_id=? AND coverage_end IS NULL",
+                                  (recorder.run_id,))
+                        c.execute("UPDATE monitor_capture_runs SET status='interrupted',ended_at=observed_until WHERE id=?",
+                                  (recorder.run_id,))
+                statistics["heartbeat_retries"] = recorder.busy_count
             try:
                 self._settle_ring(job_id, root)
                 if not self.closing:
@@ -683,23 +746,34 @@ class MonitorService:
                 if reason == "user_stop"
                 else "interrupted" if reason == "service_restart" else "paused"
             )
-            if status != "completed":
-                self.event(
-                    job_id, "gap", f"采集已暂停：{reason}；恢复后继续",
-                    started=capture_stopped_at or last_alive_at,
-                )
+            drained_at = time.time()
+            if "exited_at" in control:
+                statistics["drained_at"] = utc(drained_at)
+                statistics["drain_ms"] = round(max(0, drained_at - control["exited_at"]) * 1000, 3)
             with self.database.connect() as connection:
+                connection.execute("BEGIN IMMEDIATE")
+                if recorder:
+                    run = connection.execute("SELECT started_at,ended_at FROM monitor_capture_runs WHERE id=?",
+                                             (recorder.run_id,)).fetchone()
+                    if run:
+                        statistics.update(coverage_started_at=utc(run[0]), coverage_ended_at=utc(run[1]))
+                        if run[0] is not None:
+                            gap = connection.execute("""SELECT started_at FROM monitor_events
+                                WHERE monitor_id=? AND kind='gap' AND ended_at=? ORDER BY id DESC LIMIT 1""",
+                                                     (job_id, run[0])).fetchone()
+                            if gap:
+                                statistics["resume_gap_ms"] = round(max(0, run[0] - gap[0]) * 1000, 3)
+                if status != "completed":
+                    connection.execute("""INSERT INTO monitor_events(monitor_id,kind,message,started_at)
+                        SELECT ?,'gap',?,? WHERE NOT EXISTS(
+                            SELECT 1 FROM monitor_events WHERE monitor_id=? AND kind='gap' AND ended_at IS NULL)""",
+                                       (job_id, f"采集已暂停，原因 {reason}", capture_stopped_at or last_alive_at, job_id))
                 connection.execute(
-                    "UPDATE monitor_jobs SET status=?,pause_reason=?,stopped_at=?,queue_pauses=queue_pauses+? WHERE id=?",
-                    (
-                        status,
-                        None if status == "completed" else reason,
-                        time.time(),
-                        int(reason == "queue_pressure"),
-                        job_id,
-                    ),
+                    "UPDATE monitor_jobs SET status=?,pause_reason=?,stopped_at=?,tool_statistics=?,"
+                    "queue_pauses=queue_pauses+? WHERE id=?",
+                    (status, None if status == "completed" else reason, drained_at,
+                     json.dumps(statistics) if process else None, int(reason == "queue_pressure"), job_id),
                 )
-            control["done"].set()
 
     def _receive(self, job_id, path, reservation, control, draining=False):
         submitted = False
@@ -741,7 +815,7 @@ class MonitorService:
                 try:
                     self.storage.require_metadata_baseline(replay=True)
                 except APIError as error:
-                    self.event(job_id, "replay_deferred", error.message, time.time())
+                    self._defer_replay(job_id, control, error.message)
                     return
             for segment in segments:
                 target = self.settings.data_dir / segment["raw_path"]
@@ -768,8 +842,33 @@ class MonitorService:
                 if received:
                     self._submit_segment(received[0], control, received[1]).result()
             self._settle_ring(job_id, root)
+            if not self.closing and not any(root.glob("*.pcapng")):
+                # An interrupted writer can leave a durable 'writing' record
+                # after its file vanished. Never certify it as idle traffic.
+                with self.database.connect() as c:
+                    missing = c.execute("""UPDATE monitor_segments SET status='failed',
+                        coverage_source='unconfirmed',error='source_missing'
+                        WHERE monitor_id=? AND status='writing'""", (job_id,)).rowcount
+                    if missing:
+                        c.execute("UPDATE monitor_jobs SET lost_segments=lost_segments+? WHERE id=?", (missing, job_id))
+                        c.execute("""INSERT INTO monitor_events(monitor_id,kind,started_at,ended_at,message)
+                            VALUES (?,'segment_missing',?,?,?)""", (job_id, time.time(), time.time(),
+                                                                  f"重放时有 {missing} 个分段文件缺失"))
+            control.pop("replay_attempts", None)
+        except sqlite3.OperationalError as error:
+            if not busy(error):
+                raise
+            self._defer_replay(job_id, control, "写库繁忙，保留未处理的采集文件")
         finally:
             control["done"].set()
+
+    def _defer_replay(self, job_id, control, message):
+        attempts = control.get("replay_attempts", 0)
+        control["retry_at"] = time.monotonic() + min(300, 5 * 2 ** min(attempts, 6))
+        control["replay_attempts"] = attempts + 1
+        self.storage.performance.count("replay", "deferred")
+        if not attempts:
+            self.event(job_id, "replay_deferred", message, time.time())
 
     def close(self):
         self.closing = True
@@ -779,13 +878,62 @@ class MonitorService:
                 control["stop"].set()
         self.executor.shutdown(wait=True)
 
+    def _drained(self, job_id):
+        if any((self.settings.data_dir / "rings" / job_id).glob("*.pcapng")):
+            return False
+        with self.database.read() as reader:
+            return reader.execute(
+                f"SELECT 1 FROM monitor_segments WHERE monitor_id=? AND (status='writing' OR {PENDING_SEGMENTS}) LIMIT 1",
+                (job_id,),
+            ).fetchone() is None
+
+    def _repair_finalization(self, job_id, control):
+        # Only restart the durable transfer replay. A failed process cannot be
+        # restarted automatically, even if the write lock has since cleared.
+        ended = control.get("exited_at", time.time())
+        with self.database.connect(write_timeout=.1) as c:
+            c.execute("BEGIN IMMEDIATE")
+            c.execute("""UPDATE monitor_segments SET coverage_source='unconfirmed'
+                WHERE monitor_id=? AND coverage_end IS NULL AND status='writing'""", (job_id,))
+            c.execute("""UPDATE monitor_capture_runs SET status='interrupted',ended_at=observed_until
+                WHERE monitor_id=? AND status='running'""", (job_id,))
+            c.execute("""UPDATE monitor_jobs SET status='interrupted',pause_reason='finalization_failed',
+                stopped_at=?,tool_statistics=NULL WHERE id=?""", (time.time(), job_id))
+            c.execute("""INSERT INTO monitor_events(monitor_id,kind,message,started_at)
+                VALUES (?,'gap','采集清算写入失败，写库恢复后重放剩余文件',?)""", (job_id, ended))
+        root = self.settings.data_dir / "rings" / job_id
+        reservation = self._settle_ring(job_id, root)
+        control.update(finalization_failed=False, done=threading.Event(), stop=threading.Event())
+        control.pop("pool", None)
+        self.executor.submit(self._replay, job_id, root, reservation, control)
+
     def recovery_tick(self, now=None):
         now = time.time() if now is None else now
-        with self.database.connect() as c:
-            c.execute(
-                "UPDATE monitor_jobs SET resume_attempts=0,next_resume_at=NULL WHERE status='running' AND epoch_started_at<? AND (resume_attempts!=0 OR next_resume_at IS NOT NULL)",
-                (now - 60,),
-            )
+        try:
+            self._check_recovery(now)
+        except sqlite3.OperationalError as error:
+            if not busy(error):
+                raise
+            self.storage.performance.count("recovery", "busy")
+            # A missed observation must break the consecutive-health streak.
+            self.recovery_busy = True
+
+    def _check_recovery(self, now):
+        with self.lock:
+            failed = [(key, control) for key, control in self.controls.items()
+                      if control.get("finalization_failed") and control["done"].is_set()]
+            for job_id, control in self.controls.items():
+                if control.get("retry_at", math.inf) <= time.monotonic() and control["done"].is_set():
+                    control.pop("retry_at")
+                    control["done"].clear()
+                    root = self.settings.data_dir / "rings" / job_id
+                    self.executor.submit(self._replay, job_id, root, f"ring-{job_id}", control)
+        for job_id, control in failed:
+            self._repair_finalization(job_id, control)
+        with self.database.connect(write_timeout=.1) as c:
+            reset = "status='running' AND epoch_started_at<? AND (resume_attempts!=0 OR next_resume_at IS NOT NULL)"
+            if c.execute("SELECT 1 FROM monitor_jobs WHERE " + reset, (now - 60,)).fetchone():
+                c.execute("UPDATE monitor_jobs SET resume_attempts=0,next_resume_at=NULL WHERE " + reset, (now - 60,))
             jobs = c.execute(
                 "SELECT * FROM monitor_jobs WHERE status IN ('paused','interrupted')"
             ).fetchall()
@@ -802,6 +950,7 @@ class MonitorService:
                 "disk_watermark",
                 "queue_pressure",
                 "metadata_pressure",
+                "coverage_write_busy",
             ) and policy.get("on_pressure")
             if not (restart or pressure) or (job["next_resume_at"] or 0) > now:
                 continue
@@ -809,24 +958,29 @@ class MonitorService:
                 control = self.controls.get(job["id"])
                 if control and not control["done"].is_set():
                     continue
+            drained = self._drained(job["id"])
             budget = (self.settings.monitor_queue_size + 4) * self.settings.monitor_segment_bytes
-            if not self.storage.has_capacity(budget):
+            if drained and not self.storage.has_capacity(budget):
                 self.storage.reclaim_capacity(budget)
             disk = self.storage.disk()
             usage = self.storage.usage()
             quota = self.storage.policy()
             safe = (
-                disk["free_ratio"] >= 0.18
+                drained
+                and disk["free_ratio"] >= 0.18
                 and disk["free_bytes"] >= int(1.25 * 1024**3)
                 and usage["accounted_bytes"] + budget <= quota.raw_quota_bytes
                 and self.storage.recovery_metadata_fits((4 * quota.metadata_quota_bytes - 1) // 5)
             )
-            checks = job["healthy_checks"] + 1 if safe else 0
-            with self.database.connect() as c:
-                c.execute(
-                    "UPDATE monitor_jobs SET healthy_checks=? WHERE id=?",
-                    (checks, job["id"]),
-                )
+            checks = (0 if self.recovery_busy else job["healthy_checks"]) + 1 if safe else 0
+            if checks != job["healthy_checks"] or safe:
+                with self.database.connect(write_timeout=.1) as c:
+                    c.execute("BEGIN IMMEDIATE")
+                    if not c.execute("""UPDATE monitor_jobs SET healthy_checks=?
+                        WHERE id=? AND status=? AND pause_reason=? AND recovery_policy=?""",
+                        (checks, job["id"], job["status"], reason, job["recovery_policy"])).rowcount:
+                        continue
+            self.recovery_busy = False
             if checks < 2:
                 continue
             try:
@@ -887,7 +1041,7 @@ def create_monitor_router(app):
                     f"AND monitor_id IN ({placeholders}) GROUP BY monitor_id", ids,
                 ))
         return {
-            "items": [{**monitor_job_summary(row), "pending_segments": pending.get(row["id"], 0)} for row in rows],
+            "items": [{**service().job_summary(row), "pending_segments": pending.get(row["id"], 0)} for row in rows],
             "total": total,
             "limit": limit,
             "offset": offset,
@@ -897,7 +1051,7 @@ def create_monitor_router(app):
     def job(job_id: UUID, light: bool = False):
         row = service().get(job_id)
         if light:
-            return {key: row[key] for key in ("data_version", "status")}
+            return {"data_version": row["data_version"], "status": service().job_summary(row)["status"]}
         return service().summary(row)
 
     @router.post("/{job_id}/{action}")

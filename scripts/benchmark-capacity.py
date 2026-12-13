@@ -156,7 +156,7 @@ def measure(client, app, sink, interface, options, report):
                         if row["status"] in ("paused", "interrupted", "completed"):
                             break
                         with db.read() as c:
-                            reclaimed = c.execute("SELECT COUNT(*) FROM storage_events WHERE reason='metadata_quota' AND created_at>=?", (report["started"],)).fetchone()[0]
+                            reclaimed = c.execute("SELECT COUNT(*) FROM storage_events WHERE reason IN ('metadata_quota','metadata_watermark') AND created_at>=?", (report["started"],)).fetchone()[0]
                             ledger = ledger_bytes(c)
                             active = active_page_bytes(c)
                         o = dict(at=round(elapsed, 2), pending=row["pending_segments"], published=row["processed_segments"],
@@ -205,10 +205,19 @@ def measure(client, app, sink, interface, options, report):
         ).fetchone()[0]
         report["errors"] = [r[0] for r in c.execute("SELECT error_code FROM captures WHERE monitor_id=? AND status='failed'",(jid,))]
         report["ledger"] = ledger_bytes(c)
-        report["reclaimed"] = c.execute("SELECT COUNT(*) FROM storage_events WHERE reason='metadata_quota' AND created_at>=?", (report["started"],)).fetchone()[0]
+        report["reclaimed"] = c.execute("SELECT COUNT(*) FROM storage_events WHERE reason IN ('metadata_quota','metadata_watermark') AND created_at>=?", (report["started"],)).fetchone()[0]
         report["coverage"] = [dict(r) for r in c.execute("""
             SELECT coverage_source,COUNT(*) AS segments,MIN(coverage_start) AS first,MAX(coverage_end) AS last
             FROM monitor_segments WHERE monitor_id=? GROUP BY coverage_source""", (jid,))]
+        report["unconfirmed_or_disjoint"] = c.execute("""
+            SELECT COUNT(*) FROM (
+                SELECT coverage_source,coverage_start,coverage_end,
+                       LAG(coverage_end) OVER (ORDER BY sequence) AS previous_end
+                FROM monitor_segments WHERE monitor_id=?
+            ) WHERE coverage_start IS NULL OR coverage_end IS NULL OR coverage_end<coverage_start
+              OR coverage_source NOT IN ('file_birthtime','file_observed')
+              OR (previous_end IS NOT NULL AND previous_end<>coverage_start)
+        """, (jid,)).fetchone()[0]
     options.output.with_suffix(".capture.json").write_text(json.dumps(report), encoding="utf-8")
     report.update(
         peak_pending=max((o["pending"] for o in observations), default=0),
@@ -296,6 +305,9 @@ def main():
         assert report["processed_packets"] == report["sent"] > 0
         assert not any(report[k] for k in ("failed_segments", "gaps", "lost_segments", "over_quota", "queue_pauses"))
         assert not any(report["sequence"][k] for k in ("missing", "duplicates", "unexpected", "missing_files"))
+        assert report["unconfirmed_or_disjoint"] == 0
+        assert len(report["runs"]) == 1 and report["pending_segments"] == 0
+        assert report["tool_statistics"]["dropped"] == 0
 
 
 if __name__ == "__main__":

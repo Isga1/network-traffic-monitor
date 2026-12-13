@@ -140,6 +140,8 @@ def test_quick_resume_keeps_segments_distinct_with_same_dumpcap_timestamp(
             client.post("/api/v1/monitor/jobs/" + job_id + "/resume").status_code == 200
         )
         second = wait(client, job_id)
+        assert first["tool_statistics"]["run_id"] != second["tool_statistics"]["run_id"]
+        assert second["tool_statistics"]["resume_gap_ms"] >= 0
         assert (
             second["processed_packets"] == 2
             and second["processed_segments"] == 2
@@ -215,6 +217,10 @@ def test_bounded_queue_pause_exactly_once_and_mutual_exclusion(
             and result["process_starts"] == 1
         )
         assert result["queue_pauses"] == 1
+        stats = result["tool_statistics"]
+        assert stats["run_id"] and not stats["available"] and stats["dropped"] is None
+        assert stats["process_exited_at"] <= stats["drained_at"] == result["stopped_at"]
+        assert stats["drain_ms"] >= 0 and stats["unregistered_at_stop"] <= stats["ring_files_at_stop"]
         assert result["lost_segments"] == result["failed_segments"] == 0
         assert result["performance"]["segments"] == 4
         assert {"receive", "queued", "decode", "stage", "lock_wait", "commit"} <= result["performance"]["stages"].keys()
@@ -344,3 +350,88 @@ def test_native_continuous_rotation_surpasses_timed_limit(tmp_path, tshark, rota
                 client.get("/api/v1/monitor/jobs/" + job_id).json()["processed_packets"]
                 == final["processed_packets"]
             )
+
+
+def test_replay_retries_a_deferred_calibration_without_losing_files(tmp_path, tshark, monkeypatch):
+    import threading
+    from backend.http_utils import APIError
+
+    settings = Settings(data_dir=tmp_path / "deferred", mode="agent", agent_token=TOKEN, tshark_path=tshark)
+    job_id = str(uuid4())
+    with TestClient(create_app(settings)) as client:
+        monitor = client.app.state.monitor
+        db = monitor.database
+        root = settings.data_dir / "rings" / job_id
+        root.mkdir()
+        source = root / "segment_001.pcapng"
+        write_pcap(source, [(1.0, frame(), None)])
+        with db.connect() as c:
+            c.execute("""INSERT INTO monitor_jobs(id,request_id,parameters,interface,profile,local_ips,
+                source_label,status,created_at) VALUES (?,?,'{}','lo','all','[]','','interrupted',?)""",
+                      (job_id, str(uuid4()), time.time()))
+            c.execute("""INSERT INTO monitor_segments(id,monitor_id,sequence,source_path,status,closed_at)
+                         VALUES (?,?,1,?,'writing',?)""",
+                      (str(uuid4()), job_id, "rings/" + job_id + "/missing.pcapng", time.time()))
+        reservation = monitor._settle_ring(job_id, root)
+        control = {"done": threading.Event(), "stop": threading.Event(), "reason": None}
+        monitor.controls[job_id] = control
+
+        def block(**kwargs):
+            raise APIError(409, "METADATA_CALIBRATING", "等待核算")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(monitor.storage, "require_metadata_baseline", block)
+            monitor._replay(job_id, root, reservation, control)
+            assert control["retry_at"] > time.monotonic()
+            assert source.exists()
+            assert not monitor._drained(job_id)
+            assert monitor.get(job_id)["lost_segments"] == 0
+        control["retry_at"] = 0
+        monitor.recovery_tick()
+        assert control["done"].wait(10)
+        assert monitor._drained(job_id)
+        row = monitor.get(job_id)
+        assert row["lost_segments"] == 1 and row["processed_packets"] == 1
+        assert row["process_starts"] == 0 and row["status"] == "interrupted"
+        assert not source.exists()
+        monitor._replay(job_id, root, reservation, control)
+        assert monitor.get(job_id)["lost_segments"] == 1
+
+
+def test_missing_notification_and_failed_restart_do_not_reuse_tool_counters(tmp_path, tshark, monkeypatch):
+    from pathlib import Path
+
+    monkeypatch.setattr("backend.monitor.capture_interfaces", lambda _: [{"name": "test0", "addresses": []}])
+    settings = Settings(data_dir=tmp_path / "lost", mode="agent", agent_token=TOKEN, tshark_path=tshark)
+
+    class Process:
+        returncode = 0
+
+        def __init__(self, argv, **kwargs):
+            base = Path(argv[argv.index("-w") + 1])
+            missing = base.with_name(base.stem + "_00001_20261211000000.pcapng")
+            self.stdout = io.StringIO(str(missing) + "\n")
+            kwargs["stderr"].write(b"Packets received/dropped on interface test0: 73/4\n")
+
+        def poll(self):
+            return 0
+
+    def unavailable(*args, **kwargs):
+        raise OSError("test launch error")
+
+    with TestClient(create_app(settings)) as client:
+        client.headers["Authorization"] = "Bearer " + TOKEN
+        monitor = client.app.state.monitor
+        monitor.process_factory = Process
+        job_id = client.post("/api/v1/monitor/jobs", json={"request_id": str(uuid4()), "interface": "test0"}).json()["job_id"]
+        previous = wait(client, job_id)
+        assert previous["pause_reason"] == "segment_missing"
+        assert previous["lost_segments"] == 1 and previous["failed_segments"] == 0
+        assert previous["tool_statistics"]["dropped"] == 4 and previous["tool_statistics"]["received"] == 73
+        assert monitor.controls[job_id]["done"].wait(5)
+        monitor.process_factory = unavailable
+        assert client.post("/api/v1/monitor/jobs/" + job_id + "/resume").status_code == 200
+        current = wait(client, job_id)
+        assert current["pause_reason"] == "process_failed" and current["tool_statistics"] is None
+        assert current["lost_segments"] == 1 and current["failed_segments"] == 0
+        assert sum(e["kind"] == "gap" and e["ended_at"] is None for e in current["events"]) == 1

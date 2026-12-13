@@ -15,6 +15,8 @@ from backend.main import create_app
     [
         ("interrupted", "service_restart", {"on_restart": True}, True),
         ("paused", "storage_pressure", {"on_pressure": True}, True),
+        ("paused", "process_failed", {"on_pressure": True}, False),
+        ("paused", "coverage_write_busy", {"on_pressure": True}, True),
         ("paused", "user_pause", {"on_pressure": True, "on_restart": True}, False),
         ("completed", "user_stop", {"on_pressure": True, "on_restart": True}, False),
         ("interrupted", "service_restart", {}, False),
@@ -95,3 +97,36 @@ def test_recovery_opt_in_hysteresis_backoff_and_manual_intent(
                     "SELECT * FROM monitor_events WHERE kind='auto_resume'"
                 ).fetchone()
                 assert event and event["ended_at"] >= event["started_at"]
+
+def test_auto_resume_breaks_health_streak_on_busy_writer_and_remaining_ring(tmp_path, tshark, monkeypatch):
+    settings = Settings(data_dir=tmp_path / "agent", mode="agent", tshark_path=tshark,
+                        agent_token="independent-test-recovery-token-123456")
+    with TestClient(create_app(settings)) as client:
+        monitor = client.app.state.monitor
+        job = str(uuid4())
+        calls = []
+        monkeypatch.setattr(monitor, "action", lambda *args: calls.append(args))
+        monkeypatch.setattr(monitor.storage, "disk", lambda: dict(safe=True, free_bytes=4 * 1024**3, free_ratio=.5))
+        with monitor.database.connect() as c:
+            c.execute("""INSERT INTO monitor_jobs(id,request_id,parameters,interface,profile,local_ips,
+                source_label,status,pause_reason,created_at,recovery_policy)
+                VALUES (?,?,'{}','lo','all','[]','','paused','queue_pressure',?,?)""",
+                      (job, str(uuid4()), time.time(), json.dumps({"on_pressure": True})))
+        root = settings.data_dir / "rings" / job
+        root.mkdir()
+        waiting = root / "pending.pcapng"
+        waiting.touch()
+        monitor.recovery_tick()
+        monitor.recovery_tick()
+        assert not calls
+        waiting.unlink()
+        monitor.recovery_tick()
+        with monitor.database.writer.lock:
+            started = time.monotonic()
+            monitor.recovery_tick()
+            assert time.monotonic() - started < 1
+        monitor.recovery_tick()
+        assert not calls
+        monitor.recovery_tick()
+        assert calls == [(job, "resume")]
+        assert monitor.storage.performance.summary()["capacity_counters"]["recovery.busy"] == 1

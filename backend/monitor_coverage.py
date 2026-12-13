@@ -9,6 +9,7 @@ import json
 import math
 import os
 import re
+import sqlite3
 import struct
 import threading
 import time
@@ -18,6 +19,7 @@ from uuid import uuid4
 
 from .http_utils import APIError, utc
 from .packet_api import packet_boundary
+from .sqlite_writer import busy
 
 
 def birthtime(path):
@@ -49,6 +51,10 @@ def birthtime(path):
     return None
 
 
+class CoverageBusy(RuntimeError):
+    """No heartbeat could be recorded within the capture safety budget."""
+
+
 class CoverageRecorder:
     """One record per file, never per idle second; independent of parser latency."""
 
@@ -60,6 +66,11 @@ class CoverageRecorder:
         self.seen = set()
         self.notified = set()
         self.last_tick = 0
+        self.busy_since = None
+        self.busy_count = 0
+        period = database.storage.settings.monitor_segment_seconds if hasattr(database, "storage") else 10
+        self.heartbeat = min(3, max(1, period / 3))
+        self.busy_budget = min(5, max(1, period / 2))
         self.finished = False
         with self.db.connect() as c:
             c.execute(
@@ -67,7 +78,7 @@ class CoverageRecorder:
                 (run_id, monitor_id, launched_at),
             )
 
-    def poll(self):
+    def poll(self, *, heartbeat=True):
         with self.lock:
             if self.finished:
                 return
@@ -97,7 +108,8 @@ class CoverageRecorder:
                 native = created is not None and self.launched_at <= created <= now
                 started = created if native else now
                 source = "file_birthtime" if native else "file_observed"
-                with self.db.connect() as c:
+                with self.db.connect(write_timeout=self.busy_budget) as c:
+                    c.execute("BEGIN IMMEDIATE")
                     if self.current:
                         previous_id, previous_start, _ = self.current
                         if started < previous_start:
@@ -111,6 +123,11 @@ class CoverageRecorder:
                                 "UPDATE monitor_segments SET coverage_end=? WHERE id=?",
                                 (started, previous_id),
                             )
+                    else:
+                        # Only the first observed file is evidence of a restart.
+                        c.execute("""UPDATE monitor_events SET ended_at=MAX(started_at,?)
+                            WHERE monitor_id=? AND kind='gap' AND ended_at IS NULL""",
+                                  (started, self.monitor_id))
                     sequence = c.execute(
                         "SELECT COALESCE(MAX(sequence),0)+1 FROM monitor_segments WHERE monitor_id=?",
                         (self.monitor_id,),
@@ -135,23 +152,37 @@ class CoverageRecorder:
                     )
                 self.current = (identifier, started, path.name)
                 self.seen.add(path.name)
+                self.last_tick = now
+                self.busy_since = None
             # A ring has bounded paths. Do not retain every filename for an
             # indefinitely running capture in Python memory.
             self.seen.intersection_update(
                 {p.name for p in paths} | ({self.current[2]} if self.current else set())
             )
             self.notified.intersection_update(self.seen)
-            if self.current and now - self.last_tick >= 1:
-                with self.db.connect() as c:
-                    c.execute(
-                        "UPDATE monitor_capture_runs SET observed_until=? WHERE id=?",
-                        (now, self.run_id),
-                    )
+            if heartbeat and self.current and now - self.last_tick >= self.heartbeat:
+                try:
+                    with self.db.connect(write_timeout=.05) as c:
+                        c.execute(
+                            "UPDATE monitor_capture_runs SET observed_until=? WHERE id=?",
+                            (now, self.run_id),
+                        )
+                except sqlite3.OperationalError as error:
+                    if not busy(error):
+                        raise
+                    self.busy_count += 1
+                    if self.busy_since is None:
+                        self.busy_since = time.monotonic()
+                    if time.monotonic() - self.busy_since >= self.busy_budget:
+                        raise CoverageBusy() from error
+                    # Leave observed_until unchanged and retry on the next poll.
+                    return
+                self.busy_since = None
                 self.last_tick = now
 
     def closed(self, path):
         with self.lock:
-            self.poll()
+            self.poll(heartbeat=False)
             relative = path.relative_to(self.root.parents[1]).as_posix()
             with self.db.connect() as c:
                 c.execute(
@@ -164,7 +195,7 @@ class CoverageRecorder:
         with self.lock:
             if self.finished:
                 return
-            self.poll()
+            self.poll(heartbeat=False)
             ended = time.time() if ended_at is None else ended_at
             with self.db.connect() as c:
                 if self.current:

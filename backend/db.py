@@ -319,6 +319,8 @@ CREATE INDEX IF NOT EXISTS monitor_segments_pending ON monitor_segments(monitor_
     WHERE status IN ('transferring','queued','analyzing');
 CREATE INDEX IF NOT EXISTS monitor_segments_capture ON monitor_segments(capture_id);
 CREATE INDEX IF NOT EXISTS monitor_segments_run_writing ON monitor_segments(capture_run_id) WHERE status='writing';
+CREATE INDEX IF NOT EXISTS monitor_run_pending ON monitor_segments(capture_run_id)
+    WHERE status IN ('writing','transferring','queued','analyzing');
 CREATE INDEX IF NOT EXISTS monitor_events_recent ON monitor_events(monitor_id,id DESC);
 CREATE INDEX IF NOT EXISTS alerts_retention ON alerts(created_at,id);
 CREATE INDEX IF NOT EXISTS alerts_windows ON alerts(window_start,window_end);
@@ -414,7 +416,7 @@ class Database:
         self.writer = Writer(self._open(shared=True))
 
     @contextmanager
-    def connect(self, *, reader=False):
+    def connect(self, *, reader=False, write_timeout=None):
         from .sqlite_writer import Session
 
         connection = self._open()
@@ -423,7 +425,7 @@ class Database:
                 if self.writer is None or reader:
                     yield connection
                 else:
-                    session = Session(connection, self.writer)
+                    session = Session(connection, self.writer, write_timeout)
                     try:
                         yield session
                         session.commit()

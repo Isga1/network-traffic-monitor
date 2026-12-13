@@ -74,7 +74,15 @@ test("P2.1 实时累计、暂停恢复及节点切换隔离", async ({ page }) =
     latest_closed_at: "2026-12-11T04:00:01Z",
     latest_analyzed_at: "2026-12-11T04:00:02Z",
     lag_seconds: state === "running" ? 5 : null,
-    tool_statistics: { available: false, received: null, dropped: null },
+    tool_statistics: state === "paused"
+      ? { run_id: "first-run", available: true, received: 12, dropped: 2,
+          process_exited_at: "2026-12-11T04:00:02Z", drain_ms: 375, pending_at_stop: 1 }
+      : { run_id: "ongoing-run", available: false, received: null, dropped: null },
+    performance: {
+      segments: 1, packets_per_second: null, capacity_counters: { "watermark.batches": 3 },
+      stages: { capacity_dbstat: { samples: 1, latest_ms: 0, p99_ms: 0, max_ms: 0 } },
+      background: { capacity_dbstat: { samples: 1, latest_ms: 12345, p99_ms: 12345, max_ms: 12345 } },
+    },
     events:
       state === "paused"
         ? [
@@ -197,8 +205,15 @@ test("P2.1 实时累计、暂停恢复及节点切换隔离", async ({ page }) =
     page.getByRole("button", { name: "恢复采集", exact: true }),
   ).toBeVisible();
   await expect(page.locator(".iteration-events")).toContainText("采集已暂停");
+  const performance = page.locator(".monitor-performance");
+  await performance.locator("summary").click();
+  await expect(performance).toContainText("排空 375 ms");
+  await expect(performance).toContainText("提前回收 3 批");
+  await expect(performance.getByRole("row").filter({ hasText: "入库 dbstat" })).not.toContainText("12345");
+  await expect(performance.getByRole("row").filter({ hasText: "后台 L2 dbstat" })).toContainText("12345");
   await page.getByRole("button", { name: "恢复采集", exact: true }).click();
   await expect(page.locator(".iteration-stats")).toContainText("启动 2 次");
+  await expect(performance).not.toContainText("排空 375 ms");
   await page.getByRole("button", { name: "停止监控", exact: true }).click();
   await expect(page.locator(".status-pill")).toHaveText("已停止");
   delay = true;

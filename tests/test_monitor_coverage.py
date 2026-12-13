@@ -484,3 +484,40 @@ def test_native_idle_rotation_and_pause_resume_share_workspace_curve(tmp_path, t
             assert shared == control and all(
                 p["state"] in ("zero", "gap") for p in shared
             ), shared
+
+
+def test_contended_heartbeat_is_bounded_and_never_advances_unwritten_coverage(client):
+    import sqlite3
+    from contextlib import closing
+    from backend.monitor_coverage import CoverageBusy
+
+    base = time.time() - 20
+    db, job = task(client, base)
+    root = client.app.state.settings.data_dir / "rings" / job
+    root.mkdir(parents=True)
+    recorder = CoverageRecorder(db, job, root, "segment", str(uuid4()), base)
+    (root / "segment_00001_20261211000000.pcapng").write_bytes(b"example")
+    recorder.poll()
+    with db.read() as r:
+        observed = r.execute("SELECT observed_until FROM monitor_capture_runs WHERE id=?", (recorder.run_id,)).fetchone()[0]
+    recorder.last_tick = 0
+    with closing(sqlite3.connect(db.path)) as other:
+        other.execute("BEGIN IMMEDIATE")
+        started = time.monotonic()
+        recorder.poll()
+        assert time.monotonic() - started < 1
+        assert recorder.busy_count == 1
+        assert other.execute("SELECT observed_until FROM monitor_capture_runs WHERE id=?", (recorder.run_id,)).fetchone()[0] == observed
+        recorder.busy_since -= recorder.busy_budget
+        with pytest.raises(CoverageBusy):
+            recorder.poll()
+        other.rollback()
+    with db.connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        assert c.execute("PRAGMA busy_timeout").fetchone()[0] == 30000
+    recorder.poll()
+    assert recorder.busy_since is None
+    assert recorder.last_tick > observed
+    recorder.finish(False)
+    with db.read() as r:
+        assert r.execute("SELECT coverage_source FROM monitor_segments WHERE capture_run_id=?", (recorder.run_id,)).fetchone()[0] == "unconfirmed"
