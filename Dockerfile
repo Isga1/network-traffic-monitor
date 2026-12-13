@@ -17,7 +17,7 @@ COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 COPY VERSION ./VERSION
 COPY backend ./backend
-COPY scripts/build-agent-release.py scripts/install-agent.sh scripts/bootstrap-agent.sh scripts/uninstall-agent.sh scripts/monitor-agent.service ./scripts/
+COPY scripts/build-agent-release.py scripts/deployment.py scripts/install-agent.sh scripts/bootstrap-agent.sh scripts/uninstall-agent.sh scripts/monitor-agent.service ./scripts/
 RUN python scripts/build-agent-release.py --output /app/artifacts/releases
 COPY --from=frontend /build/dist ./frontend/dist
 RUN useradd --uid 10001 --create-home monitor \

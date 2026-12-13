@@ -11,6 +11,7 @@ WorkingDirectory=/opt/monitor-panel/current
 EnvironmentFile=/etc/monitor-panel/panel.env
 Environment=PYTHONDONTWRITEBYTECODE=1
 RuntimeDirectory=monitor-panel
+Environment=MONITOR_READY_DIR=/run/monitor-panel
 ExecStart=/opt/monitor-panel/current/.venv/bin/python -m uvicorn backend.main:app --host 127.0.0.1 --port 8765 --workers 1 --timeout-graceful-shutdown 330 --ws-max-size 33570816
 Restart=on-failure
 RestartSec=5

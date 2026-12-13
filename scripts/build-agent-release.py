@@ -24,6 +24,7 @@ def build(destination):
     }
     for name in (
         "requirements.txt",
+        "scripts/deployment.py",
         "scripts/install-agent.sh",
         "scripts/bootstrap-agent.sh",
         "scripts/uninstall-agent.sh",

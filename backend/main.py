@@ -6,6 +6,7 @@ import math
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime
+import os
 from pathlib import Path
 from typing import Literal
 from uuid import UUID, uuid4
@@ -194,6 +195,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         recoveries = asyncio.create_task(recovery_loop())
         try:
+            runtime = os.getenv("MONITOR_READY_DIR")
+            if runtime:
+                (Path(runtime) / "ready").write_text(f"{os.getpid()} {VERSION}", encoding="ascii")
             yield
         finally:
             cleanup.cancel()

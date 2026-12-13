@@ -13,6 +13,7 @@ EnvironmentFile=/etc/monitor-agent/agent.env
 EnvironmentFile=-/etc/monitor-agent/credentials/token.env
 Environment=PYTHONDONTWRITEBYTECODE=1
 RuntimeDirectory=monitor-agent
+Environment=MONITOR_READY_DIR=/run/monitor-agent
 ExecStart=/opt/monitor-agent/current/.venv/bin/python -m backend.agent_daemon
 Restart=on-failure
 RestartSec=5

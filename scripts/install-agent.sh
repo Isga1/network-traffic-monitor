@@ -142,16 +142,8 @@ PY
 chown root:monitor-agent /etc/monitor-agent/agent.env
 if [[ -n $CA_FILE ]]; then install -o root -g monitor-agent -m 0640 "$CA_FILE" /etc/monitor-agent/panel-ca.pem; fi
 else
-  # Finish preparing the new environment before interrupting the old service.
-  systemctl stop monitor-agent.service
-  python3 - <<'PY'
-import sqlite3,time
-from pathlib import Path
-path=Path('/var/lib/monitor-agent/monitor.sqlite3')
-if path.exists():
-    with sqlite3.connect(path) as source,sqlite3.connect(str(path)+'.pre-@VERSION@-'+str(int(time.time()))+'.bak') as target:source.backup(target)
-PY
-  chown monitor-agent:monitor-agent /var/lib/monitor-agent/*.bak 2>/dev/null || true
+  python3 "$WORK/scripts/deployment.py" agent upgrade "$RELEASE" "$WORK/scripts/monitor-agent.service"
+  exit 0
 fi
 ln -s "$RELEASE" /opt/monitor-agent/current.new
 mv -Tf /opt/monitor-agent/current.new /opt/monitor-agent/current
@@ -159,7 +151,7 @@ install -m 0644 "$WORK/scripts/monitor-agent.service" /etc/systemd/system/monito
 systemctl daemon-reload
 systemctl enable monitor-agent.service
 systemctl restart monitor-agent.service
-sleep 2
+python3 "$WORK/scripts/deployment.py" agent health "$RELEASE"
 systemctl is-active --quiet monitor-agent.service || fail 'Service failed. Inspect: journalctl -u monitor-agent -n 50 (credentials are never logged).'
 echo 'Agent installed: @VERSION@. WSS enrollments open no Agent listening port. Check the online state and version in Panel.'
 echo 'Update: copy the versioned update command from Panel. Uninstall (keep data): sudo /opt/monitor-agent/uninstall-agent.sh'
