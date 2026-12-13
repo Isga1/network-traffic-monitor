@@ -138,7 +138,33 @@ unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME WIRESHARK_CONFIG_DIR
 runuser -u monitor-agent -- /usr/bin/dumpcap -D >/dev/null || fail 'dumpcap cannot enumerate interfaces. Check file capabilities, wireshark group and host capture restrictions.'
 runuser -u monitor-agent -- /usr/bin/tshark -v >/dev/null
 PROBE=$(runuser -u monitor-agent -- mktemp /var/lib/monitor-agent/captures/.install-probe.XXXXXX)
-runuser -u monitor-agent -- /usr/bin/dumpcap -q -i lo -f 'udp and port 9' -a duration:1 -w "$PROBE" >/dev/null 2>&1 || fail 'Low-privilege capture failed; check capabilities and host capture policy.'
+# Some systemd versions force NoNewPrivs when applying seccomp as a
+# service user. Only adapt the candidate unit after reproducing that case.
+probe_unit() {
+  local -a properties=()
+  local line
+  while IFS= read -r line; do
+    case "$line" in
+      User=*|Group=*|SupplementaryGroups=*|CapabilityBoundingSet=*|NoNewPrivileges=*|Restrict*=*|LockPersonality=*|Protect*=*|PrivateTmp=*|ReadWritePaths=*)
+        properties+=(-p "$line");;
+    esac
+  done < "$WORK/scripts/monitor-agent.service"
+  systemd-run --quiet --wait --pipe --collect "${properties[@]}" "$@"
+}
+probe_capture() {
+  probe_unit /usr/bin/dumpcap -q -i lo -f 'udp and port 9' -a duration:1 -w "$PROBE"
+}
+if ! probe_capture 2>"$WORK/probe.log"; then
+  if grep -qi 'permission' "$WORK/probe.log" && probe_unit /usr/bin/grep -Eq '^NoNewPrivs:[[:space:]]+1$' /proc/self/status; then
+    echo 'systemd forced NoNewPrivs. Testing Agent without RestrictSUIDSGID, RestrictAddressFamilies and LockPersonality.' >&2
+    sed -i -E '/^(RestrictSUIDSGID|RestrictAddressFamilies|LockPersonality)=/d' "$WORK/scripts/monitor-agent.service"
+    probe_capture || { rm -f -- "$PROBE"; fail 'Service capture failed with file capabilities.'; }
+  else
+    cat "$WORK/probe.log" >&2
+    rm -f -- "$PROBE"
+    fail 'Low-privilege service capture failed; check capabilities and host capture policy.'
+  fi
+fi
 if ! runuser -u monitor-agent -- /usr/bin/tshark -n -r "$PROBE" -T fields -e frame.number >/dev/null; then
   rm -f -- "$PROBE"
   fail 'TShark cannot read service-owned PCAPNG. Review the AppArmor local include and file permissions.'

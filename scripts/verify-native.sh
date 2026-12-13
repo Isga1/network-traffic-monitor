@@ -9,7 +9,11 @@ for role in panel agent; do
   done
 done
 W=$(mktemp -d)
-trap 'rm -rf -- "$W"' EXIT
+cleanup() {
+  if [[ -n ${proxy:-} ]]; then kill "$proxy" 2>/dev/null || true; fi
+  rm -rf -- "$W"
+}
+trap cleanup EXIT
 case $(uname -m) in x86_64) ARCH=amd64;; aarch64) ARCH=arm64;; *) exit 2;; esac
 checker=$(realpath "$(dirname "$0")/verify-upgrade.py")
 cd "${2:?expected release directory}"
@@ -18,13 +22,25 @@ panel=(monitor-panel-*.tar.gz)
 agent=(monitor-agent-*-linux-"$ARCH".tar.gz)
 [[ ${#agent[@]} == 1 && ${#panel[@]} == 1 ]]
 origin=http://127.0.0.1:8765
+external=https://127.0.0.1:18765
 deploy() {
   local role=$1 file=$2
   shift 2
-  bash install.sh --role "$role" --package "$file" --sha256 "$(cut -d' ' -f1 "$file.sha256")" --panel "$origin" "$@"
+  bash install.sh --role "$role" --package "$file" --sha256 "$(cut -d' ' -f1 "$file.sha256")" --panel "$external" "$@"
 }
 python3 -c 'import secrets;print(secrets.token_urlsafe(32))' > "$W/password"
 deploy panel "$panel" --password-file "$W/password"
+# Loopback-only TLS terminator. Only the test Agent trusts this temporary certificate.
+DEBIAN_FRONTEND=noninteractive apt-get install -y -qq socat openssl >/dev/null
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
+  -addext 'subjectAltName=IP:127.0.0.1' -keyout "$W/key.pem" -out "$W/ca.pem" 2>/dev/null
+socat "OPENSSL-LISTEN:18765,bind=127.0.0.1,reuseaddr,fork,cert=$W/ca.pem,key=$W/key.pem,verify=0" TCP:127.0.0.1:8765 &
+proxy=$!
+for _ in {1..20}; do
+  kill -0 "$proxy"
+  openssl s_client -connect 127.0.0.1:18765 -verify_ip 127.0.0.1 -verify_return_error -CAfile "$W/ca.pem" </dev/null >/dev/null 2>&1 && break
+  sleep .2
+done
 python3 - "$W" "$origin" <<'PY'
 import http.cookiejar, json, sys, urllib.request
 from pathlib import Path
@@ -42,11 +58,12 @@ if [[ -n ${3:-} ]]; then
   (cd "$previous" && sha256sum -c monitor-agent-0.7.10.tar.gz.sha256)
   legacy=$previous/monitor-agent-0.7.10.tar.gz
   tar xzf "$legacy" -C "$W" scripts/install-agent.sh
-  bash "$W/scripts/install-agent.sh" --package "$legacy" --sha256 "$(cut -d' ' -f1 "$legacy.sha256")" --panel "$origin" --enrollment-file "$W/token"
+  bash "$W/scripts/install-agent.sh" --package "$legacy" --sha256 "$(cut -d' ' -f1 "$legacy.sha256")" --panel "$external" --ca-file "$W/ca.pem" --enrollment-file "$W/token"
   test "$(cat /opt/monitor-agent/current/VERSION)" = 0.7.10
 else
-  deploy agent "$agent" --enrollment-file "$W/token"
+  deploy agent "$agent" --ca-file "$W/ca.pem" --enrollment-file "$W/token"
 fi
+grep -Fxq 'AGENT_PANEL_URL=wss://127.0.0.1:18765' /etc/monitor-agent/agent.env
 cat >> /etc/monitor-agent/agent.env <<'PROFILE'
 CAPTURE_INTERFACES='["lo"]'
 CAPTURE_PROFILES='{"compat":"udp and dst port 38917"}'
@@ -74,7 +91,16 @@ verify_connection
 python3 "$checker" "$W" capture
 deploy agent "$agent" --upgrade
 verify_connection
+pid=$(systemctl show monitor-agent -p MainPID --value)
+grep -Eq '^CapEff:[[:space:]]+0+$' "/proc/$pid/status"
+test "$(ps -p "$pid" -o user:32= | xargs)" = monitor-agent
 python3 "$checker" "$W" verify
+systemctl restart monitor-panel
+python3 /opt/monitor-panel/deployment.py panel health "$(readlink -f /opt/monitor-panel/current)"
+verify_connection
+python3 "$checker" "$W" verify
+echo 'Verified WSS reconnection after Panel restart'
+python3 "$checker" "$W" capture
 
 # Exercise the production switch with synthetic version IDs on this throwaway
 # runner. Do not label these fixtures as actual historical releases.
