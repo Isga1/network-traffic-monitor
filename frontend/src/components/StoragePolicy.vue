@@ -8,6 +8,7 @@ interface Policy {
   truncated_days: number;
   truncate_bytes: number;
   metadata_days: number;
+  flow_days?: number | null;
   metadata_quota_bytes: number;
   seconds_days: number;
   minutes_days: number;
@@ -20,6 +21,9 @@ interface Status {
     reserved_bytes: number;
     accounted_bytes: number;
     metadata_bytes: number | null;
+    flow_bytes?: number | null;
+    packet_bytes?: number | null;
+    retained_spans?: Record<string, [string | null, string | null, number]>;
     metadata_accounting?: string;
     aggregate_bytes: number | null;
     protected_bytes: number;
@@ -250,6 +254,16 @@ onUnmounted(() => {
         ><span>其中异常保护 {{ bytes(status.usage.protected_bytes) }}</span
         ><span>待完成文件操作 {{ status.pending_operations }}</span>
       </div>
+      <div v-if="status.usage.retained_spans" class="iteration-layers">
+        <span v-for="(span,key) in status.usage.retained_spans" :key="key">
+          {{ key === 'packets' ? '逐包索引' : '会话' }}
+          {{ (key === 'packets' ? status.usage.packet_bytes : status.usage.flow_bytes) == null ? '分项未知' :
+            bytes((key === 'packets' ? status.usage.packet_bytes : status.usage.flow_bytes)!) }}
+          · {{ span[2] }} 批次
+          <template v-if="span[0] && span[1]"> · {{date(span[0])}} 至 {{date(span[1])}}</template>
+        </span>
+        <span>含相关索引，跨度可能不连续。共享 L2 硬配额，压力下优先回收逐包。</span>
+      </div>
       <p v-if="status.capacity" class="muted" role="status">
         容量统计 · {{ capacityLabels[status.capacity.state] }}
         <template v-if="status.capacity.measured_at"> · {{ date(status.capacity.measured_at) }}</template>
@@ -320,13 +334,20 @@ onUnmounted(() => {
             required
         /></label>
         <label
-          >L2 元数据（天）<input
+          >L2a 逐包索引（天）<input
             v-model.number="form.metadata_days"
             aria-label="元数据保留天数"
             type="number"
             min="1"
             max="90"
             required
+        /></label>
+        <label
+          v-if="'flow_days' in form"
+          >L2b 会话（天）<input
+            :value="form.flow_days ?? ''" :placeholder="'跟随逐包 ' + form.metadata_days"
+            type="number" :min="form.metadata_days" max="365" aria-label="会话保留天数"
+            @input="form.flow_days = Number(($event.target as HTMLInputElement).value) || null"
         /></label>
         <label
           >元数据配额（MiB）<input

@@ -55,7 +55,7 @@ def create_packet_router(settings: Settings, database: Database, completed_captu
         if not capture['metadata_available']:
             raise APIError(410,'PACKET_METADATA_EXPIRED','逐包元数据已回收，保留的聚合仍可查询')
         if capture['packet_index_status']=='unavailable':
-            raise APIError(410,'RAW_CAPTURE_EXPIRED','原包和逐包索引已手动清理，流与聚合仍可查询')
+            raise APIError(410,'RAW_CAPTURE_EXPIRED','逐包索引已回收或清理，仍可查看保留的会话与聚合')
         if capture["packet_index_status"] == "failed":
             raise APIError(503, "PACKET_INDEX_FAILED", capture["packet_index_error"] or "逐包索引建立失败，请重新导入")
         if capture["packet_index_status"] != "ready":

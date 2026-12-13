@@ -2074,6 +2074,7 @@ onUnmounted(() => {
                       累计 {{ number(item.total_packet_count) }} 包 · {{ bytes(item.total_byte_count) }}
                       <template v-if="item.retained">
                         <small>逐包留存 {{ number(item.retained.packet_index_packets) }} 包 · {{ bytes(item.retained.packet_index_frame_bytes) }} 帧字节</small>
+                        <small v-if="item.retained.flow_only_segments">有会话无逐包 {{ number(item.retained.flow_only_segments) }} 段</small>
                         <small v-if="item.retained.aggregate_only_segments || item.retained.unavailable_statistics_segments">
                           <template v-if="item.retained.aggregate_only_segments">仅聚合 {{ number(item.retained.aggregate_only_segments) }} 段</template>
                           <template v-if="item.retained.aggregate_only_segments && item.retained.unavailable_statistics_segments"> · </template>

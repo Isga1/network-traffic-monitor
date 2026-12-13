@@ -59,7 +59,7 @@ class MonitorScope:
                 args,
             ).fetchall()
         self.retention_version = Window.revision(tuple(
-            (s["id"], s["capture_id"], s["grains"], metadata_ready(s)) for s in self.segments
+            (s["id"], s["capture_id"], s["grains"], s["metadata_available"], s["packet_index_status"], s["raw_layer"], bool(s["raw_path"])) for s in self.segments
         ))
 
     def reader(self):

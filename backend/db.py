@@ -311,6 +311,10 @@ CREATE INDEX IF NOT EXISTS storage_events_reason ON storage_events(reason,captur
 CREATE INDEX IF NOT EXISTS capture_removals_pending ON capture_removals(capture_id) WHERE state='pending';
 CREATE INDEX IF NOT EXISTS captures_unpublished_raw ON captures(raw_path)
     WHERE status IN ('queued','analyzing') AND raw_path IS NOT NULL;
+CREATE INDEX IF NOT EXISTS captures_retire_packets ON captures(COALESCE(completed_at,created_at),id)
+    WHERE status='completed' AND metadata_available=1 AND packet_index_status!='indexing' AND packet_index_status!='unavailable';
+CREATE INDEX IF NOT EXISTS captures_retire_flows ON captures(COALESCE(completed_at,created_at),id)
+    WHERE status='completed' AND metadata_available=1 AND packet_index_status='unavailable';
 CREATE INDEX IF NOT EXISTS capture_jobs_active_raw ON capture_jobs(capture_id)
     WHERE status IN ('queued','capturing');
 CREATE INDEX IF NOT EXISTS captures_retention_metadata ON captures(COALESCE(completed_at,created_at),id)

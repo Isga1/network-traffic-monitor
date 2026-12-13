@@ -46,8 +46,11 @@ def monitor_summary(job, storage):
         "segments", "packet_index_segments", "packet_index_packets", "packet_index_frame_bytes",
         "full_raw_segments", "truncated_raw_segments", "raw_file_bytes", "aggregate_only_segments",
     )}
+    flow_only = storage["flow_only_segments"] if storage else 0
+    if flow_only:
+        retained["flow_only_segments"] = flow_only
     indexed = retained["packet_index_segments"]
-    retained["unavailable_statistics_segments"] = retained["segments"] - indexed - retained["aggregate_only_segments"]
+    retained["unavailable_statistics_segments"] = retained["segments"] - indexed - flow_only - retained["aggregate_only_segments"]
     complete_index = indexed > 0 and indexed == retained["segments"]
     full, truncated = retained["full_raw_segments"], retained["truncated_raw_segments"]
     if indexed:
@@ -121,7 +124,7 @@ def monitor_summaries(connection, ids):
                    COALESCE(s.coverage_start,s.start_time) AS starts,
                    COALESCE(s.coverage_end,s.end_time) AS ends,
                    CASE WHEN c.raw_path IS NOT NULL THEN COALESCE(c.raw_layer,'L0') END AS raw_layer,
-                   COALESCE(c.metadata_available=1 AND c.packet_index_status='ready',0) AS indexed,
+                   COALESCE(c.metadata_available=1 AND c.packet_index_status='ready',0) AS indexed, c.metadata_available AS has_flows,
                    c.alert_count
             FROM monitor_segments s LEFT JOIN captures c ON c.id=s.capture_id
             WHERE s.status='completed' AND s.monitor_id IN ({placeholders})
@@ -133,7 +136,8 @@ def monitor_summaries(connection, ids):
                COUNT(*) FILTER (WHERE raw_layer='L0') AS full_raw_segments,
                COUNT(*) FILTER (WHERE raw_layer='L1') AS truncated_raw_segments,
                COALESCE(SUM((SELECT SUM(size) FROM storage_assets a WHERE a.capture_id=segments.capture_id)),0) AS raw_file_bytes,
-               COUNT(*) FILTER (WHERE NOT indexed AND EXISTS(
+               COUNT(*) FILTER (WHERE NOT indexed AND has_flows) AS flow_only_segments,
+               COUNT(*) FILTER (WHERE NOT indexed AND NOT COALESCE(has_flows,0) AND EXISTS(
                    SELECT 1 FROM monitor_statistics m WHERE m.segment_id=segments.id
                )) AS aggregate_only_segments,
                COALESCE(SUM(alert_count),0) AS alert_count

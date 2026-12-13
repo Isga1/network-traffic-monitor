@@ -87,6 +87,7 @@ class MonitorHistoryRetention(BaseModel):
     full_raw_segments: int
     truncated_raw_segments: int
     raw_file_bytes: int
+    flow_only_segments: int = 0
     aggregate_only_segments: int
     unavailable_statistics_segments: int
 

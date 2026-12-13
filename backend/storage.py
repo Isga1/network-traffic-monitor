@@ -35,6 +35,7 @@ class StoragePolicy(BaseModel):
     full_hours: int = Field(default=24, ge=1, le=168)
     truncated_days: int = Field(default=7, ge=1, le=30)
     truncate_bytes: int = Field(default=256, ge=64, le=2048)
+    flow_days: int | None = Field(default=None, ge=1, le=365)
     metadata_days: int = Field(default=30, ge=1, le=90)
     metadata_quota_bytes: int = Field(default=512 * MIB, ge=MIB, le=2 * GIB)
     seconds_days: int = Field(default=7, ge=1, le=30)
@@ -48,6 +49,8 @@ class StoragePolicy(BaseModel):
             or self.truncated_days > self.metadata_days
         ):
             raise ValueError("完整、截断与元数据保留目标必须按层递增")
+        if self.flow_days is not None and self.flow_days < self.metadata_days:
+            raise ValueError("会话留存不能短于逐包索引留存")
         if not self.seconds_days <= self.minutes_days <= self.hours_days:
             raise ValueError("秒、分、小时保留目标必须按层递增")
         return self
@@ -569,6 +572,14 @@ class StorageManager:
                 if row["balance"] is None:
                     return  # Invalidated during calibration. Keep the last good snapshot stale.
                 measured_at = time.time()
+                # Same read snapshot as the shared ledger. Only the smaller flow trees
+                # are measured, and only during a scheduled background refresh.
+                flow_bytes = table_bytes(connection, ("flows",)) if row["exact"] and self.dbstat_available else None
+                spans = {}
+                for key, condition in (("packets", "packet_index_status='ready'"), ("flows", "metadata_available=1")):
+                    span = connection.execute(f"""SELECT MIN(start_time),MAX(end_time),COUNT(*) FROM captures
+                        WHERE status='completed' AND {condition}""").fetchone()
+                    spans[key] = [utc(span[0]), utc(span[1]), span[2]]
                 with timing.measure("l3"):
                     started = time.monotonic()
                     if self.dbstat_available:
@@ -578,7 +589,7 @@ class StorageManager:
                         aggregate = active_page_bytes(connection)
                     self.performance.record("l3_sample", started)
             snapshot = CapacitySnapshot(row["balance"], aggregate, measured_at, timing.durations["l2"],
-                                        timing.durations["l3"], version(row), row["measured_at"], bool(row["exact"]))
+                                        timing.durations["l3"], version(row), row["measured_at"], bool(row["exact"]), flow_bytes, spans)
         except Exception as error:
             logger.warning("Storage capacity sample failed", exc_info=True)
             if isinstance(error, APIError):
@@ -657,6 +668,9 @@ class StorageManager:
             "usage": {
                 **usage,
                 "metadata_bytes": metadata_bytes,
+                "flow_bytes": snapshot.flow_bytes if snapshot else None,
+                "packet_bytes": metadata_bytes - snapshot.flow_bytes if snapshot and snapshot.flow_bytes is not None else None,
+                "retained_spans": snapshot.spans if snapshot else None,
                 "metadata_accounting": "table_pages" if self.dbstat_available else "l2_allocation_upper_bound",
                 "aggregate_bytes": aggregate_bytes,
                 "protected_bytes": assets.pop("protected_bytes"),
@@ -1259,23 +1273,33 @@ class StorageManager:
         if reserve_bytes and not pressure:
             return used is not None
         with self.database.read() as reader:
-            candidates = reader.execute("""
-                SELECT id,COALESCE(completed_at,created_at) AS expiry_base FROM captures
-                WHERE status='completed' AND metadata_available=1 AND packet_index_status!='indexing'
-                    AND COALESCE(completed_at,created_at)<=?
-                ORDER BY COALESCE(completed_at,created_at),id LIMIT 32
-            """, (now if pressure else cutoff,)).fetchall()
-        for capture in candidates:
+            flow_cutoff = now - (policy.flow_days or policy.metadata_days) * 86400
+            # Distinct partial indexes avoid walking a long flow-only prefix on each publication.
+            candidates = []
+            for layer, condition, threshold in (
+                ("packets", "packet_index_status!='unavailable'", cutoff),
+                ("flows", "packet_index_status='unavailable'", flow_cutoff),
+            ):
+                rows = reader.execute(f"""
+                    SELECT id,COALESCE(completed_at,created_at) AS expiry_base FROM captures
+                    WHERE status='completed' AND metadata_available=1 AND packet_index_status!='indexing'
+                        AND {condition} AND COALESCE(completed_at,created_at)<=?
+                    ORDER BY COALESCE(completed_at,created_at),id LIMIT 32
+                """, (now if pressure else threshold,)).fetchall()
+                candidates.extend((r, layer, r["expiry_base"] <= threshold) for r in rows)
+            # Due first, then packet indexes. Both budgets may borrow the full
+            # remaining shared quota. Never evict flows with a live packet index.
+            candidates.sort(key=lambda item: (not item[2], item[1] == "flows", item[0]["expiry_base"]))
+        for capture, layer, expired in candidates[:32]:
             if deadline is not None and time.monotonic() >= deadline:
                 return False
-            expired = capture["expiry_base"] <= cutoff
             if not expired and not pressure:
                 break
             started = time.monotonic()
             reason = "metadata_watermark" if forecast_run else "metadata_quota"
             amount = self._retire_packet_metadata(
-                capture["id"], policy_at, cutoff if expired else now,
-                "metadata_retention" if expired else reason, limit, forecast_run,
+                capture["id"], policy_at, (cutoff if layer == "packets" else flow_cutoff) if expired else now,
+                "metadata_retention" if expired else reason, limit, forecast_run, layer, flow_cutoff,
             )
             if amount is None:
                 continue
@@ -1296,7 +1320,7 @@ class StorageManager:
                 pressure = used > limit
         return used is not None and used <= limit
 
-    def _retire_packet_metadata(self, capture_id, policy_at, cutoff, reason, limit, forecast_run):
+    def _retire_packet_metadata(self, capture_id, policy_at, cutoff, reason, limit, forecast_run, layer, flow_cutoff):
         with self.database.raw_lock:
             if self.database.raw_readers.get(capture_id):
                 return None
@@ -1307,25 +1331,39 @@ class StorageManager:
                     return None
                 if reason == "metadata_watermark" and not self._running(connection, forecast_run):
                     return None
-                if not connection.execute("""
-                    UPDATE captures SET metadata_available=0,packet_index_status='unavailable'
-                    WHERE id=? AND status='completed' AND metadata_available=1
+                current = connection.execute("""
+                    SELECT packet_index_status,COALESCE(completed_at,created_at) AS stamp
+                    FROM captures WHERE id=? AND status='completed' AND metadata_available=1
                     AND packet_index_status!='indexing' AND COALESCE(completed_at,created_at)<=?
                     AND (SELECT updated_at FROM storage_policy WHERE id=1)=?
-                """, (capture_id, cutoff, policy_at)).rowcount:
+                """, (capture_id, cutoff, policy_at)).fetchone()
+                if not current or (current["packet_index_status"] == "unavailable") != (layer == "flows"):
                     return None
-                with metadata_write(connection):
-                    connection.execute("DELETE FROM packets WHERE capture_id=?", (capture_id,))
-                    connection.execute("DELETE FROM flows WHERE capture_id=?", (capture_id,))
+                remove_flows = layer == "flows" or current["stamp"] <= flow_cutoff
+                if layer == "packets":
+                    with metadata_write(connection):
+                        connection.execute("DELETE FROM packets WHERE capture_id=?", (capture_id,))
+                    connection.execute("UPDATE captures SET packet_index_status='unavailable' WHERE id=?", (capture_id,))
+                    if not connection.execute("SELECT 1 FROM flows WHERE capture_id=? LIMIT 1", (capture_id,)).fetchone():
+                        connection.execute("UPDATE captures SET metadata_available=0 WHERE id=?", (capture_id,))
+                        remove_flows = False
+                if remove_flows:
+                    # Fail closed even on inconsistent legacy cross-capture references.
+                    if connection.execute("""SELECT 1 FROM flows f JOIN packets p ON p.flow_id=f.id
+                        WHERE f.capture_id=? LIMIT 1""", (capture_id,)).fetchone():
+                        raise RuntimeError("会话仍有逐包引用，拒绝级联删除")
+                    with metadata_write(connection):
+                        connection.execute("DELETE FROM flows WHERE capture_id=?", (capture_id,))
+                    connection.execute("UPDATE captures SET metadata_available=0 WHERE id=?", (capture_id,))
                 after = ledger_bytes(connection)
                 released = max(0, before - after) if before is not None and after is not None else 0
-                message = "逐包元数据与流记录已回收，聚合按各层目标保留"
-                if reason == "metadata_watermark":
-                    message = f"触顶后为待发布分段提前回收，L2 从 {before} 到 {after} 字节，目标 {limit} 字节"
+                label = "会话" if layer == "flows" else ("逐包与到期会话" if remove_flows else "逐包索引")
+                message = f"{label}已回收，L2 从 {before} 到 {after} 字节，目标 {limit} 字节"
+                event_layer = "L2b" if layer == "flows" else ("L2" if remove_flows else "L2a")
                 connection.execute("""
                     INSERT INTO storage_events (capture_id,layer,reason,byte_count,message,created_at)
-                    VALUES (?,'L2',?,?,?,?)
-                """, (capture_id, reason, released, message, time.time()))
+                    VALUES (?,?,?,?,?,?)
+                """, (capture_id, event_layer, reason, released, message, time.time()))
                 return released
 
     def _expire_rollups(self):

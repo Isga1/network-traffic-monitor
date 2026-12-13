@@ -27,3 +27,33 @@ def test_retention_intervals_are_independent_of_plot_and_filter_counts():
     scope.segments[0]["coverage_source"] = "unconfirmed"
     assert participation(scope,"packets",lambda r:True)["unknown_count"] == 1
     assert merge([(1, 2),(3, 4),(2, 3)]) == [[1,4]]
+
+def test_packet_expiry_precedes_flow_expiry_and_keeps_leases(client, tmp_path):
+    import time
+    from test_workspace import session
+    from backend.storage_capacity import ledger_bytes, table_bytes
+    job, ids = session(client, tmp_path)
+    store, db = client.app.state.storage, client.app.state.database
+    policy = store.policy().model_dump()
+    assert client.put("/api/v1/storage", json={**policy,"flow_days":29}).status_code == 422
+    assert client.put("/api/v1/storage", json={**policy,"flow_days":60}).status_code == 200
+    with db.connect() as c:
+        c.execute("UPDATE captures SET completed_at=? WHERE monitor_id=?", (time.time()-31*86400,job))
+    store._balance("maintenance")
+    with db.file_lease(ids[1]):
+        store.expire_metadata()
+    with db.read() as c:
+        assert c.execute("SELECT COUNT(*) FROM packets WHERE capture_id=?", (ids[0],)).fetchone()[0] == 0
+        assert c.execute("SELECT COUNT(*) FROM packets WHERE capture_id=?", (ids[1],)).fetchone()[0] == 2
+        assert c.execute("SELECT COUNT(*) FROM flows").fetchone()[0] == 2
+        assert c.execute("SELECT layer FROM storage_events WHERE reason='metadata_retention'").fetchone()[0] == "L2a"
+        if store.dbstat_available:
+            assert table_bytes(c) == ledger_bytes(c)
+    with db.connect() as c:
+        c.execute("UPDATE captures SET completed_at=? WHERE id=?", (time.time()-61*86400,ids[0]))
+    store.expire_metadata()
+    with db.read() as c:
+        assert not c.execute("SELECT 1 FROM flows WHERE capture_id=?", (ids[0],)).fetchone()
+        assert c.execute("SELECT 1 FROM flows WHERE capture_id=?", (ids[1],)).fetchone()
+        assert not c.execute("PRAGMA foreign_key_check").fetchall()
+        assert c.execute("SELECT 1 FROM storage_events WHERE layer='L2b'").fetchone()

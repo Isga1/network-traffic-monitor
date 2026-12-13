@@ -121,6 +121,7 @@ export interface HistoryCapture extends Omit<Capture, "analyzed_packet_count" | 
     full_raw_segments: number;
     truncated_raw_segments: number;
     raw_file_bytes: number;
+    flow_only_segments?: number;
     aggregate_only_segments: number;
     unavailable_statistics_segments: number;
   };

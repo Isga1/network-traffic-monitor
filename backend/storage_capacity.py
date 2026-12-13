@@ -202,3 +202,5 @@ class CapacitySnapshot:
     version: tuple
     metadata_at: float
     exact: bool
+    flow_bytes: int | None = None
+    spans: dict | None = None
