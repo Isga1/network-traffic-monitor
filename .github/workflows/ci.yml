@@ -1,0 +1,51 @@
+name: CI
+on:
+  push:
+    branches: ['**']
+    paths-ignore: ['document/*.md', 'README.md']
+  pull_request:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Install runtime dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tshark
+          python -m pip install -r requirements-dev.txt
+          npm ci --prefix frontend
+      - name: Test backend and frontend
+        run: |
+          python -m pytest -q
+          npm run test:unit --prefix frontend
+          npm run build --prefix frontend
+      - name: Build candidate bundles
+        run: |
+          python scripts/build-agent-release.py --with-panel --output dist
+          cd dist
+          for file in *.sh; do bash -n "$file"; done
+          sha256sum -c ./*.sha256
+          sha256sum *.tar.gz *.sh > SHA256SUMS
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: native-bundles
+          path: dist/
+          retention-days: 5
+          if-no-files-found: error

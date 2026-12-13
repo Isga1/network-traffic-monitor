@@ -37,3 +37,7 @@ PANEL_SHA 和 AGENT_SHA 为对应的可信 SHA-256。首次安装密码文件和
 卸载使用 sudo bash install.sh --role agent --uninstall 或 panel 对应命令。默认保留配置、凭据、数据和服务账户，可重新安装。另加 --purge-data 会删除该角色配置和数据，不删除独立备份或系统共享依赖。旧版本随包附带的卸载器语义不同，执行前请核对版本。
 
 当前入口支持检查 Debian 12/13、Ubuntu 22.04/24.04/26.04 上的 systemd、apt、x86_64 和 aarch64。依赖 Python 与 TShark 等系统软件，实际发行版兼容性待验证。发行包测试验证包角色、逐文件清单、内嵌脚本语法及 Panel 携带的 Agent 下载包。尚未声称实机安装通过。
+
+## P2.3.4 Actions 和 Release
+
+分支推送、PR 和手动 CI 使用只读权限构建。仅文档的分支推送跳过。CI 上传 native-bundles 保留五天。推送与 VERSION 一致的 vX.Y.Z 标签才会执行发布，复用同一套 CI 产物，校验 SHA256SUMS 后由独立发布任务使用仓库令牌创建 Release。不需要把云凭据交给 CI。仅提交工作流不发布版本。
