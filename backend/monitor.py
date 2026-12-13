@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from .capture import CaptureService, capture_interfaces
 from .http_utils import APIError, normalize_ip, utc
 from .monitor_coverage import CoverageRecorder, traffic_window
+from .storage_capacity import accounting, version
 
 logger = logging.getLogger(__name__)
 ACTIVE = ("queued", "running", "paused", "stopping")
@@ -150,10 +151,12 @@ class MonitorService:
                     (row["id"],),
                 )
             ]
+        performance = self.storage.performance.summary(row["id"])
+        performance["capacity_counters"]["database.external_commits_detected"] = self.database.writer.invalidations
         return {
             **monitor_job_summary(row),
             "pending_segments": pending,
-            "performance": self.storage.performance.summary(row["id"]),
+            "performance": performance,
             "events": events,
         }
 
@@ -200,6 +203,7 @@ class MonitorService:
                 if params["local_ips"] is not None
                 else interfaces[body.interface]["addresses"]
             )
+            self.storage.require_metadata_baseline()
             job_id = str(uuid4())
             with self.database.connect() as connection:
                 connection.execute("BEGIN IMMEDIATE")
@@ -277,6 +281,7 @@ class MonitorService:
                 if not self.storage.has_capacity():
                     self.storage.request_maintenance()
                     raise APIError(507, "STORAGE_PRESSURE", "存储条件尚未恢复")
+                self.storage.require_metadata_baseline()
                 with self.database.connect() as connection:
                     connection.execute("BEGIN IMMEDIATE")
                     self._check_slot(connection, job_id)
@@ -410,20 +415,39 @@ class MonitorService:
             result = self.imports.analyze_saved(
                 capture_id, capture["raw_path"], json.loads(capture["local_ips"]), phases
             )
+            diagnostic = None
             with self.database.connect() as connection:
                 status = connection.execute(
                     "SELECT status,error_code FROM captures WHERE id=?", (capture_id,)
                 ).fetchone()
+                if time.monotonic() - queued_at + receive >= self.settings.monitor_segment_seconds:
+                    owner = capture["monitor_id"]
+                    segment = connection.execute(
+                        "SELECT id FROM monitor_segments WHERE monitor_id=? AND sequence=?",
+                        (owner, capture["segment_index"]),
+                    ).fetchone()
+                    balance = accounting(connection)
+                    diagnostic = {
+                        "segment_id": segment[0] if segment else None,
+                        "capture_id": capture_id, "version": version(balance),
+                        "metadata_bytes": balance["balance"],
+                        "quota_bytes": self.storage.policy(connection).metadata_quota_bytes,
+                        "pending_at_finish": connection.execute(
+                            f"SELECT COUNT(*) FROM monitor_segments WHERE monitor_id=? AND {PENDING_SEGMENTS}",
+                            (owner,),
+                        ).fetchone()[0],
+                    }
             if status["status"] == "completed":
                 self.storage.schedule(capture_id)
                 self.storage.request_maintenance()
             elif status["status"] == "failed":
                 control["reason"] = control["reason"] or (
-                    "metadata_pressure" if status["error_code"] == "METADATA_QUOTA_EXCEEDED" else "analysis_failed"
+                    "metadata_pressure" if status["error_code"] in ("METADATA_QUOTA_EXCEEDED", "METADATA_CALIBRATION_REQUIRED") else "analysis_failed"
                 )
                 control["stop"].set()
             if result is not None:
-                self.storage.performance.segment(capture["monitor_id"], phases, *result, sequence=capture["segment_index"])
+                self.storage.performance.segment(capture["monitor_id"], phases, *result,
+                                                 sequence=capture["segment_index"], context=diagnostic)
 
         def finished(future):
             try:
@@ -713,6 +737,12 @@ class MonitorService:
                     JOIN captures c ON c.id=s.capture_id WHERE s.monitor_id=?
                     AND s.status IN ('queued','transferring','analyzing') ORDER BY s.sequence
                 """, (job_id,)).fetchall()
+            if segments or any(root.glob("*.pcapng")):
+                try:
+                    self.storage.require_metadata_baseline(replay=True)
+                except APIError as error:
+                    self.event(job_id, "replay_deferred", error.message, time.time())
+                    return
             for segment in segments:
                 target = self.settings.data_dir / segment["raw_path"]
                 source = self.settings.data_dir / segment["source_path"]

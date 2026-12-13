@@ -144,9 +144,9 @@ P1 的告警提供只读查询：本地结果使用 `GET /captures/{capture_id}/
 
 L1 包响应的 captured_length 为当前保留长度，original_captured_length 为入库时捕获长度，frame_length 始终为原始帧长；bytes 长度与当前 captured_length 一致。元数据过期返回 `410 / PACKET_METADATA_EXPIRED` 或 `FLOW_METADATA_EXPIRED`；没有原包时字段/bytes 为 410，未过期元数据列表可继续访问。手动原包清理继续清除包索引并保留流和聚合。
 
-`usage.metadata_accounting` 为 `table_pages` 或 `database_active_page_upper_bound`。缺少 SQLite dbstat 时，L2 和 L3 各自显示整库活跃页面上界，两值不可相加。原包容量为实际文件加采集和转换预留，最高 5 GiB，包含异常保护。配额降到当前用量以下返回 409。
+`usage.metadata_accounting` 为 `table_pages`（L2 表与索引页）、`l2_allocation_upper_bound`（缺少 dbstat 时从整库活跃页起算的 L2 增量上界）或旧节点的 `database_active_page_upper_bound`。缺少 dbstat 时 L3 显示整库活跃页，两层数值不可相加。原包容量为实际文件加采集和转换预留，最高 5 GiB，包含异常保护。配额降到当前用量以下返回 409。
 
-从 0.7.8 起，`usage.metadata_bytes` 和 `usage.aggregate_bytes` 读取最近一次成功采样。首次采样前两者为 `null`。响应的 `capacity` 提供 `state`（`fresh`、`stale`、`refreshing` 或 `failed`）、`stale`、`measured_at`、`attempted_at`、`error` 及采样耗时 `l2_scan_ms` 和 `l3_scan_ms`。刷新失败时继续提供最近成功值及错误原因。GET 的 `Server-Timing` 单列 `policy`、`ledger`、`disk`、`l2`、`l3`、`metadata_lock`、`assets` 和 `serialize`。其中 `l2` 和 `l3` 是读取快照的耗时，代理另记 `agent_rpc`。
+从 0.7.8 起，`usage.metadata_bytes` 和 `usage.aggregate_bytes` 读取最近一次成功采样。首次采样前两者为 `null`。响应的 `capacity` 提供 `state`（`fresh`、`stale`、`refreshing` 或 `failed`）、`stale`、`measured_at`、`attempted_at`、`error` 及采样耗时 `l2_scan_ms` 和 `l3_scan_ms`。刷新失败时继续提供最近成功值及错误原因。P2.2.8 增加 `metadata_at`、`metadata_exact`、`version`、`current_version`，标识 L2 核算时刻、精确性和快照/当前版本（schema、L2、L3）。未变化时复用原测量时刻。L2 取数耗时包含等待共享校准或直接读账本，不能据此推断发生了一次全表遍历。GET 的 `Server-Timing` 单列 `policy`、`ledger`、`disk`、`l2`、`l3`、`metadata_lock`、`assets` 和 `serialize`。其中 `l2` 和 `l3` 是读取快照的耗时，代理另记 `agent_rpc`。
 
 清理状态包含 `task_id`、`state`、`phase`、开始和结束时间、`capacity_safe`（原包及磁盘水位）和 `error`。重复提交同一 `request_id` 返回已登记任务。当前有任务执行时，新 ID 返回 `409 / MAINTENANCE_IN_PROGRESS`，空请求体返回当前任务。服务重启将未结束的任务标为 `interrupted`，已登记的文件操作由恢复流程继续处理。GET 存储状态附带最近一次清理任务。
 
@@ -204,7 +204,10 @@ WSS RPC 使用 UUID 请求 ID 关联双向并发请求。JSON 请求字段为 ty
 
 - `GET /monitor/jobs/{job_id}?light=true` 返回 `data_version` 和 `status`。原任务详情、分页任务和跨段摘要携带相同的 `data_version`，版本按任务递增，适合检测当前监控数据是否需要重新查询。节点代理路径接受相同参数。
 - 任务详情新增 `lost_segments`、`failed_segments` 和 `queue_pauses`，分别统计可确认的轮转文件丢失、解析失败和队列压力暂停。独立的 `tool_statistics` 保留最近一次结束的 dumpcap 进程实测值。已迁移的旧任务从升级后的新事件开始累加这些计数。
-- `performance` 返回本进程最近 128 个分段中属于当前任务的样本，以及节点后台压缩、截断和维护耗时。阶段字段包含 `samples`、`latest_ms`、`average_ms` 和 `p95_ms`。吞吐量使用解析开始至提交的阶段总耗时，队列深度见 `pending_segments`。
+- `performance` 返回本进程最近 128 个分段中属于当前任务的样本，以及节点后台压缩、截断和维护耗时。阶段字段包含 `samples`、`latest_ms`、`average_ms`、`p50_ms`、`p95_ms`、`p99_ms`、`max_ms` 和 `over_period`。最后一项为超过本机 `segment_seconds` 的次数。吞吐量使用解析开始至提交的阶段总耗时，队列深度见 `pending_segments`。
+- `stages.capacity` 包含 `capacity_precheck`、`capacity_page_count`、`capacity_transaction_check`、`capacity_reclaim_wait` 和 `capacity_dbstat`。常态发布不扫描 dbstat。写权等待 `lock_wait`、持有区间 `lock_hold` 在重试时各自累计。计算 `processing` 时排除接收、排队、容量子项及与写入阶段重叠的持锁区间。
+- `background` 按阶段各保留 128 次，包含共享核算 `l2_calibration`、实际扫描 `capacity_dbstat`、回收互斥等待 `retirement_lock_wait`、删除 `capacity_reclaim_delete`、复核 `capacity_recheck`。后台耗时可与分段等待重叠。`capacity_counters` 是节点进程级累计值，按来源区分扫描、复用、加入等待、版本过期及回收。节点有界记录最近 64 个超周期事件，`slow_operations` 最多返回当前任务和后台最近 20 个。重启后重置。
+- 开始或恢复时若整库上界不能证明安全，L2 正在校准则返回 `409 / METADATA_CALIBRATING`。无法可靠核算或已超限时返回 507。发布中失去核算依据会回滚并记录 `METADATA_CALIBRATION_REQUIRED`。
 - `GET /capture/interfaces` 保持响应结构。Linux 返回 dumpcap 来源和 `ip -j link show up` 的交集，再应用 `CAPTURE_INTERFACES`。查询失败返回 `503 / INTERFACE_QUERY_FAILED`。
 - 监控兼容既有 HTTP 与 WSS Agent。版本化安装文件位于 `/releases/0.6.2/{filename}`。
 

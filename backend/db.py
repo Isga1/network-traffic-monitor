@@ -365,6 +365,7 @@ BEGIN UPDATE monitor_jobs SET data_version=data_version+1 WHERE id=NEW.monitor_i
 class Database:
     def __init__(self, path: Path):
         self.path = path
+        self.writer = None
         # Capacity changes acquire storage_lock before raw_lock, then SQLite.
         # Publication through SQLite alone never takes either process lock.
         self.raw_lock = threading.RLock()
@@ -397,18 +398,38 @@ class Database:
                 else:
                     del self.raw_readers[capture_id]
 
-    @contextmanager
-    def connect(self):
+    def _open(self, *, shared=False):
         from .query_order import ip_key
 
-        connection = sqlite3.connect(self.path, timeout=30)
+        connection = sqlite3.connect(self.path, timeout=30, check_same_thread=not shared)
         connection.row_factory = sqlite3.Row
         connection.create_function("ip_key", 1, ip_key, deterministic=True)
         connection.execute("PRAGMA foreign_keys = ON")
         connection.execute("PRAGMA recursive_triggers = ON")
+        return connection
+
+    def start_writer(self):
+        from .sqlite_writer import Writer
+
+        self.writer = Writer(self._open(shared=True))
+
+    @contextmanager
+    def connect(self, *, reader=False):
+        from .sqlite_writer import Session
+
+        connection = self._open()
         try:
             with connection:
-                yield connection
+                if self.writer is None or reader:
+                    yield connection
+                else:
+                    session = Session(connection, self.writer)
+                    try:
+                        yield session
+                        session.commit()
+                    finally:
+                        if session.transaction:
+                            session.rollback()
         finally:
             connection.close()
 
@@ -418,7 +439,7 @@ class Database:
         from .http_utils import APIError
 
         deadline = time.monotonic() + 30
-        with self.connect() as connection:
+        with self.connect(reader=True) as connection:
             def interrupted():
                 return (cancelled is not None and cancelled.is_set()) or time.monotonic() >= deadline
 

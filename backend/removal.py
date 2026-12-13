@@ -11,6 +11,7 @@ from starlette.responses import JSONResponse
 
 from .http_utils import APIError
 from .insights import ensure_saved_insights
+from .storage_capacity import metadata_write
 
 logger = logging.getLogger(__name__)
 MAX_BATCH_CAPTURES = 50
@@ -56,12 +57,16 @@ def finish_removal(settings, database, capture_id):
             path.unlink(missing_ok=True)
         with database.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
+            # Isolate the L2 page delta from any other cascaded deletes.
+            with metadata_write(connection):
+                connection.execute("DELETE FROM packets WHERE capture_id=?", (capture_id,))
+                if operation["mode"] == "batch":
+                    connection.execute("DELETE FROM flows WHERE capture_id=?", (capture_id,))
             if operation["mode"] == "batch":
                 # Keep task/request IDs for idempotence, explicitly mark removed results.
                 connection.execute("UPDATE capture_jobs SET capture_id=NULL,result_deleted=1 WHERE capture_id=?", (capture_id,))
                 connection.execute("DELETE FROM captures WHERE id=?", (capture_id,))
             else:
-                connection.execute("DELETE FROM packets WHERE capture_id=?", (capture_id,))
                 connection.execute("DELETE FROM storage_assets WHERE capture_id=?",(capture_id,))
                 connection.execute("UPDATE captures SET raw_path=NULL,raw_layer=NULL,packet_index_status='unavailable',packet_index_error=NULL WHERE id=?", (capture_id,))
             connection.execute("UPDATE capture_removals SET state='completed',error=NULL,updated_at=? WHERE capture_id=?", (time.time(), capture_id))

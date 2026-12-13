@@ -2,6 +2,7 @@ import logging
 import json
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from uuid import UUID
 
 from .config import Settings
@@ -10,6 +11,7 @@ from .db import Database
 from .packet_index import PacketStage
 from .alerts import evaluate_capture
 from .insights import save_insights, ensure_saved_insights
+from .storage_capacity import CalibrationRequired, MetadataPressure, confirm_publication, metadata_write
 
 logger = logging.getLogger(__name__)
 
@@ -68,21 +70,66 @@ class ImportService:
                     if analysis.total_packets != row["total_packet_count"]:
                         raise AnalysisError("CAPTURE_CHANGED", "原始文件与历史统计不一致，请重新导入")
                     stage.finish()
+                    self.database.storage._balance("reindex")
                     with self.database.connect() as connection:
+                        connection.execute("BEGIN IMMEDIATE")
                         existing = connection.execute("SELECT * FROM flows WHERE capture_id=?", (capture_id,)).fetchall()
                         flow_map = {(flow["protocol"], (flow["a_ip"], flow["a_port"]), (flow["b_ip"], flow["b_port"])): flow["id"]
                                     for flow in existing}
                         mapping = [(flow.index, flow_map[key]) for key, flow in analysis.flows.items()]
-                        connection.execute("DELETE FROM packets WHERE capture_id=?", (capture_id,))
-                        stage.publish(connection, capture_id, mapping)
+                        quota = self.database.storage.policy(connection).metadata_quota_bytes
+                        with metadata_write(connection, quota):
+                            connection.execute("DELETE FROM packets WHERE capture_id=?", (capture_id,))
+                            stage.publish(connection, capture_id, mapping)
                         save_insights(connection, capture_id)
                         connection.execute("UPDATE captures SET packet_index_status='ready', packet_index_error=NULL WHERE id=?",
                                            (capture_id,))
+                        confirm_publication(connection, quota)
             except Exception as error:
                 logger.exception("Packet index backfill failed: %s", capture_id)
                 with self.database.connect() as connection:
                     connection.execute("UPDATE captures SET packet_index_status='failed', packet_index_error=? WHERE id=?",
                                        (str(error) if isinstance(error, AnalysisError) else "逐包索引建立失败，请检查原始文件后重启服务或重新导入", capture_id))
+
+    @contextmanager
+    def _publication(self, stage, capture_id, flow_rows, phases, storage):
+        for attempt in range(2):
+            with self.database.connect() as connection:
+                requested = time.monotonic()
+                connection.execute("BEGIN IMMEDIATE")
+                acquired = time.monotonic()
+                phases["lock_wait"] = phases.get("lock_wait", 0) + acquired - requested
+                pressure = None
+                try:
+                    policy = storage.policy(connection) if storage else None
+                    with metadata_write(connection, policy.metadata_quota_bytes if policy else None, phases):
+                        started = time.monotonic()
+                        flow_ids = []
+                        for flow_index, values in flow_rows:
+                            cursor = connection.execute(
+                                "INSERT INTO flows (capture_id,protocol,a_ip,a_port,b_ip,b_port,start_time,end_time,"
+                                "a_to_b_packets,a_to_b_bytes,b_to_a_packets,b_to_a_bytes,direction) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                                values,
+                            )
+                            flow_ids.append((flow_index, cursor.lastrowid))
+                        stage.publish(connection, capture_id, flow_ids)
+                        phases["insert"] = phases.get("insert", 0) + time.monotonic() - started
+                    yield connection, policy
+                    return
+                except MetadataPressure as error:
+                    pressure = error
+                except CalibrationRequired:
+                    if storage:
+                        storage._request_calibration("publication")
+                    raise
+                finally:
+                    if connection.in_transaction:
+                        connection.rollback()
+                    phases["lock_hold"] = phases.get("lock_hold", 0) + time.monotonic() - acquired
+            if storage:
+                storage.performance.count("publication", "rolled_back")
+            if attempt or not storage or not storage.wait_for_metadata(pressure.growth, phases):
+                raise pressure
 
     def analyze_saved(self, capture_id: str, raw_path: str, local_ips: list[str], phases=None):
         from .monitor import publish_segment
@@ -135,10 +182,9 @@ class ImportService:
                 stage.finish()
                 phases["stage"] += time.monotonic() - started
 
-                started = time.monotonic()
+                phases.update(capacity=0, capacity_reclaim_wait=0, capacity_dbstat=0)
                 if storage:
-                    storage.prepare_metadata(stage.path.stat().st_size)
-                phases["capacity"] = time.monotonic() - started
+                    storage.prepare_metadata(phases)
 
                 started = time.monotonic()
                 stats = interface_statistics(raw_file)
@@ -151,26 +197,7 @@ class ImportService:
                 ]
                 raw_size = raw_file.stat().st_size
                 phases["prepare"] = time.monotonic() - started
-                with self.database.connect() as connection:
-                    started = time.monotonic()
-                    connection.execute("BEGIN IMMEDIATE")
-                    phases["lock_wait"] = time.monotonic() - started
-                    started = time.monotonic()
-                    policy = storage.policy(connection) if storage else None
-                    flow_ids = []
-                    for flow_index, values in flow_rows:
-                        cursor = connection.execute(
-                            "INSERT INTO flows (capture_id,protocol,a_ip,a_port,b_ip,b_port,start_time,end_time,"
-                            "a_to_b_packets,a_to_b_bytes,b_to_a_packets,b_to_a_bytes,direction) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                            values,
-                        )
-                        flow_ids.append((flow_index, cursor.lastrowid))
-                    stage.publish(connection, capture_id, flow_ids)
-                    phases["insert"] = time.monotonic() - started
-                    started = time.monotonic()
-                    if storage:
-                        storage.check_metadata(connection, policy.metadata_quota_bytes)
-                    phases["capacity"] += time.monotonic() - started
+                with self._publication(stage, capture_id, flow_rows, phases, storage) as (connection, policy):
                     started = time.monotonic()
                     connection.executemany(
                         "INSERT INTO traffic_buckets VALUES (?,?,?,?,?)",
@@ -195,9 +222,13 @@ class ImportService:
                         protect_new_capture(connection, capture_id, policy.full_hours)
                         detector.enqueue(connection, capture_id)
                     phases["aggregate"] += time.monotonic() - started
+                    if policy:
+                        confirm_publication(connection, policy.metadata_quota_bytes, phases)
                     started = time.monotonic()
                     connection.commit()
                     phases["commit"] = time.monotonic() - started
+                if storage:
+                    storage.performance.count("publication", "commits")
                 if detector:
                     detector.wake.set()
                 return analysis.total_packets, analysis.total_bytes

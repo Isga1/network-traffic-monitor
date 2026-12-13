@@ -1,7 +1,11 @@
 """SQLite allocation accounting for the metadata and aggregate layers."""
 
 import sqlite3
+import time
+from contextlib import contextmanager
 from dataclasses import dataclass
+
+from .core.analyzer import AnalysisError
 
 
 METADATA_TABLES = ("packets", "flows")
@@ -10,13 +14,17 @@ AGGREGATE_TABLES = (
 )
 
 
-def active_page_bytes(connection):
+def _page_state(connection):
     # Read the page counters from the same snapshot, including WAL changes
     # and allocations in the caller's current write transaction.
     return connection.execute("""
-        SELECT (page_count-freelist_count)*page_size
+        SELECT (page_count-freelist_count)*page_size,page_count*page_size
         FROM pragma_page_count,pragma_freelist_count,pragma_page_size
-    """).fetchone()[0]
+    """).fetchone()
+
+
+def active_page_bytes(connection):
+    return _page_state(connection)[0]
 
 
 def dbstat_missing(error):
@@ -90,6 +98,90 @@ def set_balance(connection, used, exact, measured_at):
         UPDATE storage_l2_ledger SET used_bytes=?,schema_version=(SELECT schema_version FROM pragma_schema_version),
             exact=?,measured_at=? WHERE id=1
     """, (used, int(exact), measured_at))
+
+
+class MetadataPressure(AnalysisError):
+    def __init__(self, growth):
+        super().__init__("METADATA_QUOTA_EXCEEDED", "逐包元数据容量不足，请调整配额或清理历史数据后重试")
+        self.growth = growth
+
+
+@contextmanager
+def capacity_phase(phases, name):
+    started = time.monotonic()
+    try:
+        yield
+    finally:
+        elapsed = time.monotonic() - started
+        phases[name] = phases.get(name, 0) + elapsed
+        phases["capacity"] = phases.get("capacity", 0) + elapsed
+
+
+class CalibrationRequired(AnalysisError):
+    def __init__(self):
+        super().__init__("METADATA_CALIBRATION_REQUIRED", "L2 页数需要重新核算，已停止发布")
+
+
+def _isolated_write(action, arg, _column, db, source):
+    # No other main B-tree may allocate OR release space between the counters.
+    # Allow only the fixed-size, single-row invalidation triggers on the ledger.
+    if db == "main" and action in (sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE):
+        if arg not in METADATA_TABLES and not (
+            arg == "storage_l2_ledger" and action == sqlite3.SQLITE_UPDATE
+            and source in _METERS
+        ):
+            return sqlite3.SQLITE_DENY
+    return sqlite3.SQLITE_OK
+
+
+_METERS = {f"meter_{t}_{action}" for t in METADATA_TABLES for action in ("insert", "delete", "update")}
+
+
+@contextmanager
+def metadata_write(connection, quota=None, phases=None):
+    """Isolate all L2 allocation changes in one main-database write transaction."""
+    if not connection.in_transaction:
+        raise RuntimeError("L2 accounting requires a write transaction")
+    if phases is None:
+        phases = {}
+    with capacity_phase(phases, "capacity_page_count"):
+        row = accounting(connection)
+        used = row["balance"]
+        before, file_before = _page_state(connection)
+        auto_vacuum = connection.execute("PRAGMA main.auto_vacuum").fetchone()[0]
+    connection.set_authorizer(_isolated_write)
+    try:
+        yield
+    finally:
+        connection.set_authorizer(None)
+    with capacity_phase(phases, "capacity_transaction_check"):
+        after, file_after = _page_state(connection)
+        growth = after - before
+        # auto_vacuum can release pointer-map pages unrelated to L2. The
+        # whole active database remains a conservative fallback in that case.
+        # SQLite skips one lock-byte page when a file grows past 1 GiB.
+        # Never certify an exact count based on a delta crossing that page.
+        crossed = file_before <= 1 << 30 < file_after
+        if used is None or auto_vacuum:
+            if quota is not None and after > quota:
+                raise CalibrationRequired()
+            connection.execute("UPDATE storage_l2_ledger SET used_bytes=NULL WHERE id=1")
+            return
+        balance = used + growth
+        if balance < 0 or (row["exact"] and balance > after):
+            raise CalibrationRequired()
+        balance = min(after, balance)
+        if quota is not None and balance > quota:
+            raise MetadataPressure(growth)
+        set_balance(connection, balance, row["exact"] and not crossed, time.time())
+
+
+def confirm_publication(connection, quota, phases=None):
+    """Catch unexpected L2 side effects in subsequent business writes."""
+    with capacity_phase(phases if phases is not None else {}, "capacity_transaction_check"):
+        balance = ledger_bytes(connection)
+        if (active_page_bytes(connection) if balance is None else balance) > quota:
+            raise CalibrationRequired()
 
 
 @dataclass(frozen=True, slots=True)

@@ -36,12 +36,15 @@ interface Job {
     segments: number;
     segment_seconds?: number;
     processing?: Timing | null;
+    capacity_counters?: Record<string, number>;
     slow_operations?: {
       at: string;
       scope: "segment" | "background";
       stage: string;
       duration_ms: number;
       sequence: number | null;
+      segment_id?: string;
+      pending_at_finish?: number;
     }[];
     packets_per_second: number | null;
     bytes_per_second: number | null;
@@ -143,9 +146,10 @@ const reasons: Record<string, string> = {
 const stageNames: Record<string, string> = {
   receive: "文件接收", queued: "排队", decode: "解码", stage: "暂存",
   capacity: "容量检查", prepare: "发布准备", lock_wait: "写锁等待",
-  capacity_precheck: "容量预检", capacity_pages: "页面计数",
+  capacity_precheck: "容量预检", capacity_page_count: "页面计数",
   capacity_reclaim_wait: "回收等待", capacity_dbstat: "入库 dbstat 扫描",
-  capacity_quota: "事务内硬配额校验", l2_delete: "后台 L2 批次删除",
+  capacity_transaction_check: "事务内硬配额校验", capacity_reclaim_delete: "后台 L2 批次删除",
+  capacity_recheck: "回收复核", lock_hold: "写锁持有（含回滚）",
   l2_calibration: "L2 账本校准", l3_sample: "后台 L3 统计",
   processing: "分段解析与发布",
   insert: "入库", aggregate: "聚合与告警", commit: "提交",
@@ -545,7 +549,13 @@ onUnmounted(() => {
         <p v-if="job.performance.segment_seconds" class="muted">
           轮转周期 {{ job.performance.segment_seconds }} 秒
           · 解析与发布超周期 {{ job.performance.processing?.over_period ?? 0 }} 段
-          · 容量检查包含预检、页面计数、回收等待、入库扫描和配额校验
+          · 容量检查包含预检、页面计数、回收等待、入库扫描和配额校验。持锁时间与入库等阶段重叠，不重复累加
+        </p>
+        <p v-if="job.performance.capacity_counters" class="muted">
+          当前进程最近 128 段按任务筛选，后台耗时为节点各阶段最近 128 次。
+          节点启动至今累计回收 {{ job.performance.capacity_counters["reclaim.batches"] ?? 0 }} 批，
+          释放 {{ bytes(job.performance.capacity_counters["reclaim.released_bytes"] ?? 0) }}。
+          预检快速通过 {{ job.performance.capacity_counters["precheck.fast"] ?? 0 }} 次。
         </p>
         <div class="table-wrap">
           <table aria-label="阶段耗时">
@@ -576,6 +586,9 @@ onUnmounted(() => {
               {{ date(operation.at) }} ·
               {{ operation.scope === "background" ? "节点后台" : "分段 " + operation.sequence }} ·
               {{ stageNames[operation.stage] ?? operation.stage }} · {{ operation.duration_ms }} ms
+              <template v-if="operation.segment_id">
+                · {{ operation.segment_id.slice(0, 8) }} · 完成时待处理 {{ operation.pending_at_finish }} 段
+              </template>
             </li>
           </ul>
         </template>

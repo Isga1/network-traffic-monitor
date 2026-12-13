@@ -21,30 +21,32 @@ class Performance:
         with self.lock:
             self.counters[f"{source}.{operation}"] += amount
 
-    def _diagnose(self, name, elapsed, job_id=None, sequence=None):
+    def _diagnose(self, name, elapsed, job_id=None, sequence=None, context=None):
         if elapsed > self.segment_seconds:
             self.slow_operations.append((job_id, {
                 "at": utc(time.time()), "stage": name,
                 "scope": "segment" if job_id else "background",
+                "job_id": job_id, "thread": threading.current_thread().name,
                 "sequence": sequence, "duration_ms": round(elapsed * 1000, 3),
+                **(context or {}),
             }))
 
-    def record(self, name, started):
+    def record(self, name, started, **context):
         elapsed = time.monotonic() - started
         with self.lock:
             self.samples[name].append(elapsed)
-            self._diagnose(name, elapsed)
+            self._diagnose(name, elapsed, context=context)
 
-    def segment(self, job_id, phases, packets, byte_count, sequence=None):
+    def segment(self, job_id, phases, packets, byte_count, sequence=None, context=None):
         # capacity_* is a breakdown of capacity, not additional work.
         processing = sum(duration for name, duration in phases.items()
-                         if name not in ("receive", "queued") and not name.startswith("capacity_"))
+                         if name not in ("receive", "queued", "lock_hold") and not name.startswith("capacity_"))
         with self.lock:
             self.segments.append((job_id, dict(phases), packets, byte_count, processing))
             for name, elapsed in phases.items():
-                self._diagnose(name, elapsed, job_id, sequence)
+                self._diagnose(name, elapsed, job_id, sequence, context)
             if processing > self.segment_seconds and all(v <= self.segment_seconds for v in phases.values()):
-                self._diagnose("processing", processing, job_id, sequence)
+                self._diagnose("processing", processing, job_id, sequence, context)
 
     def distribution(self, values):
         ordered = sorted(values)
@@ -54,6 +56,7 @@ class Performance:
             "samples": len(values),
             "latest_ms": round(values[-1] * 1000, 3),
             "average_ms": round(sum(values) * 1000 / len(values), 3),
+            "p50_ms": round(ordered[math.ceil(len(values) * 0.50) - 1] * 1000, 3),
             "p95_ms": round(ordered[math.ceil(len(values) * 0.95) - 1] * 1000, 3),
             "p99_ms": round(ordered[math.ceil(len(values) * 0.99) - 1] * 1000, 3),
             "max_ms": round(ordered[-1] * 1000, 3),

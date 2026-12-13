@@ -1,12 +1,19 @@
 import sqlite3
+import subprocess
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+import pytest
+
 from backend.db import Database
 from backend.performance import Performance
 from backend.storage import StorageManager
-from backend.storage_capacity import accounting, ledger_bytes, version
+from backend.storage_capacity import (
+    CalibrationRequired, MetadataPressure, accounting, active_page_bytes, ledger_bytes,
+    confirm_publication, metadata_write, table_bytes, version,
+)
 
 
 def fixture_store(settings):
@@ -15,10 +22,15 @@ def fixture_store(settings):
     return db, StorageManager(settings, db)
 
 
-def insert_packet(c, cid="a", size=128):
+def new_capture(c, cid):
     c.execute("""INSERT OR IGNORE INTO captures
         (id,import_id,filename,file_size,created_at,completed_at,status,packet_index_status)
         VALUES (?,?,'sample',0,?,?,'completed','ready')""", (cid, cid, time.time(), time.time()))
+
+
+def insert_packet(c, cid="a", size=128, *, existing=False):
+    if not existing:
+        new_capture(c, cid)
     c.execute("""INSERT INTO packets(capture_id,packet_id,time_seconds,time_nanoseconds,frame_length,
         captured_length,source,destination,protocol,protocols,info,direction)
         VALUES (?,1,1,0,60,60,'a','b','DATA','data',?,'unknown')""", (cid, "x" * size))
@@ -107,3 +119,232 @@ def test_long_tail_and_bounded_diagnostics():
     assert distribution["p99_ms"] == 1000 and distribution["max_ms"] == 3000
     assert result["slow_operations"][0]["sequence"] == 189
     assert not perf.summary("other")["slow_operations"]
+
+
+def check_pages(db):
+    with db.read() as c:
+        used = ledger_bytes(c)
+        if accounting(c)["exact"]:
+            assert used == table_bytes(c)
+        else:
+            assert used <= active_page_bytes(c)
+        return used
+
+
+def test_page_invariant_overflow_reuse_rollback_and_indexes(settings):
+    db, store = fixture_store(settings)
+    try:
+        with db.connect() as c:
+            new_capture(c, "a")
+            c.execute("CREATE TABLE side(payload BLOB)")
+            c.execute("INSERT INTO side VALUES(zeroblob(4194304))")
+            c.execute("DELETE FROM side")
+        # Force the writer to observe any out-of-band schema changes before calibration.
+        with db.connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+        initial = store._balance("test")
+        with db.connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            pages = c.execute("PRAGMA page_count").fetchone()[0]
+            with metadata_write(c, 8 * 1024**2):
+                insert_packet(c, size=2**20, existing=True)
+                c.executemany("""INSERT INTO packets(capture_id,packet_id,time_seconds,time_nanoseconds,
+                    frame_length,captured_length,source,destination,protocol,protocols,info,direction)
+                    VALUES ('a',?,1,?,60,60,'a','b','DATA','data','sample','unknown')""",
+                              ((i, i) for i in range(2, 3500)))
+            assert c.execute("PRAGMA page_count").fetchone()[0] == pages
+        filled = check_pages(db)
+        assert filled > initial + 2**20
+        with pytest.raises(MetadataPressure):
+            with db.connect() as c:
+                c.execute("BEGIN IMMEDIATE")
+                with metadata_write(c, filled):
+                    c.execute("UPDATE packets SET info=zeroblob(2097152) WHERE packet_id=1")
+        assert check_pages(db) == filled
+        with db.connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            with metadata_write(c):
+                c.execute("DELETE FROM packets WHERE capture_id='a'")
+            c.rollback()
+        assert check_pages(db) == filled
+        with db.connect() as c:
+            c.execute("INSERT INTO side VALUES(zeroblob(1048576))")
+            with metadata_write(c):
+                c.execute("DELETE FROM packets WHERE capture_id='a'")
+            c.execute("DELETE FROM side")
+        assert check_pages(db) == initial
+    finally:
+        store.close()
+
+
+def test_external_reindex_and_unmetered_write_cannot_authorize_publication(settings):
+    db, store = fixture_store(settings)
+    try:
+        with db.connect() as c:
+            insert_packet(c, size=2**17)
+        store._balance("test")
+        with sqlite3.connect(db.path) as external:
+            external.execute("REINDEX packets_capture_time")
+        external.close()
+        with db.connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            assert ledger_bytes(c) is None
+        assert store._balance("test") == check_pages(db)
+        with pytest.raises(CalibrationRequired):
+            with db.connect() as c:
+                c.execute("UPDATE packets SET info='unmetered'")
+                with metadata_write(c, 4096):
+                    c.execute("DELETE FROM packets")
+        assert check_pages(db) > 0
+    finally:
+        store.close()
+
+
+def test_foreign_trigger_cannot_hide_growth(settings):
+    db, store = fixture_store(settings)
+    try:
+        with db.connect() as c:
+            new_capture(c, "a")
+            c.execute("CREATE TABLE other(payload BLOB)")
+            c.execute("INSERT INTO other VALUES (zeroblob(2097152))")
+            c.execute("CREATE TRIGGER other_delete AFTER INSERT ON packets BEGIN DELETE FROM other; END")
+        store._balance("test")
+        with pytest.raises(sqlite3.DatabaseError, match="authorized"):
+            with db.connect() as c:
+                c.execute("BEGIN IMMEDIATE")
+                with metadata_write(c, 1024**2):
+                    insert_packet(c, size=2**20, existing=True)
+        with db.read() as c:
+            assert c.execute("SELECT count(*) FROM other").fetchone()[0] == 1
+            assert c.execute("SELECT count(*) FROM packets").fetchone()[0] == 0
+    finally:
+        store.close()
+
+
+def test_restart_after_abrupt_exit_and_vacuum(settings):
+    db, store = fixture_store(settings)
+    try:
+        with db.connect() as c:
+            insert_packet(c, size=65536)
+        prior = store._balance("test")
+        assert prior == check_pages(db)
+    finally:
+        store.close()
+    # Kill the test writer after both the B-tree and its balance changed but
+    # before commit. No Python context manager or application shutdown runs.
+    child = """
+import os, sys
+from pathlib import Path
+from backend.db import Database
+from backend.storage_capacity import metadata_write
+db = Database(Path(sys.argv[1]))
+db.start_writer()
+with db.connect() as c:
+    c.execute("BEGIN IMMEDIATE")
+    with metadata_write(c, 8 * 1024**2):
+        c.execute("UPDATE packets SET info=zeroblob(4000000)")
+    os._exit(23)
+"""
+    assert subprocess.run([sys.executable, "-c", child, str(db.path)]).returncode == 23
+    with db.read() as c:
+        assert c.execute("SELECT length(info) FROM packets").fetchone()[0] == 65536
+        assert ledger_bytes(c) == prior
+    db, store = fixture_store(settings)
+    try:
+        with db.read() as c:
+            assert ledger_bytes(c) is None
+        assert store._balance("test") == check_pages(db)
+        with db.connect() as c:
+            c.execute("VACUUM")
+        assert store._balance("test") == check_pages(db)
+    finally:
+        store.close()
+
+
+def test_concurrent_publications_cannot_spend_the_same_pages(settings):
+    db, store = fixture_store(settings)
+    try:
+        with db.connect() as c:
+            for key in ("a", "b"):
+                new_capture(c, key)
+        quota = store._balance("test") + 768 * 1024
+        ready = threading.Barrier(2)
+
+        def publish(key):
+            ready.wait(timeout=5)
+            try:
+                with db.connect() as c:
+                    c.execute("BEGIN IMMEDIATE")
+                    with metadata_write(c, quota):
+                        insert_packet(c, key, 512 * 1024, existing=True)
+                return True
+            except MetadataPressure:
+                return False
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            assert sum(pool.map(publish, ("a", "b"))) == 1
+        assert check_pages(db) <= quota
+        with db.read() as c:
+            assert c.execute("SELECT count(*) FROM packets").fetchone()[0] == 1
+    finally:
+        store.close()
+
+def test_cold_admission_and_replay_join_one_calibration(settings, monkeypatch):
+    from backend.http_utils import APIError
+
+    db, store = fixture_store(settings)
+    entered, resume = threading.Event(), threading.Event()
+    calls = []
+
+    def measure(reader):
+        calls.append(threading.current_thread().name)
+        entered.set()
+        assert resume.wait(5)
+        return 8192
+
+    try:
+        with db.connect() as c:
+            policy = store.policy(c).model_copy(update={"metadata_quota_bytes": 2**20})
+            c.execute("UPDATE storage_policy SET configuration=?", (policy.model_dump_json(),))
+            c.execute("CREATE TABLE side(payload)")
+            c.execute("INSERT INTO side VALUES(zeroblob(2097152))")
+        monkeypatch.setattr(store, "metadata_size", measure)
+        monkeypatch.setattr(store, "dbstat_available", True)
+        with pytest.raises(APIError) as cold:
+            store.require_metadata_baseline()
+        assert cold.value.code == "METADATA_CALIBRATING"
+        assert entered.wait(5)
+        store.expire_metadata()
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            replay = worker.submit(store.require_metadata_baseline, replay=True)
+            assert store.retirement_lock.acquire(blocking=False)
+            store.retirement_lock.release()
+            resume.set()
+            replay.result(timeout=5)
+        store.require_metadata_baseline()
+        assert len(calls) == 1
+    finally:
+        resume.set()
+        store.close()
+
+
+def test_post_meter_trigger_cannot_bypass_quota(settings):
+    db, store = fixture_store(settings)
+    try:
+        with db.connect() as c:
+            new_capture(c, "a")
+            c.execute("""CREATE TRIGGER unexpected AFTER UPDATE ON captures
+                    BEGIN UPDATE packets SET info=zeroblob(2097152); END""")
+        quota = store._balance("test") + 65536
+        with pytest.raises(CalibrationRequired):
+            with db.connect() as c:
+                c.execute("BEGIN IMMEDIATE")
+                with metadata_write(c, quota):
+                    insert_packet(c, existing=True)
+                c.execute("UPDATE captures SET file_size=1 WHERE id='a'")
+                confirm_publication(c, quota)
+        with db.read() as c:
+            assert not c.execute("SELECT 1 FROM packets").fetchone()
+            assert ledger_bytes(c) == quota - 65536
+    finally:
+        store.close()
