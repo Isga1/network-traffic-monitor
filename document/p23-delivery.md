@@ -36,7 +36,7 @@ PANEL_SHA 和 AGENT_SHA 为对应的可信 SHA-256。首次安装密码文件和
 
 卸载使用 sudo bash install.sh --role agent --uninstall 或 panel 对应命令。默认保留配置、凭据、数据和服务账户，可重新安装。另加 --purge-data 会删除该角色配置和数据，不删除独立备份或系统共享依赖。旧版本随包附带的卸载器语义不同，执行前请核对版本。
 
-当前入口支持检查 Debian 12/13、Ubuntu 22.04/24.04/26.04 上的 systemd、apt、x86_64 和 aarch64。依赖 Python 与 TShark 等系统软件，实际发行版兼容性待验证。发行包测试验证包角色、逐文件清单、内嵌脚本语法及 Panel 携带的 Agent 下载包。尚未声称实机安装通过。
+当前入口支持检查 Debian 12/13、Ubuntu 22.04/24.04/26.04 上的 systemd、apt、x86_64 和 aarch64。依赖 Python 与 TShark 等系统软件，实际发行版兼容性待验证。发行包测试验证包角色、逐文件清单、内嵌脚本语法及 Panel 携带的 Agent 下载包。原生运行记录见 P2.3.8。
 
 ## P2.3.4 Actions 和 Release
 
@@ -54,9 +54,9 @@ release.yml 在标签验证和测试后调用 docker.yml，先校验本地 amd64
 
 现有安装、升级命令携带可用架构各自的 SHA-256。引导脚本识别目标主机架构，按白名单下载，先核对摘要再提取。若只构建了部分架构则拒绝缺失项。仅有旧通用包时保持旧命令格式。Agent 无需仓库访问令牌。安装命令含一次性注册信息，升级命令不包含该信息。保留现有 TLS 校验和 WSS 注册流程。
 
-## P2.3.8 兼容验收准备
+## P2.3.8 兼容验收进展
 
-compatibility.yml 仅允许在 main 手动触发，先用 GitHub 托管的独立 Ubuntu 22.04 和 24.04 runner 验证原生安装。scripts/verify-native.sh 仅用于全新可销毁主机，检测已有程序、配置、数据和服务单元时拒绝运行。脚本通过本机回环注册节点并验证连接、同版本升级、保留数据重装和清理。远端 WSS/TLS、跨版本升级、ECS 抢占式实例、ARM 实机和其他发行版需要分别验收，不能从该脚本的结果推断。
+compatibility.yml 仅允许在 main 手动触发，先用 GitHub 托管的独立 Ubuntu 22.04 和 24.04 runner 验证原生安装。scripts/verify-native.sh 仅用于全新可销毁主机，检测已有程序、配置、数据和服务单元时拒绝运行。脚本用本机回环和一次性测试证书验证 HTTPS 注册、WSS 连接和 Panel 重启后的重连。Ubuntu 24.04 另从固定提交 aef9a81 构建旧版 Agent，Ubuntu 22.04 直接安装候选版。公网反向代理、ECS 抢占式实例、ARM 实机和其他发行版仍需分别验收。
 
 ### 2026-12-14 阶段验收
 
@@ -65,3 +65,22 @@ compatibility.yml 仅允许在 main 手动触发，先用 GitHub 托管的独立
 - [原生失败回滚和切换](https://github.com/Isga1/network-traffic-monitor/actions/runs/49156298283) 在两个版本均通过。使用同一份程序的两个合成版本目录。先给候选单元注入失败的 ExecStartPre，核对程序链接、服务健康、原包目录探针及节点连接，再切换至可启动的候选，复核配置摘要和连接。此项没有验证真实旧发行版升级。另有本地用例验证先恢复数据、尚未恢复配置时再次中断的恢复能力。
 - 本地 Windows 后端启用真实回环与 dbstat 的全量回归通过 176 项，新增恢复中断用例后部署专项 9 项通过。前端构建和 13 项单元测试通过。浏览器回归通过 40 项，缺少本地 GeoIP 数据库的 1 项条件跳过。候选文件和 SHA256SUMS 在本地 artifacts/p23-release。仅供验证，正式分发应使用标签工作流产生的同一组文件和摘要。
 - 暂未创建或改变任何 ECS。后续只在美国硅谷使用指定的 ecs.e-c2m1.large、ecs.c8y.small 抢占式实例，系统盘固定 20 GiB。按[工作计划](next-iteration-workplan.md)在创建请求中写入 60 分钟自动释放时间并核验，验收完成立即释放。抢占式实例保护时长与自动释放时间是两个独立参数。
+
+### 原生采集与升级排障
+
+- [22.04 受限进程对照](https://github.com/Isga1/network-traffic-monitor/actions/runs/49160703287) 中，runuser 探测成功，systemd 249 下 Agent 进程 NoNewPrivs 为 1，CapEff 为零。相同权限边界的临时服务复现了 dumpcap 打开 lo 权限不足。systemd 在非特权进程应用 seccomp 时可能强制启用该标志，见 [v249 源码](https://github.com/systemd/systemd/blob/v249/src/core/execute.c#L1328-L1350)。
+- 安装器改用候选单元的服务账户和隔离设置执行回环探测。仅当报权限错误且实测 NoNewPrivs 为 1 时，提示并从待安装 Agent 单元移除 RestrictSUIDSGID、RestrictAddressFamilies 和 LockPersonality，重新验证采集。该兼容路径减少了三项沙箱限制，仍保留非 root 账户、只读系统、私有临时目录和能力上限，未给 Python 进程添加环境能力。第二次探测失败则中止。Panel 单元不变。
+- [采集成功后卡在 analyzing 的记录](https://github.com/Isga1/network-traffic-monitor/actions/runs/49161291050) 显示两个状态表都未更新，调用栈指向 L2 写入结束后首次读取页面计数。Python 3.10 对共享写连接执行 set_authorizer(None) 会导致后续 SQL 失败。[Python 文档](https://docs.python.org/3.11/library/sqlite3.html#sqlite3.Connection.set_authorizer) 记录了从 3.11 才支持 None。3.10 现在仅在计量块退出时换回允许普通操作的回调。计量期间仍拒绝非授权表写入，保留事务内硬配额校验。另兼容旧版 sqlite3 缺失的异常码属性。
+
+### 68618d0 复测结果
+
+[常规 CI](https://github.com/Isga1/network-traffic-monitor/actions/runs/49198024839) 和 [原生兼容性](https://github.com/Isga1/network-traffic-monitor/actions/runs/49198034569) 均通过。两台均为 GitHub 托管的 amd64 一次性 runner。
+
+| 系统 | 升级前 | 候选版与恢复 |
+| --- | --- | --- |
+| [Ubuntu 22.04](https://github.com/Isga1/network-traffic-monitor/actions/runs/49198034569/job/151348653647) | 全新安装 0.8.0 和同版本重复安装 | 通过 |
+| [Ubuntu 24.04](https://github.com/Isga1/network-traffic-monitor/actions/runs/49198034569/job/151348653972) | 从 aef9a81 构建并安装 0.7.10 Agent，采集后升级至 0.8.0 | 通过 |
+
+两组都使用候选 Panel。先验证 HTTPS 注册及 WSS 上线，在 lo 采集测试进程产生的 12 个 UDP 报文，安装候选后重新查询，确认 Python 进程账户为 monitor-agent 且 CapEff 为零。重启 Panel 验证自动重连，另采集 12 个报文。对 Agent 注入启动失败并回滚、成功切换合成版本、卸载保留数据再重装后，分别查询两批数据，核对节点、批次、帧号、时间戳及逐帧原始字节 SHA-256。最后验证显式清理。
+
+该结果不覆盖整机重启、长期轮转、大库迁移、跨主机网络或 ARM 原生运行。阿里云验收尚未开始。尚无可从当前终端直接调用的阿里云会话，未下单，也未改动任何现存实例。
