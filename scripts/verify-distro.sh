@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Disposable hosted runners only. No host bind mounts or published ports.
+set -Eeuo pipefail
+[[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]] || exit 2
+case "$1" in
+  debian12|debian13)
+    [[ $(uname -m) == aarch64 ]]
+    image=debian:${1#debian}
+    deps='apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq systemd-sysv procps python3 ca-certificates'
+    ;;
+  *) exit 2 ;;
+esac
+echo "Host $(uname -m), image $image"
+docker build --pull -t monitor-test - <<EOF
+FROM $image
+RUN $deps
+EOF
+# systemd needs its own writable cgroup namespace, mount operations and file capabilities.
+box=$(docker run -d --privileged --cgroupns=private --tmpfs /run --tmpfs /tmp \
+  -e container=docker monitor-test /sbin/init)
+trap 'docker rm -f "$box" >/dev/null' EXIT
+inside() { docker exec "$box" "$@"; }
+inside systemctl is-system-running --wait || inside systemctl is-system-running | grep -qx degraded
+inside cat /etc/os-release
+inside uname -m
+docker cp dist "$box":/dist
+docker cp scripts/verify-native.sh "$box":/
+docker cp scripts/verify-upgrade.py "$box":/
+inside bash /verify-native.sh --disposable-host /dist
