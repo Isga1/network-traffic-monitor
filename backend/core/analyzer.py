@@ -1,6 +1,8 @@
 import csv
 import ipaddress
 import math
+import os
+from contextlib import contextmanager
 import subprocess
 import tempfile
 import threading
@@ -106,6 +108,39 @@ def check_tshark(executable: str | None) -> dict:
         return {"available": False, "version": None, "message": f"TShark 不可用：{error}"}
 
 
+@contextmanager
+def capture_input(path, command):
+    """Stream retained files on distributions whose TShark lacks Zstd."""
+    if path.suffix != ".zst" or os.environ.get("MONITOR_STREAM_ZSTD") != "1":
+        yield None
+        return
+    from ..pcap import open_capture
+
+    command[command.index("-r") + 1] = "-"
+    read_fd, write_fd = os.pipe()
+    errors = []
+
+    def pump():
+        try:
+            with os.fdopen(write_fd, "wb") as sink, open_capture(path) as source:
+                while chunk := source.read(65536):
+                    sink.write(chunk)
+        except BrokenPipeError:
+            pass  # Single-frame requests stop at -c before EOF.
+        except Exception as error:
+            errors.append(error)
+
+    worker = threading.Thread(target=pump, daemon=True)
+    worker.start()
+    try:
+        with os.fdopen(read_fd, "rb") as source:
+            yield source
+    finally:
+        worker.join(timeout=1)
+    if errors:
+        raise AnalysisError("INVALID_CAPTURE", "无法解压原始抓包") from errors[0]
+
+
 def analyze_capture(path: Path, executable: str, local_ips: set[str], timeout: float = 300,
                     progress: Callable[[int], None] | None = None,
                     packet_sink: Callable[[PacketRecord], None] | None = None, *, only_frame: int | None = None) -> Analysis:
@@ -119,9 +154,9 @@ def analyze_capture(path: Path, executable: str, local_ips: set[str], timeout: f
     result = Analysis()
     timed_out = threading.Event()
     # stderr goes to disk to avoid a full pipe deadlocking the streaming reader.
-    with tempfile.TemporaryFile() as stderr:
+    with tempfile.TemporaryFile() as stderr, capture_input(path, command) as source_stream:
         try:
-            process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=stderr,
+            process = subprocess.Popen(command, stdin=source_stream, stdout=subprocess.PIPE, stderr=stderr,
                                        text=True, encoding="utf-8", errors="replace")
         except OSError as error:
             raise AnalysisError("TSHARK_UNAVAILABLE", f"TShark 无法启动：{error}") from error

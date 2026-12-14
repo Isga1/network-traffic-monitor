@@ -297,6 +297,9 @@ PY
   if [[ -n $PANEL ]]; then printf 'PANEL_PUBLIC_URL=%s\n' "$PANEL" >> "$ENVFILE"; fi
 fi
 unit="$WORK/scripts/$SERVICE_NAME.service"
+if [[ $family == rpm && $runtime == python3.11 ]]; then
+  sed -i '/^\[Service\]/a Environment=MONITOR_STREAM_ZSTD=1' "$unit"
+fi
 if [[ $family == apk ]]; then unit="$WORK/scripts/monitor.openrc"; fi
 if [[ -n $UPGRADE ]]; then
   python3 "$APP/deployment.py" "$ROLE" upgrade "$RELEASE" "$unit"

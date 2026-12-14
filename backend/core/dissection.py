@@ -8,7 +8,7 @@ import xml.etree.ElementTree as ET
 from collections import OrderedDict
 from pathlib import Path
 
-from .analyzer import AnalysisError
+from .analyzer import AnalysisError, capture_input
 
 
 class PacketDissector:
@@ -43,9 +43,9 @@ class PacketDissector:
                        "-o", "tcp.desegment_tcp_streams:FALSE"]
             if output == "jsonraw":
                 command += ["-j", "frame"]
-            with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+            with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr, capture_input(path, command) as source_stream:
                 try:
-                    result = subprocess.run(command, stdout=stdout, stderr=stderr, timeout=self.timeout)
+                    result = subprocess.run(command, stdin=source_stream, stdout=stdout, stderr=stderr, timeout=self.timeout)
                 except subprocess.TimeoutExpired as error:
                     raise AnalysisError("PACKET_QUERY_TIMEOUT", "包详情查询超时，请稍后重试或调整 PACKET_QUERY_TIMEOUT_SECONDS") from error
                 except OSError as error:
