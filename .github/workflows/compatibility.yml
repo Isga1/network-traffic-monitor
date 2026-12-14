@@ -1,6 +1,12 @@
 name: Native compatibility
 on:
   workflow_dispatch:
+    inputs:
+      platform:
+        type: choice
+        description: Native Ubuntu hosts
+        options: [amd64, arm64, ubuntu26]
+        default: amd64
 permissions:
   contents: read
 jobs:
@@ -9,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, ubuntu-24.04]
+        os: ${{ fromJSON(inputs.platform == 'arm64' && '["ubuntu-22.04-arm","ubuntu-24.04-arm"]' || inputs.platform == 'ubuntu26' && '["ubuntu-26.04","ubuntu-26.04-arm"]' || '["ubuntu-22.04","ubuntu-24.04"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
@@ -22,6 +28,14 @@ jobs:
           package-manager-cache: false
       - name: Build verified packages
         run: |
+          . /etc/os-release
+          echo "Native runner $(uname -m) on $PRETTY_NAME"
+          case "${{ matrix.os }}:$(uname -m)" in
+            *-arm:aarch64) ;;
+            *-arm:*) exit 1 ;;
+            *:x86_64) ;;
+            *) exit 1 ;;
+          esac
           npm ci --prefix frontend
           npm run build --prefix frontend
           python3 scripts/build-agent-release.py --with-panel --output dist
