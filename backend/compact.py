@@ -88,9 +88,10 @@ def delete_packets(c, cid):
         c.execute("DELETE FROM packets WHERE capture_id=?", (cid,))
 
 
-def migrate_copy(c):
+def migrate_copy(c, *, change_counter=None):
     """Caller must own an isolated, unpublished copy. Never run at app startup."""
-    from .storage_capacity import install_accounting, table_bytes
+    import time
+    from .storage_capacity import install_accounting, set_balance, table_bytes
 
     if c.execute("PRAGMA user_version").fetchone()[0] != 14:
         raise ValueError("expected schema 14")
@@ -119,8 +120,14 @@ def migrate_copy(c):
         install_accounting(c)
         if c.execute("PRAGMA foreign_key_check").fetchone() or c.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
             raise ValueError("inconsistent database")
+        # The offline tool knows the original rollback-journal file counter.
+        # Only its next committed database image may receive this baseline.
+        if change_counter is not None:
+            c.execute("CREATE TABLE storage_l2_handoff (expected INTEGER NOT NULL)")
+            c.execute("INSERT INTO storage_l2_handoff VALUES (?)", (change_counter + 1,))
         used = table_bytes(c)
         if used > quota:
             raise ValueError("compact copy exceeds L2 quota")
+        set_balance(c, used, True, time.time())
         c.execute(f"PRAGMA user_version={VERSION}")
     return {"rows": rows, "used": used, "quota": quota}

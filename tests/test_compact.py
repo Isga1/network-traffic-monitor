@@ -113,3 +113,48 @@ def test_compact_live_rotation(tmp_path, tshark, rotation):
         assert ledger_bytes(c) == table_bytes(c)
         assert c.execute("SELECT COUNT(*) FROM packet_data").fetchone()[0] > 0
         assert not c.execute("SELECT 1 FROM monitor_jobs WHERE queue_pauses>0").fetchone()
+
+
+@pytest.mark.parametrize("extra_commit", [False, True])
+def test_offline_migration_handoff_is_single_use(settings, tmp_path, extra_commit):
+    from pathlib import Path
+    from backend.db import Database
+    from backend.storage import StorageManager
+
+    backup = tmp_path / "backup.sqlite3"
+    source = Database(backup)
+    source.initialize()
+    store = StorageManager(settings, source)
+    try:
+        if not store.dbstat_available:
+            pytest.skip("offline migration requires dbstat")
+        with source.connect() as c:
+            c.execute("""INSERT INTO captures(id,import_id,filename,file_size,created_at,status)
+                         VALUES('offline','offline','sample',0,1,'completed')""")
+            c.execute("""INSERT INTO packets(capture_id,packet_id,time_seconds,time_nanoseconds,
+                frame_length,captured_length,source,destination,protocol,protocols,info,direction)
+                VALUES('offline',1,1,0,60,60,'a','b','DATA','data','sample','unknown')""")
+    finally:
+        store.close()
+    output = tmp_path / "candidate.sqlite3"
+    # Exercise the real offline converter with the same SQLite build as the test.
+    import runpy
+    converter = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/compact-packets.py"))
+    result = converter["build"](backup, output)
+    with closing(sqlite3.connect(output)) as c:
+        assert c.execute("SELECT used_bytes FROM storage_l2_ledger").fetchone()[0] == result["used"]
+        if extra_commit:
+            c.execute("REINDEX packets_capture_time")
+            c.commit()
+    db = Database(output)
+    db.initialize()
+    with db.read() as c:
+        if extra_commit:
+            assert ledger_bytes(c) is None
+        else:
+            assert ledger_bytes(c) == table_bytes(c) == result["used"]
+        assert c.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+        assert not c.execute("SELECT * FROM storage_l2_handoff").fetchall()
+    db.initialize()
+    with db.read() as c:
+        assert ledger_bytes(c) is None

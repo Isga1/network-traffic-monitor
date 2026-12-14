@@ -11,6 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from backend.compact import migrate_copy
+from backend.storage_capacity import offline_counter
 
 
 def build(source, output):
@@ -29,7 +30,10 @@ def build(source, output):
                 db.backup(c)
             c.execute("PRAGMA journal_mode=DELETE")
             c.execute("PRAGMA foreign_keys=ON")
-            result = migrate_copy(c)
+            # Private, single-connection copy. No WAL or concurrent writer.
+            with tmp.open("rb") as db_file:
+                counter = offline_counter(db_file)
+                result = migrate_copy(c, change_counter=counter)
         # Same filesystem and no overwrite, even if a competing process created the target.
         os.link(tmp,output)
         return result

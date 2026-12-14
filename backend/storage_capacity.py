@@ -60,7 +60,43 @@ def table_bytes(connection, tables=METADATA_TABLES):
     return measure_tables(connection, tables)[0]
 
 
-def install_accounting(connection):
+def offline_counter(stream):
+    """SQLite rollback-journal header with a valid in-header page count."""
+    header = stream.read(100)
+    if (len(header) != 100 or header[:16] != b"SQLite format 3\0"
+            or header[18:20] != b"\x01\x01" or header[24:28] != header[92:96]):
+        return None
+    counter = int.from_bytes(header[24:28], "big")
+    return counter if 0 < counter < 0xffffffff else None
+
+
+def migration_baseline(connection, stream):
+    # Only the offline converter issues a single-use handoff. An extra commit
+    # (including REINDEX without DML) makes the file counter mismatch.
+    if not connection.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='storage_l2_handoff'").fetchone():
+        return None
+    with connection:
+        connection.execute("BEGIN IMMEDIATE")
+        expected = connection.execute("SELECT expected FROM storage_l2_handoff").fetchone()
+        if not expected:
+            return None
+        connection.execute("DELETE FROM storage_l2_handoff")
+        if (connection.execute("PRAGMA journal_mode").fetchone()[0] != "delete"
+                or connection.execute("PRAGMA auto_vacuum").fetchone()[0]
+                or expected[0] != offline_counter(stream)):
+            return None
+        row = accounting(connection)
+        if row["exact"] and row["balance"] is not None and 0 <= row["balance"] <= active_page_bytes(connection):
+            return (connection.execute("PRAGMA data_version").fetchone()[0], version(row)[:2])
+
+
+def install_accounting(connection, *, handoff=None):
+    if handoff is not None:
+        row = accounting(connection)
+        if (row["balance"] is not None and handoff == (
+                connection.execute("PRAGMA data_version").fetchone()[0], version(row)[:2])):
+            # The converter installed this exact schema, triggers and deltas.
+            return
     # Schema migration and process restart invalidate any previous baseline.
     # A revision in the same transaction covers cascading and external DML.
     connection.execute("""

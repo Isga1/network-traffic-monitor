@@ -1,7 +1,7 @@
 import sqlite3
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from .compact import VERSION as COMPACT_VERSION
@@ -467,9 +467,17 @@ class Database:
 
     def initialize(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.connect() as connection:
-            connection.execute("PRAGMA journal_mode = WAL")
+        from .storage_capacity import install_accounting, migration_baseline
+
+        # Keep the optional header descriptor open until SQLite releases its
+        # own locks. Closing another descriptor early can drop POSIX file locks.
+        with ExitStack() as resources, self.connect() as connection:
             version = connection.execute("PRAGMA user_version").fetchone()[0]
+            handoff = None
+            if version == COMPACT_VERSION and connection.execute("PRAGMA journal_mode").fetchone()[0] == "delete":
+                handoff = migration_baseline(connection, resources.enter_context(self.path.open("rb")))
+            if handoff is None:
+                connection.execute("PRAGMA journal_mode = WAL")
             # Publish the schema version only after idempotent column additions
             # and statistic markers have completed, so an interrupted upgrade
             # can safely run the backfill again.
@@ -618,12 +626,13 @@ class Database:
             connection.execute("DROP INDEX IF EXISTS packets_capture_flow")
             if not self.compact:
                 connection.execute("CREATE INDEX IF NOT EXISTS packets_flow_capture ON packets(flow_id,capture_id,packet_id)")
-            from .storage_capacity import install_accounting
-
-            install_accounting(connection)
+            install_accounting(connection, handoff=handoff)
             if not self.compact:
                 connection.execute("PRAGMA user_version = 14")
             connection.execute("RELEASE packet_flow_index")
+            if handoff is not None:
+                connection.commit()
+                connection.execute("PRAGMA journal_mode = WAL")
 
     def recover_interrupted(self):
         with self.connect() as connection:
