@@ -34,6 +34,10 @@ if [[ -n $REMOVE ]]; then
   exit 0
 fi
 [[ -z $PURGE ]] || fail '--purge-data requires --uninstall'
+if [[ -f /etc/alpine-release ]]; then
+  mkdir -p /run/lock
+  command -v flock >/dev/null || apk add --no-cache flock
+fi
 exec 8>"/run/lock/$SERVICE_NAME-install.lock"
 flock -n 8 || fail 'An installation is in progress'
 [[ ! -f $APP/pending.json ]] || fail 'Interrupted upgrade. Recover before proceeding.'
@@ -46,11 +50,18 @@ case "$ID:${VERSION_ID%%.*}" in
   debian:12|debian:13) family=apt ;;
   rocky:9|almalinux:9|alinux:3) family=rpm; runtime=python3.11 ;;
   rocky:10|almalinux:10) family=rpm; runtime=python3.12 ;;
+  alpine:3)
+    [[ $VERSION_ID =~ ^3\.(22|23|24)\. ]] || fail "Expected Alpine 3.22 through 3.24"
+    family=apk ;;
   fedora:4[2-5]) family=rpm; runtime=python3.13 ;;
   *) fail "Unsupported distribution: $ID $VERSION_ID";;
 esac
 case $(uname -m) in x86_64) ARCH=amd64 ;; aarch64) ARCH=arm64 ;; *) fail 'Unsupported architecture';; esac
-[[ $(cat /proc/1/comm) == systemd ]] || fail 'systemd must run as PID 1.'
+if [[ $family == apk ]]; then
+  [[ -e /run/openrc/softlevel ]] || fail 'OpenRC must be running.'
+else
+  [[ $(cat /proc/1/comm) == systemd ]] || fail 'systemd must run as PID 1.'
+fi
 if [[ -n $UPGRADE ]]; then
   [[ -f $ENVFILE && -L $APP/current ]] || fail 'No existing installation.'
 elif [[ -f $ENVFILE ]]; then
@@ -63,7 +74,9 @@ fi
 [[ $(sha256sum "$PACKAGE" | cut -d' ' -f1) == ${SHA,,} ]] || fail 'Package SHA-256 mismatch. Obtain the expected digest through a trusted channel.'
 WORK=$(mktemp -d /var/tmp/monitor-agent-install.XXXXXX)
 trap 'rm -rf -- "$WORK"' EXIT
-if [[ $family == rpm ]]; then
+if [[ $family == apk ]]; then
+  apk add --no-cache python3 py3-pip py3-virtualenv tshark iproute2 libcap-utils shadow runuser coreutils diffutils ca-certificates gcc musl-dev python3-dev
+elif [[ $family == rpm ]]; then
   pip_package=$runtime-pip
   if [[ $ID == fedora ]]; then pip_package=python3-pip; fi
   dnf install -y -q "$runtime" "$pip_package" diffutils wireshark-cli iproute libcap shadow-utils util-linux ca-certificates
@@ -102,7 +115,11 @@ for name,digest in manifest['sha256'].items():
 PY
 if [[ -e $RELEASE ]]; then
   if cmp -s "$WORK/MANIFEST.json" "$RELEASE/MANIFEST.json" && [[ $(readlink -f "$APP/current") == "$RELEASE" ]]; then
-    systemctl is-active --quiet "$SERVICE_NAME" || systemctl start "$SERVICE_NAME"
+    if [[ $family == apk ]]; then
+      rc-service "$SERVICE_NAME" status || rc-service "$SERVICE_NAME" start
+    else
+      systemctl is-active --quiet "$SERVICE_NAME" || systemctl start "$SERVICE_NAME"
+    fi
     python3 "$WORK/scripts/deployment.py" "$ROLE" health "$RELEASE"
     echo "$SERVICE_NAME @VERSION@ already installed"; exit 0
   fi
@@ -141,7 +158,11 @@ install -d -m 0755 "$RELEASE"
 cp -a "$WORK/backend" "$WORK/requirements.txt" "$WORK/VERSION" "$WORK/MANIFEST.json" "$RELEASE/"
 if [[ $ROLE == panel ]]; then cp -a "$WORK/frontend" "$WORK/artifacts" "$RELEASE/"; fi
 chmod -R a+rX "$RELEASE"
-python3 -m venv "$RELEASE/.venv"
+if [[ $family == apk ]]; then
+  python3 -m virtualenv --no-download "$RELEASE/.venv"
+else
+  python3 -m venv "$RELEASE/.venv"
+fi
 # EL9 and AL3 may link Python against a SQLite predating RETURNING and
 # MATERIALIZED. Build a private library for this venv, never replace host SQLite.
 if [[ $family == rpm ]] && ! python3 -c 'import sqlite3,sys; sys.exit(sqlite3.sqlite_version_info < (3, 35, 0))'; then
@@ -160,6 +181,10 @@ PROBE=$(runuser -u monitor-agent -- mktemp /var/lib/monitor-agent/captures/.inst
 # Some systemd versions force NoNewPrivs when applying seccomp as a
 # service user. Only adapt the candidate unit after reproducing that case.
 probe_unit() {
+  if [[ $family == apk ]]; then
+    runuser -u monitor-agent -- "$@"
+    return
+  fi
   local -a properties=()
   local line
   while IFS= read -r line; do
@@ -245,14 +270,22 @@ PY
   install -m 0640 -g "$SERVICE_NAME" "$WORK/scripts/panel.env.example" "$ENVFILE"
   if [[ -n $PANEL ]]; then printf 'PANEL_PUBLIC_URL=%s\n' "$PANEL" >> "$ENVFILE"; fi
 fi
+unit="$WORK/scripts/$SERVICE_NAME.service"
+if [[ $family == apk ]]; then unit="$WORK/scripts/monitor.openrc"; fi
 if [[ -n $UPGRADE ]]; then
-  python3 "$APP/deployment.py" "$ROLE" upgrade "$RELEASE" "$WORK/scripts/$SERVICE_NAME.service"
+  python3 "$APP/deployment.py" "$ROLE" upgrade "$RELEASE" "$unit"
   exit 0
 fi
 ln -s "$RELEASE" "$APP/current.new"
 mv -Tf "$APP/current.new" "$APP/current"
-install -m 0644 "$WORK/scripts/$SERVICE_NAME.service" "/etc/systemd/system/$SERVICE_NAME.service"
-systemctl daemon-reload
-systemctl enable --now "$SERVICE_NAME"
+if [[ $family == apk ]]; then
+  install -m 0755 "$unit" "/etc/init.d/$SERVICE_NAME"
+  rc-update add "$SERVICE_NAME" default
+  rc-service "$SERVICE_NAME" start
+else
+  install -m 0644 "$unit" "/etc/systemd/system/$SERVICE_NAME.service"
+  systemctl daemon-reload
+  systemctl enable --now "$SERVICE_NAME"
+fi
 python3 "$WORK/scripts/deployment.py" "$ROLE" health "$RELEASE"
 echo "$SERVICE_NAME @VERSION@ installed"

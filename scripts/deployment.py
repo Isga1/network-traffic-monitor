@@ -57,13 +57,70 @@ class Deployment:
         self.config = root / "etc" / self.name
         self.data = root / "var/lib" / self.name
         self.unit = root / "etc/systemd/system" / (self.name + ".service")
+        self.openrc = (root / "etc/alpine-release").is_file()
+        if self.openrc:
+            self.unit = root / "etc/init.d" / self.name
         self.ready = root / "run" / self.name / "ready"
         self.pending = self.app / "pending.json"
         self.current = self.app / "current"
         self.backups = self.data.parent / (self.name + "-backups")
 
     def system(self, *args):
-        return subprocess.check_output(["systemctl", *args], text=True).strip()
+        if not self.openrc:
+            return subprocess.check_output(["systemctl", *args], text=True).strip()
+        action = args[0]
+        if action == "daemon-reload":
+            return ""
+        if action == "show":
+            live = subprocess.run(["rc-service", self.name, "status"], capture_output=True)
+            if "ActiveState" in args:
+                return {0: "active", 3: "inactive"}.get(live.returncode, "failed")
+            if live.returncode or not self.ready.is_file():
+                return "0"
+            pid = self.ready.read_text().split(" ", 1)[0]
+            if pid.isdecimal() and (Path("/proc") / pid / "exe").exists():
+                return pid
+            return "0"
+        if action == "stop" and subprocess.run(["rc-service", self.name, "stopped"], capture_output=True).returncode == 0:
+            return ""
+        command = "status" if action == "is-active" else action
+        return subprocess.check_output(["rc-service", self.name, command], text=True).strip()
+
+    def launch(self):
+        # OpenRC has no EnvironmentFile. Never evaluate config as shell code.
+        import pwd
+        import shlex
+
+        if not self.openrc:
+            raise RuntimeError("OpenRC only")
+        role = self.name.removeprefix("monitor-")
+        user = pwd.getpwnam(self.name)
+        if user.pw_uid == 0 or user.pw_gid == 0:
+            raise RuntimeError("Expected dedicated service account")
+        env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": str(self.data),
+               "PYTHONDONTWRITEBYTECODE": "1", "MONITOR_READY_DIR": str(self.ready.parent)}
+        files = [self.config / (role + ".env")]
+        secret = self.config / "credentials/token.env"
+        if role == "agent" and secret.exists():
+            files.append(secret)
+        for path in files:
+            for line in path.read_text().splitlines():
+                if not line.strip() or line.lstrip().startswith("#"):
+                    continue
+                key, sep, value = line.partition("=")
+                if not sep or not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", key):
+                    raise ValueError("Invalid environment file")
+                env[key] = " ".join(shlex.split(value))
+        os.umask(0o077)
+        os.initgroups(self.name, user.pw_gid)
+        os.setgid(user.pw_gid)
+        os.setuid(user.pw_uid)
+        os.chdir(self.current)
+        exe = str(self.current / ".venv/bin/python")
+        args = ["backend.agent_daemon"] if role == "agent" else [
+            "uvicorn", "backend.main:app", "--host", "127.0.0.1", "--port", "8765",
+            "--workers", "1", "--timeout-graceful-shutdown", "330", "--ws-max-size", "33570816"]
+        os.execve(exe, [exe, "-m", *args], env)
 
     def check_space(self):
         size = validate_tree(self.data) + validate_tree(self.config)
@@ -177,7 +234,7 @@ class Deployment:
             atomic(self.pending, json.dumps(state))
             self.switch(release)
             shutil.copy2(unit, self.unit)
-            self.unit.chmod(0o644)
+            self.unit.chmod(0o755 if self.openrc else 0o644)
             self.system("daemon-reload")
             # Database.initialize runs as the service user before the ready marker.
             self.system("start", self.name)
@@ -203,12 +260,14 @@ class Deployment:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=("panel", "agent"))
-    parser.add_argument("action", choices=("upgrade", "recover", "health"))
+    parser.add_argument("action", choices=("upgrade", "recover", "health", "launch"))
     parser.add_argument("release", type=Path, nargs="?")
     parser.add_argument("unit", type=Path, nargs="?")
     args = parser.parse_args()
     deployment = Deployment(args.role)
-    if args.action == "recover":
+    if args.action == "launch":
+        deployment.launch()
+    elif args.action == "recover":
         deployment.recover()
     elif args.action == "health":
         deployment.health(args.release.name)

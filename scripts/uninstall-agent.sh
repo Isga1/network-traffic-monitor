@@ -10,11 +10,17 @@ esac
 exec 8>"/run/lock/monitor-$ROLE-install.lock"
 flock -n 8 || exit 1
 [[ ! -e /opt/monitor-$ROLE/pending.json ]] || { echo 'Recover pending upgrade before removal.' >&2; exit 1; }
-if [[ -f /etc/systemd/system/monitor-$ROLE.service ]]; then
+if [[ -f /etc/alpine-release ]]; then
+  if [[ -f /etc/init.d/monitor-$ROLE ]]; then
+    rc-service "monitor-$ROLE" stop
+    rc-update del "monitor-$ROLE" default
+    rm -f -- "/etc/init.d/monitor-$ROLE"
+  fi
+elif [[ -f /etc/systemd/system/monitor-$ROLE.service ]]; then
   systemctl disable --now "monitor-$ROLE.service"
+  rm -f -- /etc/systemd/system/monitor-$ROLE.service
+  systemctl daemon-reload
 fi
-rm -f -- /etc/systemd/system/monitor-$ROLE.service
-systemctl daemon-reload
 for PROFILE in /etc/apparmor.d/tshark /etc/apparmor.d/usr.bin.tshark; do
   LOCAL_NAME=$(basename "$PROFILE")
   if [[ -f /etc/apparmor.d/local/$LOCAL_NAME ]]; then

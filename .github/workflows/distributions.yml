@@ -4,7 +4,7 @@ on:
     inputs:
       family:
         type: choice
-        options: [debian, enterprise9, enterprise10, alinux]
+        options: [debian, enterprise9, enterprise10, alinux, alpine]
         default: debian
 permissions:
   contents: read
@@ -15,7 +15,7 @@ jobs:
       fail-fast: false
       matrix:
         os: ${{ fromJSON(inputs.family == 'debian' && '["ubuntu-24.04-arm"]' || '["ubuntu-24.04"]') }}
-        distro: ${{ fromJSON(inputs.family == 'debian' && '["debian12","debian13"]' || inputs.family == 'enterprise9' && '["rocky9","alma9"]' || inputs.family == 'alinux' && '["alinux3"]' || '["rocky10","alma10","fedora"]') }}
+        distro: ${{ fromJSON(inputs.family == 'debian' && '["debian12","debian13"]' || inputs.family == 'enterprise9' && '["rocky9","alma9"]' || inputs.family == 'alpine' && '["alpine"]' || inputs.family == 'alinux' && '["alinux3"]' || '["rocky10","alma10","fedora"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:

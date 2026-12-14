@@ -4,7 +4,7 @@ set -Eeuo pipefail
 umask 077
 [[ $EUID == 0 && ${1:-} == --disposable-host ]] || exit 2
 for role in panel agent; do
-  for path in /opt/monitor-$role /etc/monitor-$role /var/lib/monitor-$role /etc/systemd/system/monitor-$role.service; do
+  for path in /opt/monitor-$role /etc/monitor-$role /var/lib/monitor-$role /etc/systemd/system/monitor-$role.service /etc/init.d/monitor-$role; do
     [[ ! -e $path && ! -L $path ]] || { echo 'Refusing to touch existing installation'; exit 1; }
   done
 done
@@ -28,14 +28,20 @@ deploy() {
   shift 2
   bash install.sh --role "$role" --package "$file" --sha256 "$(cut -d' ' -f1 "$file.sha256")" --panel "$external" "$@"
 }
-if command -v dnf >/dev/null; then dnf -qy install openssl socat procps-ng; fi
-openssl rand -hex 32 > "$W/password"
+if command -v dnf >/dev/null; then
+  dnf -qy install openssl socat procps-ng
+  openssl rand -hex 32 > "$W/password"
+else
+  python3 -c 'import secrets;print(secrets.token_urlsafe(32))' > "$W/password"
+fi
 deploy panel "$panel" --password-file "$W/password"
 # Loopback-only TLS terminator. Only the test Agent trusts this temporary certificate.
 if command -v dnf >/dev/null; then
   python3() { /opt/monitor-panel/current/.venv/bin/python "$@"; }
 else
+  if [[ -f /etc/alpine-release ]]; then apk add --no-cache socat openssl procps-ng; else
   DEBIAN_FRONTEND=noninteractive apt-get install -y -qq socat openssl >/dev/null
+  fi
 fi
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
   -addext 'subjectAltName=IP:127.0.0.1' -keyout "$W/key.pem" -out "$W/ca.pem" 2>/dev/null
@@ -75,7 +81,10 @@ cat >> /etc/monitor-agent/agent.env <<'PROFILE'
 CAPTURE_INTERFACES='["lo"]'
 CAPTURE_PROFILES='{"compat":"udp and dst port 38917"}'
 PROFILE
-systemctl restart monitor-agent
+restart_service() {
+  if [[ -f /etc/alpine-release ]]; then rc-service "$1" restart; else systemctl restart "$1"; fi
+}
+restart_service monitor-agent
 verify_connection() {
   python3 - "$W" "$origin" <<'PY'
 import http.cookiejar,json,sys,time,urllib.request
@@ -98,11 +107,11 @@ verify_connection
 python3 "$checker" "$W" capture
 deploy agent "$agent" --upgrade
 verify_connection
-pid=$(systemctl show monitor-agent -p MainPID --value)
+pid=$(cut -d" " -f1 /run/monitor-agent/ready)
 grep -Eq '^CapEff:[[:space:]]+0+$' "/proc/$pid/status"
 test "$(ps -p "$pid" -o user:32= | xargs)" = monitor-agent
 python3 "$checker" "$W" verify
-systemctl restart monitor-panel
+restart_service monitor-panel
 python3 /opt/monitor-panel/deployment.py panel health "$(readlink -f /opt/monitor-panel/current)"
 verify_connection
 python3 "$checker" "$W" verify
@@ -114,6 +123,7 @@ python3 "$checker" "$W" capture candidate
 app=/opt/monitor-agent
 old=$(readlink -f "$app/current")
 unit=/etc/systemd/system/monitor-agent.service
+if [[ -f /etc/alpine-release ]]; then unit=/etc/init.d/monitor-agent; fi
 data=/var/lib/monitor-agent
 printf 'keep' > "$data/captures/.rollback-probe"
 snapshot=$(sha256sum /etc/monitor-agent/agent.env)
@@ -121,7 +131,11 @@ for version in 9000.0.1 9000.0.2; do
   cp -a "$old" "$app/releases/$version"
   printf '%s\n' "$version" > "$app/releases/$version/VERSION"
 done
-sed '/^ExecStart=/i ExecStartPre=/usr/bin/false' "$unit" > "$W/broken.service"
+if [[ -f /etc/alpine-release ]]; then
+  sed '/^start_pre() {/a\    return 1' "$unit" > "$W/broken.service"
+else
+  sed '/^ExecStart=/i ExecStartPre=/usr/bin/false' "$unit" > "$W/broken.service"
+fi
 if python3 "$app/deployment.py" agent upgrade "$app/releases/9000.0.1" "$W/broken.service" 2>"$W/rejected"; then
   echo 'Broken service unexpectedly accepted' >&2
   exit 1

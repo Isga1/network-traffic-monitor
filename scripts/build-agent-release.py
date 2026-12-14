@@ -38,6 +38,7 @@ def build(destination, panel=False, arch=None):
         "scripts/bootstrap-agent.sh",
         "scripts/uninstall-agent.sh",
         "scripts/monitor-agent.service",
+        "scripts/monitor.openrc",
     ):
         files[name] = (ROOT / name).read_bytes().replace(b"\r\n", b"\n")
     for name, data in files.items():

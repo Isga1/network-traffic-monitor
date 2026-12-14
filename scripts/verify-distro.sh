@@ -3,6 +3,10 @@
 set -Eeuo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]] || exit 2
 case "$1" in
+  alpine)
+    image=alpine:3.23
+    deps='apk add --no-cache openrc bash python3 coreutils && echo rc_sys=docker >> /etc/rc.conf'
+    ;;
   debian12|debian13)
     [[ $(uname -m) == aarch64 ]]
     image=debian:${1#debian}
@@ -25,16 +29,24 @@ FROM $image
 RUN $deps
 EOF
 # systemd needs its own writable cgroup namespace, mount operations and file capabilities.
+if [[ $1 == alpine ]]; then
+  box=$(docker run -d --tmpfs /run --tmpfs /tmp --cap-add NET_ADMIN monitor-test sleep 3600)
+else
 box=$(docker run -d --privileged --cgroupns=private --tmpfs /run --tmpfs /tmp \
   -e container=docker monitor-test /sbin/init)
+fi
 trap 'docker rm -f "$box" >/dev/null' EXIT
 inside() { docker exec "$box" "$@"; }
+if [[ $1 == alpine ]]; then
+  inside openrc default
+else
 for _ in {1..60}; do
   state=$(inside systemctl is-system-running 2>/dev/null || true)
   [[ $state == running || $state == degraded ]] && break
   sleep 1
 done
 [[ $state == running || $state == degraded ]] || { docker logs --tail 30 "$box"; exit 1; }
+fi
 inside cat /etc/os-release
 inside uname -m
 docker cp dist "$box":/dist
