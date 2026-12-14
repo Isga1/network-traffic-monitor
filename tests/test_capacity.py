@@ -637,3 +637,48 @@ def test_busy_snapshot_write_keeps_measured_values_without_rescanning(settings, 
         assert store.performance.summary()["capacity_counters"]["page.snapshot_write_errors"] == 2
     finally:
         store.close()
+
+
+def test_capacity_audit_resolves_compressed_path_inside_lease(settings, monkeypatch):
+    from contextlib import contextmanager
+    from pathlib import Path
+    import runpy
+    import struct
+    from backend.pcap import block, compress_capture
+
+    verify = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/benchmark-capacity.py"))["verify_files"]
+    db, store = fixture_store(settings)
+    try:
+        original = settings.data_dir / "original.pcapng"
+        target = settings.data_dir / "compressed.pcapng.zst"
+        marker = b"capacity"
+        packet = marker + bytes(8)
+        original.write_bytes(
+            block("<", 0x0A0D0D0A, struct.pack("<IHHq", 0x1A2B3C4D, 1, 0, -1))
+            + block("<", 1, struct.pack("<HHI", 1, 0, 65535))
+            + block("<", 6, struct.pack("<IIIII", 0, 0, 0, len(packet), len(packet)) + packet)
+        )
+        with db.connect() as c:
+            new_capture(c, "first")
+            c.execute("UPDATE captures SET raw_path=? WHERE id='first'", (original.name,))
+            c.execute("""INSERT INTO monitor_jobs(id,request_id,parameters,interface,profile,local_ips,
+                source_label,status,created_at) VALUES ('job','request','{}','lo','all','[]','','completed',1)""")
+            c.execute("""INSERT INTO monitor_segments(id,monitor_id,sequence,capture_id,source_path,status,closed_at)
+                VALUES ('s','job',1,'first','file','completed',1)""")
+        lease = db.file_lease
+
+        @contextmanager
+        def publish_before_lease(cid):
+            compress_capture(original, target)
+            with db.connect() as c:
+                c.execute("UPDATE captures SET raw_path=? WHERE id=?", (target.name, cid))
+            original.unlink()
+            with lease(cid):
+                yield
+
+        monkeypatch.setattr(db, "file_lease", publish_before_lease)
+        result = verify(db, settings, "job", marker, 1)
+        assert target.exists() and not db.raw_readers
+        assert result["files"] == 1 and result["missing_files"] == result["missing"] == 0
+    finally:
+        store.close()

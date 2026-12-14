@@ -85,29 +85,38 @@ def verify_files(db, settings, job, marker, sent):
     from backend.pcap import blocks, open_capture
 
     with db.read() as c:
-        files = c.execute("""SELECT s.sequence,c.raw_path FROM monitor_segments s
-            LEFT JOIN captures c ON c.id=s.capture_id WHERE s.monitor_id=? ORDER BY s.sequence""", (job,)).fetchall()
+        files = c.execute("""SELECT capture_id FROM monitor_segments
+            WHERE monitor_id=? ORDER BY sequence""", (job,)).fetchall()
     seen = bytearray(sent)
     duplicates = other = missing_files = 0
-    for _, raw in files:
-        if raw is None:
+    for (cid,) in files:
+        # Compression may publish a new path after the segment list was read.
+        # Acquire the same lease as the packet viewer before resolving each path.
+        if not cid:
             missing_files += 1
             continue
-        with open_capture(settings.data_dir / raw) as stream:
-            for endian, kind, body in blocks(stream):
-                if kind != 6:
-                    continue
-                length = struct.unpack_from(endian + "I", body, 12)[0]
-                packet = body[20:20 + length]
-                if not packet.endswith(marker + packet[-8:]):
-                    other += 1
-                    continue
-                seq = int.from_bytes(packet[-8:], "big")
-                if seq >= sent:
-                    other += 1
-                else:
-                    duplicates += seen[seq]
-                    seen[seq] = 1
+        with db.file_lease(cid):
+            with db.read() as c:
+                row = c.execute("SELECT raw_path FROM captures WHERE id=?", (cid,)).fetchone()
+            if not row or not row[0]:
+                missing_files += 1
+                continue
+            raw = row[0]
+            with open_capture(settings.data_dir / raw) as stream:
+                for endian, kind, body in blocks(stream):
+                    if kind != 6:
+                        continue
+                    length = struct.unpack_from(endian + "I", body, 12)[0]
+                    packet = body[20:20 + length]
+                    if not packet.endswith(marker + packet[-8:]):
+                        other += 1
+                        continue
+                    seq = int.from_bytes(packet[-8:], "big")
+                    if seq >= sent:
+                        other += 1
+                    else:
+                        duplicates += seen[seq]
+                        seen[seq] = 1
     return dict(sent=sent, missing=seen.count(0), first_missing=seen.find(0), last_missing=seen.rfind(0),
                 duplicates=duplicates, unexpected=other,
                 missing_files=missing_files, files=len(files))
