@@ -20,7 +20,12 @@ box=$(docker run -d --privileged --cgroupns=private --tmpfs /run --tmpfs /tmp \
   -e container=docker monitor-test /sbin/init)
 trap 'docker rm -f "$box" >/dev/null' EXIT
 inside() { docker exec "$box" "$@"; }
-inside systemctl is-system-running --wait || inside systemctl is-system-running | grep -qx degraded
+for _ in {1..60}; do
+  state=$(inside systemctl is-system-running 2>/dev/null || true)
+  [[ $state == running || $state == degraded ]] && break
+  sleep 1
+done
+[[ $state == running || $state == degraded ]] || { docker logs --tail 30 "$box"; exit 1; }
 inside cat /etc/os-release
 inside uname -m
 docker cp dist "$box":/dist
