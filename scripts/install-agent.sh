@@ -64,7 +64,9 @@ fi
 WORK=$(mktemp -d /var/tmp/monitor-agent-install.XXXXXX)
 trap 'rm -rf -- "$WORK"' EXIT
 if [[ $family == rpm ]]; then
-  dnf install -y -q "$runtime" "$runtime-pip" wireshark-cli iproute libcap shadow-utils util-linux ca-certificates
+  pip_package=$runtime-pip
+  if [[ $ID == fedora ]]; then pip_package=python3-pip; fi
+  dnf install -y -q "$runtime" "$pip_package" diffutils wireshark-cli iproute libcap shadow-utils util-linux ca-certificates
   python3() { "/usr/bin/$runtime" "$@"; }
 else
 if [[ $ROLE == agent ]]; then echo 'wireshark-common wireshark-common/install-setuid boolean true' | debconf-set-selections; fi
