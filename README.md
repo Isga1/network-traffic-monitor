@@ -1,6 +1,8 @@
 # 基于 Python 和 Wireshark 的网络流量分析与异常检测系统
 
-**P2.2.8** 已部署到测试节点，C 阶段实负载表现待观测。系统支持离线分析、持续采集、跨分段分析、WSS 主动连接、分层存储和字段与字节联动。Vue 3 + TypeScript 提供中文面板，Python + FastAPI 调用 dumpcap / TShark，各实例独立保存 SQLite 与原包。P2.3 开发候选 **0.8.0**（[原生安装与回滚说明](document/p23-delivery.md)），上一交付版本 **0.7.10**，默认 SQLite schema **v14**。
+**P2.2.8** 已部署到测试节点，C 阶段实负载表现待观测。系统支持离线分析、持续采集、跨分段分析、WSS 主动连接、分层存储和字段与字节联动。Vue 3 + TypeScript 提供中文面板，Python + FastAPI 调用 dumpcap / TShark，各实例独立保存 SQLite 与原包。P2.3 开发候选 **0.8.1**（[原生安装与回滚说明](document/p23-delivery.md)），上一发布版本 **0.8.0**，默认 SQLite schema **v14**。
+
+0.8.1 新增 Debian ARM64 的实机验收、DNF 和 Alpine OpenRC 安装路径。各系统的实测架构、安装前置条件和限制见[多系统兼容性记录](document/p23-platforms.md)。
 
 **P2.2.9** 在曲线上标记逐包、会话、完整或截断原包及聚合的保留区间。各分析页可展开查看实际统计范围。逐包索引可以先于会话回收，原包尚存时支持对小选区临时解析。小时级报文查询继续使用常驻逐包索引，先筛选再全局排序和分页。紧凑格式 **v15** 仅可显式离线转换，不在启动时迁移。参见[对照数据、回源限制和回滚步骤](document/p229-delivery.md)。
 
