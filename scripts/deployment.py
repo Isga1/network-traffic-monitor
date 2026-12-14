@@ -78,8 +78,16 @@ class Deployment:
             if live.returncode or not self.ready.is_file():
                 return "0"
             pid = self.ready.read_text().split(" ", 1)[0]
-            if pid.isdecimal() and (Path("/proc") / pid / "exe").exists():
-                return pid
+            if pid.isdecimal():
+                import pwd
+                try:
+                    proc = Path("/proc") / pid
+                    if proc.stat().st_uid == pwd.getpwnam(self.name).pw_uid and (
+                        proc / "cmdline"
+                    ).read_bytes().split(b"\\0", 1)[0] == os.fsencode(self.current / ".venv/bin/python"):
+                        return pid
+                except FileNotFoundError:
+                    pass
             return "0"
         if action == "stop" and subprocess.run(["rc-service", self.name, "stopped"], capture_output=True).returncode == 0:
             return ""
