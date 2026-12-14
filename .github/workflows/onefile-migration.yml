@@ -1,0 +1,51 @@
+name: OneFile migration
+on:
+  workflow_call:
+  workflow_dispatch:
+    inputs:
+      build:
+        description: Trusted main branch Panel image workflow run ID
+        type: string
+        required: true
+permissions:
+  contents: read
+  actions: read
+jobs:
+  migration:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 256702903cc8bfe4d1f47a97a630f28f0188bcb9 # v0.8.0
+          path: previous
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Retrieve same-repository builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ inputs.build || github.run_id }}
+        run: |
+          [[ "$RUN" =~ ^[0-9]+$ ]]
+          if [[ "$RUN" != "$GITHUB_RUN_ID" ]]; then
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" | jq -e --arg repo "$GITHUB_REPOSITORY" '
+              .event=="workflow_dispatch" and .head_branch=="main" and .head_repository.full_name==$repo and .path==".github/workflows/docker.yml"'
+          fi
+          gh run download "$RUN" -n onefile-agent-ubuntu-22.04 -D agents
+          gh run download "$RUN" -n onefile-panel-ubuntu-22.04 -D dist
+      - name: Build v0.8.0 from its original sources
+        working-directory: previous
+        run: |
+          npm ci --prefix frontend
+          npm run build --prefix frontend
+          python3 scripts/build-agent-release.py --with-panel --output legacy
+          cd legacy
+          sha256sum *.tar.gz *.sh > SHA256SUMS
+      - name: Verify cross-version migration and recovery
+        run: sudo bash scripts/verify-native.sh --disposable-host "$PWD/previous/legacy" "" --onefile

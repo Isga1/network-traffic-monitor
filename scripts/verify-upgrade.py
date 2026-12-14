@@ -16,7 +16,7 @@ client = urllib.request.build_opener(urllib.request.ProxyHandler({}),
 
 def api(route, body=None):
     req = urllib.request.Request("http://127.0.0.1:8765/api/v1/" + route,
-                                 data=json.dumps(body).encode() if body else None,
+                                 data=json.dumps(body).encode() if body is not None else None,
                                  headers={"Content-Type": "application/json"})
     try:
         response = client.open(req, timeout=30)
@@ -36,6 +36,30 @@ node, = api("nodes")["items"]
 root = "nodes/" + node["node_id"]
 record = work / ("candidate.json" if sys.argv[3:] == ["candidate"] else "capture.json")
 payload = b"monitor-owned-upgrade-test"
+if sys.argv[2] == "rotate":
+    jobs = root + "/monitor/jobs"
+    job = api(jobs, dict(request_id=str(uuid.uuid4()), interface="lo", profile="compat"))
+    route = jobs + "/" + job["job_id"]
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+        receiver.bind(("127.0.0.1", 38917))
+        receiver.settimeout(2)
+        time.sleep(2)
+        for _ in range(100):
+            sender.sendto(payload, receiver.getsockname())
+            assert receiver.recv(128) == payload
+            time.sleep(.06)
+    api(route + "/stop", {})
+    for _ in range(60):
+        final = api(route)
+        if final["status"] == "completed":
+            break
+        time.sleep(.5)
+    assert final["status"] == "completed" and final["process_starts"] == 1
+    assert final["processed_packets"] == 100 and final["processed_segments"] >= 3
+    parts = api(route + "/segments")["items"]
+    assert sum(part["packet_count"] for part in parts) == 100
+    print("Continuous loopback capture verified", final["processed_segments"], "segments")
+    sys.exit(0)
 if sys.argv[2] == "capture":
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
         receiver.bind(("127.0.0.1", 38917))

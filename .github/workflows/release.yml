@@ -26,8 +26,14 @@ jobs:
   binaries:
     needs: validate
     uses: ./.github/workflows/onefile.yml
+  migration:
+    needs: binaries
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/onefile-migration.yml
   image:
-    needs: [build, binaries]
+    needs: [build, binaries, migration]
     permissions:
       contents: read
       packages: write

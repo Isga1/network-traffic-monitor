@@ -105,6 +105,43 @@ PY
 }
 verify_connection
 python3 "$checker" "$W" capture
+if [[ ${4:-} == --onefile ]]; then
+  root=$(dirname "$(dirname "$checker")")
+  cd "$root"
+  panel=dist/monitor-panel-linux-$ARCH
+  agent=agents/monitor-agent-linux-$ARCH
+  (cd dist && sha256sum -c *.sha256)
+  (cd agents && sha256sum -c *.sha256)
+  snapshot=$(sha256sum /etc/monitor-agent/credentials/token.env /etc/monitor-panel/credentials/admin-password)
+  bash scripts/install-panel.sh --upgrade --yes --skip-deps --package "$panel" --sha256 "$(cut -d' ' -f1 "$panel.sha256")"
+  curl -fsS "$origin/api/v1/releases/$(cat VERSION)/bootstrap-agent.sh" -o "$W/bootstrap"
+  printf '\nMONITOR_SEGMENT_SECONDS=1\n' >>/etc/monitor-agent/agent.env
+  bash "$W/bootstrap" --upgrade --panel "$external" --ca-file "$W/ca.pem" "--$ARCH-sha256" "$(cut -d' ' -f1 "$agent.sha256")" --skip-deps
+  test "$snapshot" = "$(sha256sum /etc/monitor-agent/credentials/token.env /etc/monitor-panel/credentials/admin-password)"
+  verify_connection
+  python3 "$checker" "$W" verify
+  python3 "$checker" "$W" rotate
+  # Kill the transaction manager after switching to a deliberately blocked unit.
+  unit=/etc/systemd/system/monitor-agent.service
+  sed '/^ExecStart=/i ExecStartPre=/bin/sleep 50' "$unit" > "$W/blocked"
+  /usr/local/bin/monitor-agent --manage install --unit "$W/blocked" &
+  parent=$!
+  for _ in {1..80}; do
+    if grep -q '^ExecStartPre=/bin/sleep' "$unit" && [[ $(systemctl show monitor-agent -p SubState --value) == start-pre ]]; then break; fi
+    sleep .5
+  done
+  test "$(systemctl show monitor-agent -p SubState --value)" = start-pre
+  child=$(pgrep -P "$parent" -x monitor-agent)
+  kill -KILL "$child"
+  wait "$parent" || true
+  test -f /var/lib/monitor-agent-backups/binary-pending.json
+  bash "$W/bootstrap" --recover
+  test ! -f /var/lib/monitor-agent-backups/binary-pending.json
+  verify_connection
+  python3 "$checker" "$W" verify
+  echo 'Source migration, rotation and interrupted upgrade recovery passed'
+  exit 0
+fi
 deploy agent "$agent" --upgrade
 verify_connection
 pid=$(cut -d" " -f1 /run/monitor-agent/ready)
