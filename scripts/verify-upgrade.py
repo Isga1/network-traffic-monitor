@@ -48,12 +48,20 @@ if sys.argv[2] == "rotate":
             sender.sendto(payload, receiver.getsockname())
             assert receiver.recv(128) == payload
             time.sleep(.06)
+    # Wait for dumpcap to publish the last ring file before stopping.
+    for _ in range(40):
+        live = api(route)
+        if live["processed_packets"] >= 100 or live["status"] != "running":
+            break
+        time.sleep(.25)
     api(route + "/stop", {})
     for _ in range(60):
         final = api(route)
         if final["status"] == "completed":
             break
         time.sleep(.5)
+    print("Rotation counts", {key: final.get(key) for key in
+          ("status", "process_starts", "processed_packets", "processed_segments", "lost_segments", "failed_segments", "pause_reason")})
     assert final["status"] == "completed" and final["process_starts"] == 1
     assert final["processed_packets"] == 100 and final["processed_segments"] >= 3
     parts = api(route + "/segments")["items"]
