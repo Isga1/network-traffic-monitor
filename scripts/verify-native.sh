@@ -34,7 +34,9 @@ deploy panel "$panel" --password-file "$W/password"
 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq socat openssl >/dev/null
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
   -addext 'subjectAltName=IP:127.0.0.1' -keyout "$W/key.pem" -out "$W/ca.pem" 2>/dev/null
-socat "OPENSSL-LISTEN:18765,bind=127.0.0.1,reuseaddr,fork,cert=$W/ca.pem,key=$W/key.pem,verify=0" TCP:127.0.0.1:8765 &
+# A forked WSS connection can outlive the listener until the guest reboots.
+# Do not let any proxy process hold open the SSH session's output pipes.
+socat "OPENSSL-LISTEN:18765,bind=127.0.0.1,reuseaddr,fork,cert=$W/ca.pem,key=$W/key.pem,verify=0" TCP:127.0.0.1:8765 </dev/null >"$W/proxy.log" 2>&1 &
 proxy=$!
 for _ in {1..20}; do
   kill -0 "$proxy"
@@ -147,6 +149,7 @@ if [[ ${4:-} == --guest-reboot ]]; then
   test "$(systemd-detect-virt --vm)" = kvm
   mkdir -m 700 /root/monitor-reboot-test
   cp "$W"/{password,ca.pem,key.pem,capture.json,candidate.json} /root/monitor-reboot-test/
+  echo 'Guest prepared for reboot'
   exit 0
 fi
 for role in agent panel; do

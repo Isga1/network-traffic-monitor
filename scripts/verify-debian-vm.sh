@@ -51,7 +51,7 @@ qemu-system-x86_64 -enable-kvm -cpu host -smp 2 -m 2048 \
   -nic user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:2222-:22 &
 vm=$!
 guest() {
-  ssh -i client -o BatchMode=yes -o ConnectTimeout=4 -o StrictHostKeyChecking=yes \
+  ssh -i client -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -o BatchMode=yes -o ConnectTimeout=4 -o StrictHostKeyChecking=yes \
     -o UserKnownHostsFile=known -p 2222 tester@127.0.0.1 "$@"
 }
 for _ in {1..40}; do
@@ -71,6 +71,7 @@ for _ in {1..45}; do
   sleep 2
 done
 [[ -n $after && $before != "$after" ]]
+echo 'New guest boot ID confirmed'
 guest 'sudo bash -se' <<'CHECK'
 set -Euo pipefail
 cloud-init status --wait
@@ -79,7 +80,7 @@ for role in panel agent; do
   systemctl is-enabled "monitor-$role"
   python3 "/opt/monitor-$role/deployment.py" "$role" health "$(readlink -f "/opt/monitor-$role/current")"
 done
-socat "OPENSSL-LISTEN:18765,bind=127.0.0.1,reuseaddr,fork,cert=$work/ca.pem,key=$work/key.pem,verify=0" TCP:127.0.0.1:8765 &
+socat "OPENSSL-LISTEN:18765,bind=127.0.0.1,reuseaddr,fork,cert=$work/ca.pem,key=$work/key.pem,verify=0" TCP:127.0.0.1:8765 </dev/null >"$work/proxy.log" 2>&1 &
 proxy=$!
 trap 'kill "$proxy" 2>/dev/null || true' EXIT
 for _ in {1..30}; do
