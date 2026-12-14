@@ -28,7 +28,7 @@ jobs:
       - name: Verify timed capture, rotation, idle coverage and compact storage
         run: |
           uname -m
-          sudo -u "$USER" -g wireshark env RUN_LIVE_CAPTURE_TESTS=1 "$PWD/.venv/bin/python" -m pytest -v -rs --junitxml=live.xml \
+          sudo runuser -u "$USER" -g wireshark -- env RUN_LIVE_CAPTURE_TESTS=1 "$PWD/.venv/bin/python" -m pytest -v -rs --junitxml=live.xml \
             tests/test_agent.py::test_real_dumpcap_duration_stop_and_bytes \
             tests/test_monitor.py::test_native_continuous_rotation_surpasses_timed_limit \
             tests/test_monitor_coverage.py::test_native_idle_rotation_and_pause_resume_share_workspace_curve \
