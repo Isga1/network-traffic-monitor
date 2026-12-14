@@ -59,11 +59,22 @@ def installed(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("failure", [False, True])
-def test_upgrade_transaction(installed, tmp_path, monkeypatch, failure):
+@pytest.mark.parametrize("openrc", [False, True])
+def test_upgrade_transaction(installed, tmp_path, monkeypatch, failure, openrc):
     d = installed
+    if openrc:
+        (tmp_path / "etc/alpine-release").write_text("3.23.0")
+        d.openrc = True
+        d.unit = Deployment("agent", tmp_path).unit
+        assert d.unit == tmp_path / "etc/init.d/monitor-agent"
+        d.unit.parent.mkdir(parents=True)
+        d.unit.write_text("old")
+        d.unit.chmod(0o755)
     def health(version):
         assert version == "0.8.0"
         assert d.pending.exists() and d.unit.read_text() == "new"
+        if os.name != "nt":
+            assert bool(d.unit.stat().st_mode & 0o111) == openrc
         if failure:
             (d.config / "agent.env").write_text("changed")
             (d.data / "capture").unlink()

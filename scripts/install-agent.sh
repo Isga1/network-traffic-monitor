@@ -116,7 +116,7 @@ PY
 if [[ -e $RELEASE ]]; then
   if cmp -s "$WORK/MANIFEST.json" "$RELEASE/MANIFEST.json" && [[ $(readlink -f "$APP/current") == "$RELEASE" ]]; then
     if [[ $family == apk ]]; then
-      rc-service "$SERVICE_NAME" status || rc-service "$SERVICE_NAME" start
+      rc-service "$SERVICE_NAME" status || rc-service "$SERVICE_NAME" start 8>&-
     else
       systemctl is-active --quiet "$SERVICE_NAME" || systemctl start "$SERVICE_NAME"
     fi
@@ -310,7 +310,7 @@ mv -Tf "$APP/current.new" "$APP/current"
 if [[ $family == apk ]]; then
   install -m 0755 "$unit" "/etc/init.d/$SERVICE_NAME"
   rc-update add "$SERVICE_NAME" default
-  rc-service "$SERVICE_NAME" start
+  rc-service "$SERVICE_NAME" start 8>&-
 else
   install -m 0644 "$unit" "/etc/systemd/system/$SERVICE_NAME.service"
   systemctl daemon-reload

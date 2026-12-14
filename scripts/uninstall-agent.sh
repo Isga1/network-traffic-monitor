@@ -8,7 +8,7 @@ case "$(basename "$0")" in
   *) exit 2 ;;
 esac
 exec 8>"/run/lock/monitor-$ROLE-install.lock"
-flock -n 8 || exit 1
+flock -n 8 || { echo 'Installation or removal already in progress.' >&2; exit 1; }
 [[ ! -e /opt/monitor-$ROLE/pending.json ]] || { echo 'Recover pending upgrade before removal.' >&2; exit 1; }
 if [[ -f /etc/alpine-release ]]; then
   if [[ -f /etc/init.d/monitor-$ROLE ]]; then
