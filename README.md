@@ -1,6 +1,6 @@
 # 基于 Python 和 Wireshark 的网络流量分析与异常检测系统
 
-**P2.2.8** 已部署到测试节点，C 阶段实负载表现待观测。系统支持离线分析、持续采集、跨分段分析、WSS 主动连接、分层存储和字段与字节联动。Vue 3 + TypeScript 提供中文面板，Python + FastAPI 调用 dumpcap / TShark，各实例独立保存 SQLite 与原包。P2.3 开发候选 **0.8.1**（[原生安装与回滚说明](document/p23-delivery.md)），上一发布版本 **0.8.0**，默认 SQLite schema **v14**。
+**P2.2.8** 已部署到测试节点，C 阶段实负载表现待观测。系统支持离线分析、持续采集、跨分段分析、WSS 主动连接、分层存储和字段与字节联动。Vue 3 + TypeScript 提供中文面板，Python + FastAPI 调用 dumpcap / TShark，各实例独立保存 SQLite 与原包。P2.4 单文件候选 **0.9.0**（[安装、迁移与验收](document/p24-delivery.md)），保留 P2.3 源码包（[原生安装与回滚说明](document/p23-delivery.md)），上一发布版本 **0.8.0**，默认 SQLite schema **v14**。
 
 0.8.1 新增 Debian ARM64 的实机验收、DNF 和 Alpine OpenRC 安装路径。各系统的实测架构、安装前置条件和限制见[多系统兼容性记录](document/p23-platforms.md)。
 
@@ -61,6 +61,8 @@ Linux 使用 `python3 -m venv .venv` 和 `.venv/bin/python`；通过系统包管
 前端开发时分别启动后端和 `npm --prefix frontend run dev`，访问 Vite 输出的地址。Vite 将 `/api` 代理到 `127.0.0.1:8765`。生产构建由 FastAPI 同源托管。
 
 ## 部署与连接 Agent
+
+单文件版 Panel 已内嵌双架构 Agent，按[单文件部署说明](document/p24-delivery.md)配置 HTTPS 后在节点管理中生成命令即可。以下构建步骤仅适用于源码版。
 
 新 Linux 节点优先使用面板“节点管理”中的一键安装命令：先按 [部署说明](document/p211-installation.md)配置面板管理员密码、HTTPS 和可访问的 `PANEL_PUBLIC_URL`，运行 `python scripts/build-agent-release.py` 构建发行文件，然后在页面生成并执行安装命令。Agent 自动登记并主动建立 WSS 连接，无需 Agent 入站端口、独立证书、回连地址或 SSH 转发。原包与数据库保存在 Agent 本机。持续监控可直接打开统一分析工作区，并配置重启、压力解除后的自动恢复。
 
@@ -244,14 +246,22 @@ curl.exe http://127.0.0.1:8765/api/v1/captures
 
 ## Docker
 
-首次启动前先构建镜像并设置管理员密码（至少 12 字符），再执行 `docker compose up -d`：
+本地从源码构建需要 BuildKit 和 amd64、arm64 两种架构的执行支持。可使用 Docker Desktop 或已配置 binfmt 的 Linux 构建机。首次启动前在 Bash 中执行以下命令，设置至少 12 个字符的管理员密码。
 
 ```bash
 docker compose build
-docker compose run --rm --no-deps --entrypoint python panel -c "import os,getpass,pathlib; os.umask(0o077); p=getpass.getpass('Admin password (12+ characters): '); assert 12<=len(p)<=1024; pathlib.Path('/app/data/admin-password').write_text(p)"
+(
+  set -eu
+  read -rs -p 'Admin password: ' pw
+  echo
+  read -rs -p 'Confirm password: ' confirm
+  echo
+  [[ "$pw" == "$confirm" && ${#pw} -ge 12 && ${#pw} -le 1024 ]] || exit 1
+  printf '%s' "$pw" | docker compose run --rm -T --no-deps --entrypoint sh panel -ec 'umask 077; set -C; cat > /app/data/admin-password'
+) && docker compose up -d
 ```
 
-镜像包含前端、后端、TShark 和 Agent 发行文件，以普通用户运行；访问 `http://127.0.0.1:8765` 后登录。命名卷 `monitor-data` 保存数据库、密码文件和原包。对外部署需另行配置 HTTPS，并设置环境变量 `PANEL_PUBLIC_URL`；健康检查使用公开的认证状态接口。Docker 构建和运行需在具备 Docker Engine 的环境验证。
+镜像包含前端、后端、TShark 和 Agent 发行文件，以普通用户运行；访问 `http://127.0.0.1:8765` 后登录。命名卷 `monitor-data` 保存数据库、密码文件和原包。对外部署需另行配置 HTTPS，并设置环境变量 `PANEL_PUBLIC_URL`；健康检查使用公开的认证状态接口。已有卷会保留密码，首次初始化命令拒绝覆盖已有文件。
 
 ## 测试
 
