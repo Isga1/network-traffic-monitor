@@ -2,16 +2,24 @@ name: Panel image
 on:
   workflow_call:
   workflow_dispatch:
+    inputs:
+      build:
+        description: Optional main branch run with successful native and reboot tests
+        type: string
 
 permissions:
   contents: read
   packages: write
 jobs:
   prepare:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && !inputs.build
     uses: ./.github/workflows/onefile.yml
   image:
     needs: prepare
+    permissions:
+      actions: read
+      contents: read
+      packages: write
     if: always() && !cancelled() && (needs.prepare.result == 'success' || needs.prepare.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -23,8 +31,21 @@ jobs:
         with:
           platforms: arm64
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - name: Check reused build provenance
+        if: inputs.build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ inputs.build }}
+        run: |
+          [[ "$RUN" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" | jq -e --arg repo "$GITHUB_REPOSITORY" '
+            .event=="workflow_dispatch" and .head_branch=="main" and .head_repository.full_name==$repo and .path==".github/workflows/docker.yml"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/jobs" | jq -e '
+            [.jobs[] | select(.name | startswith("prepare / "))] | length==6 and all(.conclusion=="success")'
       - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
         with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.build || github.run_id }}
           pattern: onefile-panel-*
           merge-multiple: true
           path: binaries
@@ -35,7 +56,11 @@ jobs:
           docker run --rm panel:verify sh -ec 'for tool in python3 pip node; do test -z "$(command -v $tool)"; done; monitor-panel --version'
           docker run -d --name monitor-smoke -p 127.0.0.1:18000:8000 panel:verify
           trap 'docker rm -f monitor-smoke' EXIT
-          curl -fsS --retry 10 --retry-connrefused --retry-delay 2 http://127.0.0.1:18000/api/v1/auth/status
+          for _ in {1..30}; do
+            if docker exec monitor-smoke curl -fs http://127.0.0.1:8000/api/v1/auth/status >/dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:18000/api/v1/auth/status
           for arch in amd64 arm64; do
             curl -fsS "http://127.0.0.1:18000/api/v1/releases/$(cat VERSION)/monitor-agent-linux-$arch" -o /dev/null
           done
