@@ -435,3 +435,98 @@ def test_idle_conservative_upper_bound_does_not_evict_unexpired_metadata(setting
             assert not c.execute("SELECT 1 FROM storage_events WHERE layer='L2'").fetchone()
     finally:
         storage.close()
+
+
+@pytest.mark.parametrize("compact", [False, True])
+def test_cold_scan_catches_up_with_live_publications(settings, monkeypatch, compact):
+    from backend.compact import migrate_copy, delete_packets
+    from backend.storage_capacity import AGGREGATE_TABLES
+
+    db, store = fixture_store(settings)
+    if not store.dbstat_available:
+        store.close()
+        pytest.skip("Requires dbstat")
+    with db.connect() as c:
+        insert_packet(c, "old", 512 * 1024)
+    store.close()
+    if compact:
+        with db.connect() as c:
+            migrate_copy(c)
+    db, store = fixture_store(settings)
+    entered, resume = threading.Event(), threading.Event()
+    scans = []
+
+    def slow_scan(reader, *args):
+        result = table_bytes(reader, *args)
+        if not args:
+            scans.append(result)
+            entered.set()
+            assert resume.wait(15)
+        return result
+
+    try:
+        monkeypatch.setattr(store, "metadata_size", slow_scan)
+        store.prepare_metadata({})
+        assert entered.wait(5)
+        assert store.status()["capacity"]["state"] == "refreshing"
+        quota = store.policy().metadata_quota_bytes
+        for i in range(6):
+            cid = str(i)
+            with db.connect() as c:
+                new_capture(c, cid)
+                with metadata_write(c, quota):
+                    if compact:
+                        c.execute("INSERT INTO packet_keys(kid,uuid) VALUES(?,?)", (i + 20, cid))
+                        c.execute("""INSERT INTO packet_data(kid,packet_id,time_seconds,time_nanoseconds,
+                            frame_length,captured_length,protocol,protocols,info,direction)
+                            VALUES (?,1,1,0,60,60,'DATA','data',zeroblob(131072),'unknown')""", (i + 20,))
+                    else:
+                        insert_packet(c, cid, 131072, existing=True)
+                c.execute("INSERT INTO traffic_buckets VALUES (?,1,'unknown',1,60)", (cid,))
+                confirm_publication(c, quota)
+                if i == 2:
+                    c.rollback()
+            store.prepare_metadata({})
+        with db.connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            with metadata_write(c):
+                delete_packets(c, "old")
+            assert ledger_bytes(c) is None
+        resume.set()
+        store.capacity_task.result(timeout=10)
+        status = store.status()
+        assert status["capacity"]["state"] == "fresh", status["capacity"]
+        with db.read() as c:
+            assert ledger_bytes(c) == table_bytes(c) == status["usage"]["metadata_bytes"]
+            assert status["usage"]["aggregate_bytes"] == table_bytes(c, AGGREGATE_TABLES)
+        for _ in range(5):
+            store.prepare_metadata({})
+            store.status()
+        assert len(scans) == 1
+        assert store.performance.summary()["capacity_counters"]["precheck.caught_up"] == 1
+    finally:
+        resume.set()
+        store.close()
+
+
+def test_cold_unmetered_change_is_not_hidden_by_later_publication(settings, monkeypatch):
+    db, store = fixture_store(settings)
+    def measure(reader):
+        with db.connect() as c:
+            insert_packet(c, "untracked", 65536)
+            new_capture(c, "tracked")
+            with metadata_write(c, 2**24):
+                insert_packet(c, "tracked", existing=True)
+        return 1234
+
+    try:
+        monkeypatch.setattr(store, "dbstat_available", True)
+        monkeypatch.setattr(store, "metadata_size", measure)
+        assert store._balance("maintenance") is None
+        for source in ("precheck", "publication", "recovery", "maintenance"):
+            assert store._request_calibration(source) is None
+        with db.read() as c:
+            assert ledger_bytes(c) is None
+        assert store.performance.summary()["capacity_counters"]["maintenance.discarded"] == 1
+    finally:
+        store.close()

@@ -21,7 +21,7 @@ from .performance import Performance
 from .compact import delete_packets
 from .storage_capacity import (
     AGGREGATE_TABLES, CapacitySnapshot, accounting, active_page_bytes, dbstat_missing,
-    capacity_phase, metadata_write,
+    calibration_mark, capacity_phase, metadata_write,
     ledger_bytes, set_balance, table_bytes, version,
 )
 
@@ -145,6 +145,9 @@ class StorageManager:
         self.metadata_lock = threading.Lock()
         self.metadata_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="storage-l2")
         self.metadata_task = None
+        self.calibration_retry_at = 0
+        self.calibration_failures = 0
+        self.scan_lock = threading.Lock()
         self.growth_run = None
         self.recent_growth = deque(maxlen=8)
         self.growth_at = 0
@@ -398,7 +401,28 @@ class StorageManager:
         self._request_calibration("policy")
         return False
 
+    def _retry_delay(self, failures):
+        return min(300, self.capacity_retry * 2 ** min(5, failures - 1))
+
     def _calibrate(self, source):
+        result = None
+        try:
+            with self.scan_lock:
+                result = self._measure_baseline(source)
+            return result
+        except Exception:
+            self.performance.count(source, "calibration_errors")
+            logger.warning("L2 calibration failed (%s)", source, exc_info=True)
+            raise
+        finally:
+            with self.metadata_lock:
+                if result is None:
+                    self.calibration_failures += 1
+                    self.calibration_retry_at = time.monotonic() + self._retry_delay(self.calibration_failures)
+                else:
+                    self.calibration_failures = self.calibration_retry_at = 0
+
+    def _measure_baseline(self, source):
         # Never walk a B-tree while holding SQLite's writer or the scheduling mutex.
         started = time.monotonic()
         if self.database.writer.changed():
@@ -411,6 +435,7 @@ class StorageManager:
                 self.performance.count(source, "reuse")
                 return row["balance"]
             token = version(row)[:2]
+            mark, delta = calibration_mark(reader, row)
             measured_at = time.time()
             if self.dbstat_available:
                 self.performance.count(source, "l2_scans")
@@ -425,9 +450,21 @@ class StorageManager:
         with self.database.connect() as writer:
             writer.execute("BEGIN IMMEDIATE")
             current = accounting(writer)
-            if token != version(current)[:2]:
+            latest, total = calibration_mark(writer, current)
+            if latest != mark:
                 self.performance.count(source, "discarded")
                 return None
+            if token != version(current)[:2]:
+                # A whole-database upper bound includes unrelated writes as well.
+                if self.dbstat_available:
+                    used += total - delta
+                    if not 0 <= used <= active_page_bytes(writer):
+                        self.performance.count(source, "discarded")
+                        return None
+                else:
+                    used = active_page_bytes(writer)
+                measured_at = time.time()
+                self.performance.count(source, "caught_up")
             set_balance(writer, used, self.dbstat_available, measured_at)
         return used
 
@@ -436,6 +473,9 @@ class StorageManager:
             if self.closed:
                 return None
             if not self.metadata_task or self.metadata_task.done():
+                if source != "page" and time.monotonic() < self.calibration_retry_at:
+                    self.performance.count(source, "backoff")
+                    return None
                 self.metadata_task = self.metadata_executor.submit(self._calibrate, source)
             else:
                 self.performance.count(source, "joined")

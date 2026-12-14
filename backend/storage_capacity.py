@@ -66,6 +66,15 @@ def install_accounting(connection):
         INSERT INTO storage_l2_ledger(id,schema_version,exact) VALUES (1,-1,0)
         ON CONFLICT(id) DO UPDATE SET used_bytes=NULL,revision=revision+1
     """)
+    # One bounded accumulator, updated per isolated cold batch, never per packet.
+    # Reset with the baseline so no pre-restart delta is trusted.
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS storage_l2_deltas (
+            id INTEGER PRIMARY KEY CHECK(id=1),
+            revisions INTEGER NOT NULL, net_bytes INTEGER NOT NULL
+        )
+    """)
+    connection.execute("INSERT OR REPLACE INTO storage_l2_deltas VALUES(1,0,0)")
     physical = {r[0] for r in connection.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
     for table in METADATA_TABLES + AGGREGATE_TABLES:
         if table not in physical:
@@ -87,6 +96,15 @@ def accounting(connection):
                     THEN used_bytes END AS balance
         FROM storage_l2_ledger WHERE id=1
     """).fetchone()
+
+
+def calibration_mark(connection, row):
+    # Unmetered DML, REINDEX and external invalidations advance revision but
+    # never covered. A later metered write cannot conceal an earlier gap.
+    covered, delta = connection.execute(
+        "SELECT revisions,net_bytes FROM storage_l2_deltas WHERE id=1"
+    ).fetchone()
+    return (row["ddl"], row["revision"] - covered), delta
 
 
 def ledger_bytes(connection):
@@ -184,6 +202,14 @@ def metadata_write(connection, quota=None, phases=None):
         if used is None or auto_vacuum:
             if quota is not None and after > quota:
                 raise CalibrationRequired()
+            if used is None and not auto_vacuum and not crossed:
+                # Only credit revisions inside the authorizer above. Rollback
+                # restores both the counter and the underlying packet pages.
+                connection.execute("""
+                    UPDATE storage_l2_deltas SET
+                        revisions=revisions+((SELECT revision FROM storage_l2_ledger WHERE id=1)-?),
+                        net_bytes=net_bytes+? WHERE id=1
+                """, (row["revision"], growth))
             connection.execute("UPDATE storage_l2_ledger SET used_bytes=NULL WHERE id=1")
             return
         balance = used + growth
