@@ -326,7 +326,10 @@ def test_pressure_reclaims_using_batched_page_checks_and_keeps_leases(client, mo
     calls = []
 
     def count_scan(connection):
-        assert storage.metadata_lock.acquire(blocking=False)
+        # The executor can start this worker before submit() returns to the
+        # scheduler. While the scan is paused here the lock must become free,
+        # even though the scheduler has not received the scan result yet.
+        assert storage.metadata_lock.acquire(timeout=1)
         storage.metadata_lock.release()
         calls.append(1)
         return measured(connection)
