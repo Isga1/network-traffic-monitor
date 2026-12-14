@@ -3,7 +3,6 @@
 import argparse
 import json
 import socket
-import sqlite3
 import struct
 import sys
 import tempfile
@@ -161,9 +160,13 @@ def measure(client, app, sink, interface, options, report):
                             active = active_page_bytes(c)
                         o = dict(at=round(elapsed, 2), pending=row["pending_segments"], published=row["processed_segments"],
                                  lag=row["lag_seconds"], reclaimed=reclaimed, ledger=ledger, active=active)
-                        if elapsed - last_refresh >= 600:
+                        if elapsed - last_refresh >= options.refresh_seconds:
+                            t = time.perf_counter()
                             state = client.get("/api/v1/storage").raise_for_status().json()
+                            o["storage_ms"] = round(1000 * (time.perf_counter() - t), 3)
                             o["snapshot"] = state["capacity"]["state"]
+                            o["l2_bytes"] = state["usage"]["metadata_bytes"]
+                            o["l3_bytes"] = state["usage"]["aggregate_bytes"]
                             last_refresh = elapsed
                         if elapsed - last_query >= 120:
                             t = time.perf_counter()
@@ -240,11 +243,14 @@ def main():
     target.add_argument("--headroom-mib", type=int, help="private L2 quota above measured usage in MiB")
     parser.add_argument("--period", type=int, default=10)
     parser.add_argument("--rate", type=int, default=50)
+    parser.add_argument("--refresh-seconds", type=float, default=600,
+                        help="Storage query interval. Zero queries once per observation.")
     parser.add_argument("--output", type=Path, required=True)
     options = parser.parse_args()
     if options.sqlite_dll:
         import ctypes
         ctypes.WinDLL(str(options.sqlite_dll.resolve()))
+    import sqlite3  # Load after the optional Windows dbstat DLL.
     sys.path.insert(0, str(options.repo.resolve()))
     from fastapi.testclient import TestClient
     from backend.capture import capture_interfaces
