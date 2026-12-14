@@ -23,7 +23,7 @@ def api(route, body=None):
     except urllib.error.HTTPError as exc:
         if route.endswith("/bytes"):
             info = json.loads(exc.read(2048))
-            raise RuntimeError("Packet bytes query failed", exc.code, info.get("error", {}).get("code")) from exc
+            raise RuntimeError("Packet bytes query failed", exc.code, info.get("error", {}).get("code"), str(info.get("error", {}).get("message", ""))[:300]) from exc
         raise
     with response:
         if route.endswith("/bytes"):

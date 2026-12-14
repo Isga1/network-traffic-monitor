@@ -84,7 +84,7 @@ class Deployment:
                     proc = Path("/proc") / pid
                     if proc.stat().st_uid == pwd.getpwnam(self.name).pw_uid and (
                         proc / "cmdline"
-                    ).read_bytes().split(b"\\0", 1)[0] == os.fsencode(self.current / ".venv/bin/python"):
+                    ).read_bytes().split(bytes(1), 1)[0] == os.fsencode(self.current / ".venv/bin/python"):
                         return pid
                 except FileNotFoundError:
                     pass
