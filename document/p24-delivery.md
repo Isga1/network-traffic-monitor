@@ -1,6 +1,6 @@
 # P2.4 单文件交付与运维
 
-0.9.0 为候选版本。当前仓库仍为私有，尚未发布 v0.9.0 标签。试装请使用已验证的 Actions 构建产物。不要将 v0.8.0 的下载地址当作单文件安装源。
+本文保留 0.9.0 候选版本的原始验收记录。已发布 [v0.9.1](https://github.com/Isga1/network-traffic-monitor/releases/tag/v0.9.1)，使用新版时请查阅[容量修复和对应构建](p241-capacity.md)。私有仓库下请使用已授权下载的文件和本地安装参数，公开下载命令需等仓库开放。
 
 ## 选择安装方式
 
@@ -28,17 +28,17 @@ file=monitor-panel-linux-$arch
 sudo bash install-panel.sh --package "$file" --sha256 "$(cut -d' ' -f1 "$file.sha256")"
 ```
 
-若只传一个文件到 Panel 主机，工作区还提供两个按架构整理的离线 tar 包。先在空目录解包，再运行上面的校验和安装命令。每个包内包含 Panel、安装脚本与校验文件，Agent 的两种架构已嵌入 Panel。离线仅指应用分发，安装系统依赖仍需可用的软件源。
+若只传一个文件到 Panel 主机，可使用[0.9.1 后续构建的离线包](p241-capacity.md#试装与局限)。下表仅记录旧版 0.9.0 的两个离线 tar 包。先在空目录解包，再运行上面的校验和安装命令。每个包内包含 Panel、安装脚本与校验文件，Agent 的两种架构已嵌入 Panel。离线仅指应用分发，安装系统依赖仍需可用的软件源。
 
 | 工作区离线文件 | SHA-256 |
 | --- | --- |
 | panel-offline-0.9.0-linux-amd64.tar | `2ce720eaee4c306002d506b69b15d765cc854470b9e7a5375f9e2485ff97008d` |
 | panel-offline-0.9.0-linux-arm64.tar | `f8a9b78657e7aa5e00dd795ceca6160aae1494f2e4c6e073f9abdd1693c81515` |
 
-默认监听 `127.0.0.1:8765`。公网地址填外部可达的 HTTPS 源，例如 `https://monitor.example.org`。由反向代理终止 TLS，放行 WebSocket 升级和大文件下载。安装器不签发证书。仅回环测试可用 HTTP。首次交互会隐藏并确认管理员密码。自动部署时使用 root 所有、权限 0600 的密码文件，长度 12 至 1024 字符。以下示例沿用上面的 file 变量。
+默认监听 `127.0.0.1:8765`。公网地址填外部可达的 HTTPS 源，例如 `https://monitor.example.org`。由反向代理终止 TLS，放行 WebSocket 升级和大文件下载。安装器不签发证书。仅回环测试可用 HTTP。首次交互会隐藏并确认管理员密码。自动部署时使用 root 所有、权限 0600 的密码文件，长度 12 至 1024 字符。以下示例沿用上面的 file 变量，请使用 0.9.1 对应文件。
 
 ```bash
-sudo bash install-panel.sh --yes --skip-deps --version 0.9.0 \
+sudo bash install-panel.sh --yes --skip-deps --version 0.9.1 \
   --package "$file" --sha256 "$(cut -d' ' -f1 "$file.sha256")" \
   --host 127.0.0.1 --port 8765 --panel https://monitor.example.org \
   --password-file /root/panel-password
@@ -53,7 +53,7 @@ curl -fSL --retry 3 --connect-timeout 12 --max-time 120 "$base/latest/download/S
 grep '  install-panel.sh$' SHA256SUMS | sha256sum -c - && sudo bash install-panel.sh
 ```
 
-无参数首次安装选择最新正式版。指定版使用 `--version 0.9.0`。脚本检查架构、下载结果、校验值、程序角色和版本后才进入切换流程。重复执行可选维护菜单。私有期间升级或修复请同时传入已校验的本地包和哈希值。
+无参数首次安装选择最新正式版。指定版使用 `--version 0.9.1`。脚本检查架构、下载结果、校验值、程序角色和版本后才进入切换流程。重复执行可选维护菜单。私有期间升级或修复请同时传入已校验的本地包和哈希值。
 
 ### Agent 与运行环境
 
@@ -68,7 +68,7 @@ grep '  install-panel.sh$' SHA256SUMS | sha256sum -c - && sudo bash install-pane
 | 操作 | Panel 脚本参数 |
 | --- | --- |
 | 当前状态和依赖诊断 | `--status` |
-| 最新版或指定版 | `--upgrade` 或 `--version 0.9.0` |
+| 最新版或指定版 | `--upgrade` 或 `--version 0.9.1` |
 | 同版本修复 | `--repair` |
 | 修改配置 | `--configure --yes --host 127.0.0.1 --port 8765 --panel https://monitor.example.org` |
 | 修改密码 | `--password` 或 `--password --yes --password-file /root/panel-password`，已登录会话将失效 |
