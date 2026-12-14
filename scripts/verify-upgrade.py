@@ -18,7 +18,14 @@ def api(route, body=None):
     req = urllib.request.Request("http://127.0.0.1:8765/api/v1/" + route,
                                  data=json.dumps(body).encode() if body else None,
                                  headers={"Content-Type": "application/json"})
-    with client.open(req, timeout=30) as response:
+    try:
+        response = client.open(req, timeout=30)
+    except urllib.error.HTTPError as exc:
+        if route.endswith("/bytes"):
+            info = json.loads(exc.read(2048))
+            raise RuntimeError("Packet bytes query failed", exc.code, info.get("error", {}).get("code")) from exc
+        raise
+    with response:
         if route.endswith("/bytes"):
             return response.read()
         return json.load(response)

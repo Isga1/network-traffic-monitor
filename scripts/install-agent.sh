@@ -100,6 +100,14 @@ if manifest['version']!='@VERSION@':raise SystemExit('Unsupported package versio
 for name,digest in manifest['sha256'].items():
     if not (target/name).resolve().is_relative_to(target) or hashlib.sha256((target/name).read_bytes()).hexdigest()!=digest:raise SystemExit('Manifest mismatch')
 PY
+if [[ -e $RELEASE ]]; then
+  if cmp -s "$WORK/MANIFEST.json" "$RELEASE/MANIFEST.json" && [[ $(readlink -f "$APP/current") == "$RELEASE" ]]; then
+    systemctl is-active --quiet "$SERVICE_NAME" || systemctl start "$SERVICE_NAME"
+    python3 "$WORK/scripts/deployment.py" "$ROLE" health "$RELEASE"
+    echo "$SERVICE_NAME @VERSION@ already installed"; exit 0
+  fi
+  cmp -s "$WORK/MANIFEST.json" "$RELEASE/MANIFEST.json" || fail 'Release directory already exists with different content; do not overwrite an immutable release.'
+fi
 id "$SERVICE_NAME" >/dev/null 2>&1 || useradd --system --user-group --home-dir "$DATA" --shell /usr/sbin/nologin "$SERVICE_NAME"
 install -d -m 0755 "$APP" "$APP/releases"
 install -d -o "$SERVICE_NAME" -g "$SERVICE_NAME" -m 0700 "$DATA" "$DATA/captures"
@@ -129,14 +137,6 @@ for PROFILE in /etc/apparmor.d/tshark /etc/apparmor.d/usr.bin.tshark; do
   grep -q "^include if exists <local/monitor-$ROLE-tshark>$" "/etc/apparmor.d/local/$LOCAL_NAME" || printf "\ninclude if exists <local/monitor-$ROLE-tshark>\n" >> "/etc/apparmor.d/local/$LOCAL_NAME"
   apparmor_parser -r "$PROFILE"
 done
-if [[ -e $RELEASE ]]; then
-  if cmp -s "$WORK/MANIFEST.json" "$RELEASE/MANIFEST.json" && [[ $(readlink -f "$APP/current") == "$RELEASE" ]]; then
-    systemctl is-active --quiet "$SERVICE_NAME" || systemctl start "$SERVICE_NAME"
-    python3 "$WORK/scripts/deployment.py" "$ROLE" health "$RELEASE"
-    echo "$SERVICE_NAME @VERSION@ already installed"; exit 0
-  fi
-  cmp -s "$WORK/MANIFEST.json" "$RELEASE/MANIFEST.json" || fail 'Release directory already exists with different content; do not overwrite an immutable release.'
-fi
 install -d -m 0755 "$RELEASE"
 cp -a "$WORK/backend" "$WORK/requirements.txt" "$WORK/VERSION" "$WORK/MANIFEST.json" "$RELEASE/"
 if [[ $ROLE == panel ]]; then cp -a "$WORK/frontend" "$WORK/artifacts" "$RELEASE/"; fi

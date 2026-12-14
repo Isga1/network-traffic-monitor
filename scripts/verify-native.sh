@@ -28,11 +28,11 @@ deploy() {
   shift 2
   bash install.sh --role "$role" --package "$file" --sha256 "$(cut -d' ' -f1 "$file.sha256")" --panel "$external" "$@"
 }
-python3 -c 'import secrets;print(secrets.token_urlsafe(32))' > "$W/password"
+if command -v dnf >/dev/null; then dnf -qy install openssl socat procps-ng; fi
+openssl rand -hex 32 > "$W/password"
 deploy panel "$panel" --password-file "$W/password"
 # Loopback-only TLS terminator. Only the test Agent trusts this temporary certificate.
 if command -v dnf >/dev/null; then
-  dnf -qy install socat openssl
   python3() { /opt/monitor-panel/current/.venv/bin/python "$@"; }
 else
   DEBIAN_FRONTEND=noninteractive apt-get install -y -qq socat openssl >/dev/null
