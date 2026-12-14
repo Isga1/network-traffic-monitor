@@ -1,0 +1,41 @@
+name: Live loopback acceptance
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  rotation:
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Prepare local test dependencies
+        run: |
+          sudo apt-get update -qq
+          echo 'wireshark-common wireshark-common/install-setuid boolean true' | sudo debconf-set-selections
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -qq -y tshark libcap2-bin python3-venv
+          sudo chown root:wireshark /usr/bin/dumpcap
+          sudo chmod 0750 /usr/bin/dumpcap
+          sudo setcap cap_net_raw,cap_net_admin=eip /usr/bin/dumpcap
+          python3 -m venv .venv
+          .venv/bin/pip install -q -r requirements-dev.txt
+      - name: Verify timed capture, rotation, idle coverage and compact storage
+        run: |
+          uname -m
+          sudo -u "$USER" -g wireshark env RUN_LIVE_CAPTURE_TESTS=1 "$PWD/.venv/bin/python" -m pytest -v -rs --junitxml=live.xml \
+            tests/test_agent.py::test_real_dumpcap_duration_stop_and_bytes \
+            tests/test_monitor.py::test_native_continuous_rotation_surpasses_timed_limit \
+            tests/test_monitor_coverage.py::test_native_idle_rotation_and_pause_resume_share_workspace_curve \
+            tests/test_compact.py::test_compact_live_rotation
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          report = ET.parse("live.xml")
+          if len(report.findall(".//testcase")) != 6 or report.findall(".//skipped"):
+              raise SystemExit("All six native checks must run")
+          PY
