@@ -57,3 +57,26 @@ test("存储查询超时后退避，清理请求可从已受理任务恢复", as
   await expect.poll(() => submitted.length).toBe(2);
   expect(submitted[1]).not.toBe(submitted[0]);
 });
+
+test("L2 校准失败时保留旧值并显示独立的 L3 统计", async ({ page }) => {
+  const original = await (await page.request.get("/api/v1/storage")).json();
+  const stamp = "2026-12-12T00:00:00Z";
+  const sample = { state: "fresh", measured_at: stamp, exact: true, retry_seconds: 0, error: null };
+  await page.route("**/api/v1/storage", route => route.fulfill({ json: {
+    ...original,
+    usage: { ...original.usage, metadata_bytes: 1024, aggregate_bytes: 2048 },
+    capacity: {
+      state: "failed", metadata_live: false, metadata_at: stamp, metadata_exact: true,
+      layers: {
+        l2: { ...sample, state: "failed", retry_seconds: 15, error: { message: "校准异常" } },
+        l3: sample,
+      },
+    },
+  }}));
+  await page.goto("/");
+  await page.getByRole("button", { name: "存储策略", exact: true }).click();
+  const panel = page.getByRole("region", { name: "存储策略" });
+  await expect(panel.getByText(/L2 总量.*上次统计，仅供参考/)).toBeVisible();
+  await expect(panel.getByText(/L2 逐包与会话分项.*校准异常.*15 秒后可重试/)).toBeVisible();
+  await expect(panel.getByText(/L3 聚合与告警.*已更新/)).toBeVisible();
+});

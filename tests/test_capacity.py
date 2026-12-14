@@ -63,6 +63,9 @@ def test_concurrent_readers_share_calibration_and_discard_obsolete_reads(setting
             release.set()
             assert first.result() is None and second.result() is None
             assert len(calls) == 1
+            assert storage._balance("page") is None  # Polling must respect the shared cooldown.
+            with storage.metadata_lock:
+                storage.calibration_retry_at = 0
             assert storage._balance("page") == 1234
             assert storage._balance("maintenance") == 1234
             assert len(calls) == 2
@@ -610,5 +613,27 @@ def test_layer_versions_throttle_scans_and_live_ledger_keeps_advancing(settings,
             store.capacity_task.result(timeout=10)
             counts = store.performance.summary()["capacity_counters"]
             assert counts["page.l3_scans"] == counts["page.flow_scans"] == 2
+    finally:
+        store.close()
+
+
+def test_busy_snapshot_write_keeps_measured_values_without_rescanning(settings, monkeypatch):
+    from backend.storage_capacity import CapacitySample
+
+    def busy(*_):
+        raise sqlite3.OperationalError("database is locked")
+
+    db, store = fixture_store(settings)
+    try:
+        monkeypatch.setattr(CapacitySample, "save", busy)
+        store.status()
+        store.capacity_task.result(timeout=10)
+        previous = store.capacity_task
+        for _ in range(3):
+            status = store.status()
+            assert status["capacity"]["state"] == "fresh"
+            assert status["usage"]["aggregate_bytes"] is not None
+            assert store.capacity_task is previous
+        assert store.performance.summary()["capacity_counters"]["page.snapshot_write_errors"] == 2
     finally:
         store.close()

@@ -475,7 +475,7 @@ class StorageManager:
             if self.closed:
                 return None
             if not self.metadata_task or self.metadata_task.done():
-                if source != "page" and time.monotonic() < self.calibration_retry_at:
+                if time.monotonic() < self.calibration_retry_at:
                     self.performance.count(source, "backoff")
                     return None
                 self.metadata_task = self.metadata_executor.submit(self._calibrate, source)
@@ -648,8 +648,14 @@ class StorageManager:
                     continue
             try:
                 sample = self._sample_layer(layer)
-                with self.database.connect(write_timeout=.5) as writer:
-                    sample.save(writer, layer)
+                # A busy writer may prevent persistence. Never discard a valid
+                # measurement or repeat a disk scan just to retry a cache write.
+                try:
+                    with self.database.connect(write_timeout=.5) as writer:
+                        sample.save(writer, layer)
+                except sqlite3.Error:
+                    self.performance.count("page", "snapshot_write_errors")
+                    logger.warning("Could not persist %s display snapshot", layer, exc_info=True)
             except Exception as error:
                 logger.warning("Storage %s sample failed", layer, exc_info=True)
                 if isinstance(error, APIError):
