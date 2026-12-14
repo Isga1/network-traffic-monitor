@@ -13,6 +13,7 @@ from . import VERSION
 from .http_utils import APIError
 
 PACKAGES = {arch: f"monitor-agent-{VERSION}-linux-{arch}.tar.gz" for arch in ("amd64", "arm64")}
+BINARIES = {arch: f"monitor-agent-linux-{arch}" for arch in PACKAGES}
 DOWNLOADS = tuple(name + suffix for name in PACKAGES.values() for suffix in ("", ".sha256"))
 FILES = (
     "bootstrap-agent.sh",
@@ -21,8 +22,30 @@ FILES = (
 )
 
 
+def binary_release(root):
+    return _binary_info(root, tuple((root / f).stat().st_mtime_ns for f in (*BINARIES.values(), FILES[0])))
+
+
+from functools import lru_cache
+
+
+@lru_cache(maxsize=4)
+def _binary_info(root, stamps):
+    packages = {}
+    for arch, name in BINARIES.items():
+        with (root / name).open("rb") as stream:
+            digest = hashlib.sha256()
+            while chunk := stream.read(1024 * 1024):
+                digest.update(chunk)
+        packages[arch] = dict(package=name, sha256=digest.hexdigest())
+    return dict(architectures=packages, version=VERSION, format="onefile",
+                **packages["amd64"], bootstrap_sha256=hashlib.sha256((root / FILES[0]).read_bytes()).hexdigest())
+
+
 def release_info(settings):
     root = settings.release_dir
+    if (root / FILES[0]).is_file() and all((root / name).is_file() for name in BINARIES.values()):
+        return binary_release(root)
     if not all((root / name).is_file() for name in FILES):
         raise APIError(
             503,
@@ -42,14 +65,14 @@ def release_info(settings):
     }
 
 
-def install_command(settings, info, enrollment=None):
+def install_command(settings, info, enrollment=None, *, uninstall=False):
     url = settings.panel_public_url
     if not url:
         raise APIError(
             422, "PUBLIC_URL_REQUIRED", "请配置可从 Agent 访问的 PANEL_PUBLIC_URL"
         )
     pin = settings.panel_tls_pin
-    curl = "curl --fail --silent --show-error --connect-timeout 15 --max-time 120 "
+    curl = "curl --retry 3 --fail --silent --show-error --connect-timeout 15 --max-time 120 "
     if pin:
         curl += "--insecure --pinnedpubkey " + shlex.quote(pin) + " "
     args = ["--panel", url, "--sha256", info["sha256"]]
@@ -58,9 +81,11 @@ def install_command(settings, info, enrollment=None):
     if pin:
         args += ["--pin", pin]
     args += ["--enrollment", enrollment] if enrollment else ["--upgrade"]
+    if uninstall:
+        args = ["--uninstall"]
     shell = (
         "set -Eeuo pipefail; umask 077; "
-        "command -v curl >/dev/null || { apt-get update -qq; apt-get install -y -qq curl ca-certificates; }; "
+        "command -v curl >/dev/null || { echo \'Install curl and ca-certificates first\' >&2; exit 1; }; "
         "W=$(mktemp -d); trap 'rm -rf -- \"$W\"' EXIT; "
         + curl
         + shlex.quote(url + "/api/v1/releases/" + VERSION + "/bootstrap-agent.sh")
@@ -79,7 +104,7 @@ def create_release_router(app):
 
     @router.get("/releases/{version}/{filename}")
     def download(version: str, filename: str):
-        if version != VERSION or filename not in FILES + DOWNLOADS + ("panel-ca.pem",):
+        if version != VERSION or filename not in FILES + DOWNLOADS + tuple(BINARIES.values()) + ("panel-ca.pem",):
             raise APIError(404, "RELEASE_NOT_FOUND", "未找到发行文件")
         path = (
             Path(settings.panel_tls_cert)
@@ -108,7 +133,7 @@ def create_release_router(app):
         return {
             **info,
             "update_command": install_command(settings, info),
-            "uninstall_command": "sudo /opt/monitor-agent/uninstall-agent.sh",
+            "uninstall_command": install_command(settings, info, uninstall=True) if info.get("format") == "onefile" else "sudo /opt/monitor-agent/uninstall-agent.sh",
             "uninstall_data": "默认保留配置与数据，--purge-data 删除两者，独立备份仍保留",
         }
 

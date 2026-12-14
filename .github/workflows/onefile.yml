@@ -1,9 +1,11 @@
 name: OneFile verification
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+  workflow_call:
 permissions:
   contents: read
 jobs:
-  proof:
+  agent:
     runs-on: ${{ matrix.host }}
     strategy:
       fail-fast: false
@@ -16,21 +18,58 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: "3.12"
+      - run: |
+          python -m pip install -r requirements.txt pyinstaller==6.19.0
+          python scripts/build-onefile.py agent
+          dist/monitor-agent-* --version
+          cd dist
+          sha256sum monitor-agent-* > "$(ls monitor-agent-*).sha256"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: onefile-agent-${{ matrix.host }}
+          path: dist/
+          retention-days: 5
+  panel:
+    needs: agent
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [ubuntu-22.04, ubuntu-22.04-arm]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+        with:
+          pattern: onefile-agent-*
+          merge-multiple: true
+          path: agents
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.12"
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
           node-version: '24'
           package-manager-cache: false
       - run: |
+          (cd agents && sha256sum -c *.sha256)
           npm ci --prefix frontend
           npm run build --prefix frontend
           python -m pip install -r requirements.txt pyinstaller==6.19.0
-          python scripts/build-onefile.py agent
-          python scripts/build-onefile.py panel
-          docker run --rm -v "$PWD/dist:/bin-test:ro" debian:bookworm-slim sh -ec '
-            ! command -v python3
-            /bin-test/monitor-agent-* --version
-            /bin-test/monitor-panel-* --version
-            MONITOR_READY_DIR=/run /bin-test/monitor-panel-* &
-            for i in $(seq 1 40); do test ! -f /run/ready || break; sleep 1; done
-            cat /run/ready && test -s /var/lib/monitor-panel/monitor.sqlite3
-          '
+          python scripts/build-onefile.py panel --resources agents
+          cd dist
+          sha256sum monitor-panel-* > "$(ls monitor-panel-*).sha256"
+          du -h monitor-panel-* ../agents/monitor-agent-*
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: onefile-panel-${{ matrix.host }}
+          path: dist/
+          retention-days: 5
+      - name: Run native installer and capture tests
+        run: sudo bash scripts/verify-binary.sh --disposable-host
+      - name: Service diagnostics
+        if: failure()
+        run: |
+          sudo journalctl -u monitor-panel -u monitor-agent -n 70 -o cat --no-pager | grep -E '^(  File|[a-zA-Z0-9_.]+(Error|Exception):|Failed|Traceback)' || true

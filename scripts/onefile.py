@@ -13,10 +13,18 @@ def main(role):
         os.environ.pop("LD_LIBRARY_PATH", None)
         if original:
             os.environ["LD_LIBRARY_PATH"] = original
+    os.environ["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    if sys.argv[1:2] == ["--manage"]:
+        from scripts.binary_deploy import manage
+        manage(role)
+        return
     if sys.argv[1:] == ["--version"]:
         print(f"monitor-{role} {VERSION}")
         return
     os.environ["MONITOR_MODE"] = role
+    if role == "panel":
+        os.environ.pop("MONITOR_RELEASE_DIR", None)
+    os.environ["MONITOR_BOOT_PID"] = str(os.getppid())
     os.environ.setdefault("MONITOR_DATA_DIR", f"/var/lib/monitor-{role}")
     if role == "agent":
         os.environ["MONITOR_NO_WEB"] = "1"

@@ -197,7 +197,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             runtime = os.getenv("MONITOR_READY_DIR")
             if runtime:
-                (Path(runtime) / "ready").write_text(f"{os.getpid()} {VERSION}", encoding="ascii")
+                (Path(runtime) / "ready").write_text(f"{os.environ.get('MONITOR_BOOT_PID', os.getpid())} {VERSION}", encoding="ascii")
             yield
         finally:
             cleanup.cancel()
