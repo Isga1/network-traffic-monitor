@@ -1,5 +1,6 @@
 """Public immutable downloads; authenticated commands contain only one-use tokens."""
 
+from functools import lru_cache
 import hashlib
 import json
 import shlex
@@ -24,9 +25,6 @@ FILES = (
 
 def binary_release(root):
     return _binary_info(root, tuple((root / f).stat().st_mtime_ns for f in (*BINARIES.values(), FILES[0])))
-
-
-from functools import lru_cache
 
 
 @lru_cache(maxsize=4)

@@ -2,6 +2,7 @@
 # Standalone installer. The Panel build renders a version-bound Agent bootstrap.
 set -Eeuo pipefail
 umask 077
+export SYSTEMD_PAGER=cat
 role=panel
 bound=
 repo=https://github.com/Isga1/network-traffic-monitor/releases
@@ -77,7 +78,7 @@ elif [[ -f $legacy/current/VERSION && -e $unit ]]; then
 fi
 status() {
   echo "$name current=${current:-absent} latest=${newest:-unknown} platform=$ID/$arch"
-  systemctl show "$name" -p ActiveState -p MainPID -p UnitFileState -p Result || true
+  systemctl --no-pager show "$name" -p ActiveState -p MainPID -p UnitFileState -p Result || true
   for tool in tshark dumpcap; do command -v "$tool" || echo "$tool unavailable"; done
   [[ ! -e $backup/binary-pending.json ]] || echo 'Recovery required'
 }
@@ -153,7 +154,9 @@ if [[ -z $package ]]; then
     [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die 'Invalid version'
     base="$repo/download/v$version"
     "${curl_cmd[@]}" "$base/$name-linux-$arch.sha256" -o "$work/sha256"
-    read -r digest _ < "$work/sha256"
+    read -r expected _ < "$work/sha256"
+    [[ -z $digest || ${digest,,} == ${expected,,} ]] || die 'Release checksum differs from supplied SHA-256'
+    digest=$expected
   else
     [[ -n $panel && -n $bound ]] || die 'Panel URL required'
     [[ $panel == https://* || $panel =~ ^http://(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?$ ]] || die 'HTTPS required'

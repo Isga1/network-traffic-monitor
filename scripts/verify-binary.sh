@@ -55,7 +55,23 @@ PY
   bash scripts/install-panel.sh --yes --skip-deps --version "$version"
 )
 echo "Panel installation including readiness $(( $(date +%s%3N) - start )) ms"
-systemctl show monitor-panel -p MemoryCurrent -p MemoryPeak -p ActiveEnterTimestamp
+measure_restart() {
+  local start pid
+  start=$(date +%s%3N)
+  systemctl restart "$1"
+  pid=$(systemctl show "$1" -p MainPID --value)
+  for _ in {1..300}; do
+    if grep -qsFx "$pid $version" "/run/$1/ready"; then
+      echo "$1 restart to ready $(( $(date +%s%3N) - start )) ms"
+      systemctl show "$1" -p MemoryCurrent -p MemoryPeak
+      return
+    fi
+    sleep .1
+  done
+  return 1
+}
+measure_restart monitor-panel
+sleep 1
 curl -fsS "$url/" | grep -q '<div id="app"'
 python3 - "$work" "$url" <<'PY'
 import http.cookiejar,json,sys,urllib.request
@@ -83,8 +99,7 @@ cat >>/etc/monitor-agent/agent.env <<'ENV'
 CAPTURE_INTERFACES='["lo"]'
 CAPTURE_PROFILES='{"compat":"udp and dst port 38917"}'
 ENV
-systemctl restart monitor-agent
-systemctl show monitor-agent -p MemoryCurrent -p MemoryPeak
+measure_restart monitor-agent
 wait_node() {
   for _ in {1..45}; do
     if python3 scripts/verify-upgrade.py "$work" "$1" 2>"$work/errors"; then return; fi
@@ -98,6 +113,8 @@ sleep 4
 wait_node capture
 "${agent[@]}" --upgrade --skip-deps
 "${deploy[@]}" --repair
+openssl rand -hex 24 > "$work/password"
+"${deploy[@]}" --password --password-file "$work/password"
 wait_node verify
 # Port conflict forces rollback after the snapshot, before the switch.
 if "${deploy[@]}" --configure --port 18765; then exit 1; fi
