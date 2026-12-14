@@ -1,10 +1,11 @@
 """SQLite allocation accounting for the metadata and aggregate layers."""
 
+import json
 import sqlite3
 import sys
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 from .core.analyzer import AnalysisError
 
@@ -75,6 +76,11 @@ def install_accounting(connection):
         )
     """)
     connection.execute("INSERT OR REPLACE INTO storage_l2_deltas VALUES(1,0,0)")
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS storage_capacity_samples (
+            layer TEXT PRIMARY KEY CHECK(layer IN ('l2','l3')), sample TEXT NOT NULL
+        )
+    """)
     physical = {r[0] for r in connection.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
     for table in METADATA_TABLES + AGGREGATE_TABLES:
         if table not in physical:
@@ -232,14 +238,49 @@ def confirm_publication(connection, quota, phases=None):
 
 
 @dataclass(frozen=True, slots=True)
-class CapacitySnapshot:
-    metadata_bytes: int
-    aggregate_bytes: int
+class CapacitySample:
+    """Display-only sample. Never consulted by quota admission or recovery."""
+    used: int
     measured_at: float
-    l2_ms: float
-    l3_ms: float
+    elapsed_ms: float
     version: tuple
-    metadata_at: float
     exact: bool
+    metadata_at: float | None = None
     flow_bytes: int | None = None
     spans: dict | None = None
+
+    def save(self, connection, layer):
+        connection.execute("""
+            INSERT INTO storage_capacity_samples VALUES (?,?)
+            ON CONFLICT(layer) DO UPDATE SET sample=excluded.sample
+        """, (layer, json.dumps(asdict(self))))
+
+    @classmethod
+    def load(cls, raw):
+        data = json.loads(raw)
+        data["version"] = tuple(data["version"])
+        sample = cls(**data)
+        if len(sample.version) != 3 or not isinstance(sample.used, int) or sample.used < 0:
+            raise ValueError("Invalid capacity sample")
+        return sample
+
+
+@dataclass(slots=True)
+class LayerRefresh:
+    sample: CapacitySample | None = None
+    due: float = 0
+    retry_at: float = 0
+    failures: int = 0
+    attempted: float | None = None
+    error: dict | None = None
+    refreshing: bool = False
+
+    def stale(self, layer, token):
+        if not self.due or not self.sample or self.error:
+            return True
+        previous = self.sample.version
+        if layer == "l2":
+            return previous[:2] != token[:2]
+        if not self.sample.exact:
+            return previous != token
+        return (previous[0], previous[2]) != (token[0], token[2])

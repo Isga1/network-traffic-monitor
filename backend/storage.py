@@ -20,7 +20,7 @@ from .pcap import compress_capture, truncate_capture
 from .performance import Performance
 from .compact import delete_packets
 from .storage_capacity import (
-    AGGREGATE_TABLES, CapacitySnapshot, accounting, active_page_bytes, dbstat_missing,
+    AGGREGATE_TABLES, CapacitySample, LayerRefresh, accounting, active_page_bytes, dbstat_missing,
     calibration_mark, capacity_phase, metadata_write,
     ledger_bytes, set_balance, table_bytes, version,
 )
@@ -127,7 +127,7 @@ def protect_alerts(connection, capture_id, full_hours=24):
 
 
 class StorageManager:
-    capacity_ttl = 30
+    capacity_ttl = 300
     capacity_retry = 15
 
     def __init__(self, settings, database):
@@ -155,11 +155,8 @@ class StorageManager:
         self.retirement_lock = threading.Lock()
         self.capacity_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="storage-capacity")
         self.capacity_task = None
-        self.capacity_snapshot = None
+        self.capacity_layers = {"l2": LayerRefresh(), "l3": LayerRefresh()}
         self.capacity_generation = 0
-        self.capacity_due = 0
-        self.capacity_retry_at = 0
-        self.capacity_error = None
         self.capacity_attempt = None
         self.next_reconcile = 0
         self.performance = Performance(settings.monitor_segment_seconds)
@@ -167,6 +164,11 @@ class StorageManager:
         self.last_cleanup = None
         self.last_error = None
         with database.connect() as connection:
+            for layer, raw in connection.execute("SELECT layer,sample FROM storage_capacity_samples"):
+                try:
+                    self.capacity_layers[layer].sample = CapacitySample.load(raw)
+                except (TypeError, KeyError, ValueError):
+                    logger.warning("Ignoring invalid capacity snapshot for %s", layer)
             stored = connection.execute(
                 "SELECT configuration FROM storage_policy WHERE id=1"
             ).fetchone()
@@ -603,89 +605,130 @@ class StorageManager:
             from .core.analyzer import AnalysisError
             raise AnalysisError("METADATA_QUOTA_EXCEEDED", "逐包元数据容量不足，请调整配额或清理历史数据后重试")
 
-    def _refresh_capacity(self, generation):
-        timing = AnalysisTiming()
-        try:
-            with timing.measure("l2"):
-                self._balance("page")
-            with self.database.read() as connection:
-                row = accounting(connection)
-                if row["balance"] is None:
-                    return  # Invalidated during calibration. Keep the last good snapshot stale.
-                measured_at = time.time()
-                # Same read snapshot as the shared ledger. Only the smaller flow trees
-                # are measured, and only during a scheduled background refresh.
-                with timing.measure("l2"):
-                    flow_bytes = table_bytes(connection, ("flows",)) if row["exact"] and self.dbstat_available else None
-                    spans = {}
-                    for key, condition in (("packets", "packet_index_status='ready'"), ("flows", "metadata_available=1")):
-                        span = connection.execute(f"""SELECT MIN(start_time),MAX(end_time),COUNT(*) FROM captures
-                            WHERE status='completed' AND {condition}""").fetchone()
-                        spans[key] = [utc(span[0]), utc(span[1]), span[2]]
-                with timing.measure("l3"):
-                    started = time.monotonic()
-                    if self.dbstat_available:
-                        self.performance.count("page", "l3_scans")
-                        aggregate = self.metadata_size(connection, AGGREGATE_TABLES)
-                    else:
-                        aggregate = active_page_bytes(connection)
-                    self.performance.record("l3_sample", started)
-            snapshot = CapacitySnapshot(row["balance"], aggregate, measured_at, timing.durations["l2"],
-                                        timing.durations["l3"], version(row), row["measured_at"], bool(row["exact"]), flow_bytes, spans)
-        except Exception as error:
-            logger.warning("Storage capacity sample failed", exc_info=True)
-            if isinstance(error, APIError):
-                failure = {"code": error.code, "message": error.message}
-            elif code := getattr(error, "sqlite_errorname", None):
-                failure = {"code": code, "message": f"SQLite 容量统计失败（{code}），请查看服务日志"}
+    def _sample_layer(self, layer):
+        started = time.monotonic()
+        if layer == "l2":
+            # Join before taking the scan slot. The calibration worker uses it too.
+            self._balance("page")
+        with self.scan_lock, self.database.read() as c:
+            row = accounting(c)
+            measured = time.time()
+            flow_bytes = spans = None
+            if layer == "l3":
+                exact = self.dbstat_available
+                if exact:
+                    self.performance.count("page", "l3_scans")
+                    used = self.metadata_size(c, AGGREGATE_TABLES)
+                else:
+                    used = active_page_bytes(c)
             else:
-                failure = {"code": "CAPACITY_SAMPLE_FAILED", "message": "容量统计失败，请查看服务日志"}
+                used = row["balance"]
+                if used is None:
+                    raise APIError(409, "CAPACITY_INVALIDATED", "L2 校准期间发生未计量变更，稍后自动重试")
+                exact = bool(row["exact"])
+                spans = {}
+                for key, condition in (("packets", "packet_index_status='ready'"), ("flows", "metadata_available=1")):
+                    span = c.execute(f"""SELECT MIN(start_time),MAX(end_time),COUNT(*) FROM captures
+                        WHERE status='completed' AND {condition}""").fetchone()
+                    spans[key] = [utc(span[0]), utc(span[1]), span[2]]
+                if exact and self.dbstat_available:
+                    self.performance.count("page", "flow_scans")
+                    flow_bytes = table_bytes(c, ("flows",))
+        self.performance.record(layer + "_sample", started)
+        return CapacitySample(used, measured, (time.monotonic() - started) * 1000,
+                              version(row), exact, row["measured_at"] if layer == "l2" else None,
+                              flow_bytes, spans)
+
+    def _refresh_capacity(self, generation):
+        # Publish each layer immediately. L3 can complete even with no L2 baseline.
+        for layer in ("l3", "l2"):
             with self.metadata_lock:
-                self.capacity_error = failure
-                self.capacity_retry_at = time.monotonic() + self.capacity_retry
-        else:
-            with self.metadata_lock:
-                self.capacity_snapshot = snapshot
-                self.capacity_due = time.monotonic() + self.capacity_ttl if self.capacity_generation == generation else 0
-                self.capacity_error = None
-                self.capacity_retry_at = 0
+                refresh = self.capacity_layers[layer]
+                if not refresh.refreshing:
+                    continue
+            try:
+                sample = self._sample_layer(layer)
+                with self.database.connect(write_timeout=.5) as writer:
+                    sample.save(writer, layer)
+            except Exception as error:
+                logger.warning("Storage %s sample failed", layer, exc_info=True)
+                if isinstance(error, APIError):
+                    failure = {"code": error.code, "message": error.message}
+                else:
+                    failure = {"code": getattr(error, "sqlite_errorname", "CAPACITY_SAMPLE_FAILED"),
+                               "message": "容量统计失败，请查看服务日志"}
+                with self.metadata_lock:
+                    refresh.failures += 1
+                    refresh.error = failure
+                    refresh.retry_at = time.monotonic() + self._retry_delay(refresh.failures)
+                    refresh.refreshing = False
+            else:
+                with self.metadata_lock:
+                    refresh.sample = sample
+                    refresh.due = time.monotonic() + self.capacity_ttl if self.capacity_generation == generation else 0
+                    refresh.error = None
+                    refresh.failures = refresh.retry_at = 0
+                    refresh.refreshing = False
 
     def _capacity_state(self, timing=None):
         with self.database.read() as reader:
-            token = version(accounting(reader))
+            row = accounting(reader)
+            token = version(row)
         external = self.database.writer.changed()
         started = time.perf_counter()
         with self.metadata_lock:
             if timing is not None:
                 timing.durations["metadata_lock"] = (time.perf_counter() - started) * 1000
-            snapshot, now = self.capacity_snapshot, time.monotonic()
-            stale = external or snapshot is None or snapshot.version != token or self.capacity_due == 0
-            due = snapshot is None or now >= self.capacity_due
-            refreshing = self.capacity_task is not None and not self.capacity_task.done()
-            if stale and due and not refreshing and not self.closed and now >= self.capacity_retry_at:
+            now = time.monotonic()
+            idle = not self.closed and (self.capacity_task is None or self.capacity_task.done())
+            schedule = False
+            layers = {}
+            for layer, refresh in self.capacity_layers.items():
+                stale = external or refresh.stale(layer, token)
+                if idle and stale and now >= max(refresh.due, refresh.retry_at):
+                    refresh.attempted = time.time()
+                    refresh.refreshing = schedule = True
+                sample = refresh.sample
+                layers[layer] = {
+                    "state": ("refreshing" if refresh.refreshing else "failed" if refresh.error
+                              else "stale" if stale else "fresh"),
+                    "stale": stale, "error": refresh.error,
+                    "attempted_at": utc(refresh.attempted),
+                    "measured_at": utc(sample.measured_at) if sample else None,
+                    "exact": sample.exact if sample else None,
+                    "retry_seconds": max(0, int(refresh.retry_at - now)) if refresh.error else 0,
+                }
+            if schedule:
                 self.capacity_attempt = time.time()
                 self.capacity_task = self.capacity_executor.submit(self._refresh_capacity, self.capacity_generation)
-                refreshing = True
-            error, attempt = self.capacity_error, self.capacity_attempt
-        state = "refreshing" if refreshing else "failed" if error else "stale" if stale else "fresh"
-        return snapshot, {
-            "state": state,
-            "stale": stale,
-            "metadata_at": utc(snapshot.metadata_at) if snapshot else None,
-            "metadata_exact": snapshot.exact if snapshot else None,
-            "version": snapshot.version if snapshot else None,
+            l2 = self.capacity_layers["l2"].sample
+            l3 = self.capacity_layers["l3"].sample
+            attempt = self.capacity_attempt
+        state = next(s for s in ("refreshing", "failed", "stale", "fresh")
+                     if any(layer["state"] == s for layer in layers.values()))
+        # Live ledger totals are cheap. Keep packet/flow details tied to the
+        # same older snapshot so a later deletion cannot produce negative bytes.
+        live = not external and row["balance"] is not None
+        metadata = row["balance"] if live else l2.used if l2 else None
+        return metadata, l2, l3, {
+            "state": state, "layers": layers, "metadata_live": live,
+            "stale": any(layer["stale"] for layer in layers.values()),
+            "metadata_at": utc(row["measured_at"] if live else l2.metadata_at if l2 else None),
+            "metadata_exact": bool(row["exact"]) if live else l2.exact if l2 else None,
+            "version": (l2.version[0], l2.version[1], l3.version[2]) if l2 and l3 else None,
             "current_version": token,
-            "measured_at": utc(snapshot.measured_at) if snapshot else None,
+            "measured_at": utc(min(l2.measured_at, l3.measured_at)) if l2 and l3 else None,
             "attempted_at": utc(attempt),
-            "error": error,
-            "l2_scan_ms": round(snapshot.l2_ms, 3) if snapshot else None,
-            "l3_scan_ms": round(snapshot.l3_ms, 3) if snapshot else None,
+            "error": layers["l2"]["error"] or layers["l3"]["error"],
+            "l2_scan_ms": round(l2.elapsed_ms, 3) if l2 else None,
+            "l3_scan_ms": round(l3.elapsed_ms, 3) if l3 else None,
         }
 
     def _invalidate_capacity(self):
         with self.metadata_lock:
             self.quota_reached = False
-            self.capacity_due = 0
+            for refresh in self.capacity_layers.values():
+                refresh.due = 0
             self.capacity_generation += 1
 
     def status(self, timing=None, cancelled=None):
@@ -700,19 +743,18 @@ class StorageManager:
         with timing.measure("disk"):
             disk = self.disk()
             database_bytes = self.database.path.stat().st_size
-        snapshot, capacity = self._capacity_state(timing)
         with timing.measure("l2"):
-            metadata_bytes = snapshot.metadata_bytes if snapshot else None
+            metadata_bytes, l2, l3, capacity = self._capacity_state(timing)
         with timing.measure("l3"):
-            aggregate_bytes = snapshot.aggregate_bytes if snapshot else None
+            aggregate_bytes = l3.used if l3 else None
         return {
             "policy": policy.model_dump(),
             "usage": {
                 **usage,
                 "metadata_bytes": metadata_bytes,
-                "flow_bytes": snapshot.flow_bytes if snapshot else None,
-                "packet_bytes": metadata_bytes - snapshot.flow_bytes if snapshot and snapshot.flow_bytes is not None else None,
-                "retained_spans": snapshot.spans if snapshot else None,
+                "flow_bytes": l2.flow_bytes if l2 else None,
+                "packet_bytes": l2.used - l2.flow_bytes if l2 and l2.flow_bytes is not None else None,
+                "retained_spans": l2.spans if l2 else None,
                 "metadata_accounting": "table_pages" if self.dbstat_available else "l2_allocation_upper_bound",
                 "aggregate_bytes": aggregate_bytes,
                 "protected_bytes": assets.pop("protected_bytes"),

@@ -530,3 +530,85 @@ def test_cold_unmetered_change_is_not_hidden_by_later_publication(settings, monk
         assert store.performance.summary()["capacity_counters"]["maintenance.discarded"] == 1
     finally:
         store.close()
+
+
+def test_persisted_samples_never_authorize_writes_and_l3_survives_l2_failure(settings, monkeypatch):
+    db, store = fixture_store(settings)
+    try:
+        with db.connect() as c:
+            insert_packet(c, "first", 65536)
+            c.execute("INSERT INTO traffic_buckets VALUES ('first',1,'unknown',1,60)")
+        store.status()
+        store.capacity_task.result(timeout=10)
+        prior = store.status()
+    finally:
+        store.close()
+    db, store = fixture_store(settings)
+    calls = []
+    def unavailable(reader, *args):
+        calls.append(args)
+        if not args:
+            raise RuntimeError("injected L2 failure")
+        return 32768
+
+    try:
+        monkeypatch.setattr(store, "dbstat_available", True)
+        monkeypatch.setattr(store, "metadata_size", unavailable)
+        pending = store.status()
+        for key in ("metadata_bytes", "aggregate_bytes"):
+            assert pending["usage"][key] == prior["usage"][key]
+        assert pending["capacity"]["stale"] and not pending["capacity"]["metadata_live"]
+        store.capacity_task.result(timeout=10)
+        failed = store.status()
+        assert failed["capacity"]["layers"]["l2"]["state"] == "failed"
+        assert failed["capacity"]["layers"]["l3"]["state"] == "fresh"
+        assert failed["usage"]["aggregate_bytes"] == 32768
+        with db.read() as c:
+            assert ledger_bytes(c) is None
+        with pytest.raises(CalibrationRequired):
+            with db.connect() as c:
+                c.execute("BEGIN IMMEDIATE")
+                with metadata_write(c, 4096):
+                    c.execute("UPDATE packets SET info=zeroblob(100000)")
+        for _ in range(10):
+            store.prepare_metadata({})
+            store.status()
+        assert len(calls) == 2
+        assert [store._retry_delay(n) for n in (1, 2, 3, 10)] == [15, 30, 60, 300]
+    finally:
+        store.close()
+
+
+def test_layer_versions_throttle_scans_and_live_ledger_keeps_advancing(settings, monkeypatch):
+    db, store = fixture_store(settings)
+    try:
+        store.status()
+        store.capacity_task.result(timeout=10)
+        before = store.status()
+        initial = store.capacity_task
+        with db.connect() as c:
+            new_capture(c, "new")
+            with metadata_write(c, 2**24):
+                insert_packet(c, "new", 131072, existing=True)
+        current = store.status()
+        assert current["usage"]["metadata_bytes"] > before["usage"]["metadata_bytes"]
+        assert current["capacity"]["metadata_live"]
+        assert current["capacity"]["layers"]["l2"]["state"] == "stale"
+        assert store.capacity_task is initial
+        if store.dbstat_available:
+            assert current["capacity"]["layers"]["l3"]["state"] == "fresh"
+            with store.metadata_lock:
+                store.capacity_layers["l2"].due = time.monotonic() - 1
+            store.status()
+            store.capacity_task.result(timeout=10)
+            assert store.performance.summary()["capacity_counters"]["page.l3_scans"] == 1
+            with db.connect() as c:
+                c.execute("INSERT INTO traffic_buckets VALUES ('new',1,'unknown',1,60)")
+            with store.metadata_lock:
+                store.capacity_layers["l3"].due = time.monotonic() - 1
+            store.status()
+            store.capacity_task.result(timeout=10)
+            counts = store.performance.summary()["capacity_counters"]
+            assert counts["page.l3_scans"] == counts["page.flow_scans"] == 2
+    finally:
+        store.close()

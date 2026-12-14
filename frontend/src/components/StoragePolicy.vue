@@ -14,6 +14,13 @@ interface Policy {
   minutes_days: number;
   hours_days: number;
 }
+interface LayerStatus {
+  state: "fresh" | "stale" | "refreshing" | "failed";
+  measured_at: string | null;
+  exact: boolean | null;
+  retry_seconds: number;
+  error: { message: string } | null;
+}
 interface Status {
   policy: Policy;
   usage: {
@@ -36,6 +43,8 @@ interface Status {
     state: "fresh" | "stale" | "refreshing" | "failed";
     stale: boolean;
     measured_at: string | null;
+    layers?: Record<"l2" | "l3", LayerStatus>;
+    metadata_live?: boolean;
     metadata_at?: string | null;
     metadata_exact?: boolean | null;
     attempted_at: string | null;
@@ -264,7 +273,25 @@ onUnmounted(() => {
         </span>
         <span>含相关索引，跨度可能不连续。共享 L2 硬配额，压力下优先回收逐包。</span>
       </div>
-      <p v-if="status.capacity" class="muted" role="status">
+      <div v-if="status.capacity?.layers" class="muted" role="status">
+        <p>
+          L2 总量 · {{ status.capacity.metadata_live ? "当前账本" : status.capacity.metadata_at ? "上次统计，仅供参考" : "等待校准" }}
+          <template v-if="status.capacity.metadata_at">
+            · {{ status.capacity.metadata_exact ? "精确页数" : "保守上界" }} · {{ date(status.capacity.metadata_at) }}
+          </template>
+        </p>
+        <p v-for="(layer, key) in status.capacity.layers" :key="key">
+          {{ key === "l2" ? "L2 逐包与会话分项" : "L3 聚合与告警" }} · {{ capacityLabels[layer.state] }}
+          <template v-if="layer.measured_at">
+            · {{ layer.state === "fresh" ? "统计时间" : "显示上次统计" }} {{ date(layer.measured_at) }}
+            <template v-if="key === 'l3' && !layer.exact"> · 整库保守上界</template>
+          </template>
+          <template v-if="layer.error"> · {{ layer.error.message }}</template>
+          <template v-if="layer.retry_seconds"> · {{ layer.retry_seconds }} 秒后可重试</template>
+        </p>
+        <p>分项为同一时刻的快照，持续写入或回收时，合计可能与当前 L2 总量不同。</p>
+      </div>
+      <p v-else-if="status.capacity" class="muted" role="status">
         容量统计 · {{ capacityLabels[status.capacity.state] }}
         <template v-if="status.capacity.measured_at"> · {{ date(status.capacity.measured_at) }}</template>
         <template v-else-if="status.capacity.state === 'failed' && status.capacity.attempted_at">

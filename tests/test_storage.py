@@ -256,7 +256,7 @@ def test_storage_snapshot_refresh_is_single_flight_and_survives_failure(client, 
         assert failed["capacity"]["error"]["code"] == "CAPACITY_SAMPLE_FAILED"
         assert storage.capacity_task is failed_sample
     with storage.metadata_lock:
-        storage.capacity_retry_at = 0
+        storage.capacity_layers["l3"].retry_at = 0
     client.get("/api/v1/storage").raise_for_status()
     storage.capacity_task.result(timeout=10)
     recovered = client.get("/api/v1/storage").json()

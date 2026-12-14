@@ -94,7 +94,9 @@ def eval_dbstat(db):
 
 
 def expires(storage):
-    if hasattr(storage, "capacity_due"):
+    if hasattr(storage, "capacity_layers"):
+        storage._invalidate_capacity()
+    elif hasattr(storage, "capacity_due"):
         with storage.metadata_lock:
             storage.capacity_due = 0
     else:

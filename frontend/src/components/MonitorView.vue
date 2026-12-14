@@ -10,6 +10,10 @@ import {
   type TrafficPoint,
 } from "../api";
 import LiveTrafficChart from "./LiveTrafficChart.vue";
+function capacityCount(counters: Record<string, number>, suffix: string) {
+  return Object.entries(counters).reduce((total, [key, value]) =>
+    key.endsWith("." + suffix) ? total + value : total, 0);
+}
 const props = defineProps<{ apiPrefix: string }>();
 const emit = defineEmits<{
   openCapture: [captureId: string];
@@ -589,6 +593,11 @@ onUnmounted(() => {
           其中提前回收 {{ job.performance.capacity_counters["watermark.batches"] ?? 0 }} 批，
           超额回滚 {{ job.performance.capacity_counters["publication.rolled_back"] ?? 0 }} 次。
           预检快速通过 {{ job.performance.capacity_counters["precheck.fast"] ?? 0 }} 次。
+          L2 扫描 {{ capacityCount(job.performance.capacity_counters, "l2_scans") }} 次，
+          增量追赶 {{ capacityCount(job.performance.capacity_counters, "caught_up") }} 次，
+          丢弃 {{ capacityCount(job.performance.capacity_counters, "discarded") }} 次，
+          校准异常 {{ capacityCount(job.performance.capacity_counters, "calibration_errors") }} 次。
+          L3 扫描 {{ capacityCount(job.performance.capacity_counters, "l3_scans") }} 次。
         </p>
         <div class="table-wrap">
           <table aria-label="阶段耗时">
