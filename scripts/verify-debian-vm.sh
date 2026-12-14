@@ -18,7 +18,9 @@ cleanup() {
   rm -rf -- "$work"
 }
 trap cleanup EXIT
-tar -czf "$work/test.tar.gz" dist scripts/verify-native.sh scripts/verify-upgrade.py
+files=(dist scripts/verify-native.sh scripts/verify-upgrade.py)
+if [[ ${2:-} == --binary ]]; then files+=(VERSION agents scripts/install-panel.sh scripts/verify-binary.sh); fi
+tar -czf "$work/test.tar.gz" "${files[@]}"
 cd "$work"
 image="debian-$1-genericcloud-amd64.qcow2"
 base="https://cloud.debian.org/images/cloud/$suite/latest"
@@ -61,7 +63,11 @@ for _ in {1..40}; do
 done
 guest "cloud-init status --wait && . /etc/os-release && test \"\$VERSION_ID\" = '$1' && uname -m && df -h /"
 guest 'tar xzf -' < test.tar.gz
-guest 'sudo bash scripts/verify-native.sh --disposable-host "$PWD/dist" "" --guest-reboot'
+if [[ ${2:-} == --binary ]]; then
+  guest 'sudo bash scripts/verify-binary.sh --disposable-host --guest-reboot'
+else
+  guest 'sudo bash scripts/verify-native.sh --disposable-host "$PWD/dist" "" --guest-reboot'
+fi
 before=$(guest 'cat /proc/sys/kernel/random/boot_id')
 # Only reboot the ephemeral guest authenticated by the generated host key.
 guest 'sudo systemd-run --on-active=2s /usr/bin/systemctl reboot'
@@ -78,6 +84,7 @@ cloud-init status --wait
 work=/root/monitor-reboot-test
 for role in panel agent; do
   systemctl is-enabled "monitor-$role"
+  if [[ -e "$work/agent" ]]; then systemctl is-active "monitor-$role"; continue; fi
   python3 "/opt/monitor-$role/deployment.py" "$role" health "$(readlink -f "/opt/monitor-$role/current")"
 done
 socat "OPENSSL-LISTEN:18765,bind=127.0.0.1,reuseaddr,fork,cert=$work/ca.pem,key=$work/key.pem,verify=0" TCP:127.0.0.1:8765 </dev/null >"$work/proxy.log" 2>&1 &
@@ -93,7 +100,13 @@ python3 scripts/verify-upgrade.py "$work" verify candidate
 python3 scripts/verify-upgrade.py "$work" capture
 echo 'Guest reboot, automatic startup, both retained batches and new capture passed'
 for role in agent panel; do
-  bash dist/install.sh --role "$role" --uninstall --purge-data
+  if [[ -e "$work/agent" ]]; then
+    installer=$work/agent
+    if [[ $role == panel ]]; then installer=scripts/install-panel.sh; fi
+    bash "$installer" --uninstall --purge-data
+  else
+    bash dist/install.sh --role "$role" --uninstall --purge-data
+  fi
   test ! -e "/var/lib/monitor-$role"
   test ! -e "/etc/monitor-$role"
   test ! -e "/opt/monitor-$role"

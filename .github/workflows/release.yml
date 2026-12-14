@@ -23,8 +23,11 @@ jobs:
   build:
     needs: validate
     uses: ./.github/workflows/ci.yml
+  binaries:
+    needs: validate
+    uses: ./.github/workflows/onefile.yml
   image:
-    needs: build
+    needs: [build, binaries]
     permissions:
       contents: read
       packages: write
@@ -39,10 +42,22 @@ jobs:
         with:
           name: native-bundles
           path: dist
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          path: source
+          persist-credentials: false
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+        with:
+          pattern: onefile-*
+          path: dist
+          merge-multiple: true
       - name: Publish verified artifacts
         working-directory: dist
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           sha256sum -c SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes ./*.tar.gz ./*.sha256 ./*.sh SHA256SUMS
+          sha256sum -c monitor-*-linux-*.sha256
+          cp ../source/scripts/install-panel.sh .
+          sha256sum install-panel.sh monitor-*-linux-????? >> SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes ./*.tar.gz ./*.sha256 ./*.sh ./monitor-*-linux-????? SHA256SUMS

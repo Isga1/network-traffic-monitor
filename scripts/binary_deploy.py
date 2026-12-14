@@ -1,6 +1,5 @@
 """Operations invoked locally by the verified executable, never by HTTP."""
 import argparse
-import hashlib
 import json
 import os
 import re
@@ -80,6 +79,11 @@ class BinaryDeployment(Deployment):
         self.credentials = self.config / "credentials"
 
     def current_version(self):
+        marker = self.config / "binary-version"
+        if marker.is_file():
+            number = private_text(marker)
+            version(number)
+            return number
         if self.binary.exists():
             label, number = subprocess.check_output([self.binary, "--version"], text=True).split()
             if label != self.name:
@@ -177,6 +181,7 @@ class BinaryDeployment(Deployment):
         lines.extend(f"{k}={v}" for k, v in changes.items())
         atomic(self.env, "\n".join(lines) + "\n")
         self.env.chmod(0o600)
+        atomic(self.config / "binary-version", VERSION + "\n")
 
     def install(self, opts):
         if self.pending.exists() or self.legacy_pending.exists():
@@ -200,7 +205,7 @@ class BinaryDeployment(Deployment):
         self.check_space()
         if self.binary.is_file() and shutil.disk_usage(self.backups).free < self.binary.stat().st_size + 1024**3:
             raise OSError("Insufficient backup space")
-        status = self.system("show", "-p", "ActiveState", "--value", self.name)
+        status = self.system("show", "-p", "ActiveState", "--value", self.name) if self.unit.exists() else "inactive"
         if status not in ("inactive", "active", "failed"):
             raise RuntimeError("Service is transitioning")
         enabled = self.unit.exists() and subprocess.run(["systemctl", "is-enabled", "--quiet", self.name]).returncode == 0
@@ -228,7 +233,7 @@ class BinaryDeployment(Deployment):
                 old_schema = int((dest / "schema").read_text()) if (dest / "schema").exists() else 0
                 if db.execute("PRAGMA user_version").fetchone()[0] != max(14, old_schema):
                     raise ValueError("Unexpected schema after deployment")
-            if current and status == "inactive":
+            if current and status == "inactive" and (dest / "service").exists():
                 self.system("stop", self.name)
             atomic(dest / "result", json.dumps(dict(previous=current, current=VERSION)))
             self.pending.unlink()

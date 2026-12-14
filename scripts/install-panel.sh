@@ -55,7 +55,7 @@ esac
 command -v flock >/dev/null || die 'Install util-linux (flock)'
 exec 8>"/run/lock/$name-install.lock"
 flock -n 8 || die 'Another deployment is running'
-for p in "$bin" "$cfg" "$data" "$backup" "$unit" "$cfg/credentials"; do
+for p in "$bin" "$cfg" "$data" "$backup" "$unit" "$cfg/credentials" "$cfg/binary-version" "$data/captures"; do
   [[ ! -L $p ]] || die "Unexpected symlink: $p"
 done
 work=$(mktemp -d /var/tmp/monitor-install.XXXXXXXX)
@@ -68,7 +68,9 @@ latest() {
   echo "${BASH_REMATCH[1]}"
 }
 current=
-if [[ -x $bin ]]; then
+if [[ -f $cfg/binary-version && ( -e $bin || -e $unit ) ]]; then
+  current=$(cat "$cfg/binary-version")
+elif [[ -x $bin ]]; then
   current=$("$bin" --version | cut -d' ' -f2) || current=unknown
 elif [[ -f $legacy/current/VERSION && -e $unit ]]; then
   current=$(cat "$legacy/current/VERSION")
@@ -106,12 +108,14 @@ fi
 if [[ $action == status ]]; then [[ -n $current ]] || status; exit 0; fi
 if [[ $action == recover ]]; then
   [[ -x $bin ]] || die 'Run the verified candidate executable --manage recover'
-  exec "$bin" --manage recover
+  "$bin" --manage recover
+  exit 0
 fi
 [[ ! -e $backup/binary-pending.json && ! -e $legacy/pending.json ]] || die 'Recover pending upgrade first'
 if [[ $action == uninstall ]]; then
+  [[ -f $cfg/binary-version || -e $unit ]] || die 'No managed binary installation'
   if [[ -e $unit ]]; then
-    [[ -f $bin ]] && grep -Fxq "ExecStart=$bin" "$unit" || die 'Use the original installer for a source installation'
+    grep -Fxq "ExecStart=$bin" "$unit" || die 'Use the original installer for a source installation'
     systemctl disable --now "$name"
     rm -f -- "$unit"
     systemctl daemon-reload
@@ -152,6 +156,7 @@ if [[ -z $package ]]; then
     read -r digest _ < "$work/sha256"
   else
     [[ -n $panel && -n $bound ]] || die 'Panel URL required'
+    [[ $panel == https://* || $panel =~ ^http://(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?$ ]] || die 'HTTPS required'
     base="$panel/api/v1/releases/$bound"
     version=$bound
     digest=$selected
@@ -198,6 +203,7 @@ id "$name" >/dev/null 2>&1 || useradd --system --user-group --home-dir "$data" -
 install -d -m 0755 /usr/local/bin
 install -d -o "$name" -g "$name" -m 0700 "$data" "$data/captures"
 install -d -o root -g "$name" -m 0750 "$cfg" "$cfg/credentials"
+if [[ $role == agent ]]; then chmod 0700 "$cfg/credentials"; fi
 cat > "$work/service" <<EOF
 [Unit]
 Description=Network monitor $role

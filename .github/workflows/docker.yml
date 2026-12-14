@@ -7,7 +7,12 @@ permissions:
   contents: read
   packages: write
 jobs:
+  prepare:
+    if: github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/onefile.yml
   image:
+    needs: prepare
+    if: always() && !cancelled() && (needs.prepare.result == 'success' || needs.prepare.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -18,10 +23,22 @@ jobs:
         with:
           platforms: arm64
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+        with:
+          pattern: onefile-panel-*
+          merge-multiple: true
+          path: binaries
       - name: Validate image and packaged downloads
         run: |
-          docker buildx build --load --platform linux/amd64 -t panel:verify .
-          docker run --rm panel:verify python -c 'import backend.main; from backend import VERSION; from pathlib import Path; assert all(Path(f"artifacts/releases/monitor-agent-{VERSION}-linux-{arch}.tar.gz").is_file() for arch in ("amd64","arm64"))'
+          (cd binaries && sha256sum -c *.sha256)
+          docker buildx build --build-arg PANEL_SOURCE=verified --load --platform linux/amd64 -t panel:verify .
+          docker run --rm panel:verify sh -ec 'for tool in python3 pip node; do test -z "$(command -v $tool)"; done; monitor-panel --version'
+          docker run -d --name monitor-smoke -p 127.0.0.1:18000:8000 panel:verify
+          trap 'docker rm -f monitor-smoke' EXIT
+          curl -fsS --retry 10 --retry-connrefused --retry-delay 2 http://127.0.0.1:18000/api/v1/auth/status
+          for arch in amd64 arm64; do
+            curl -fsS "http://127.0.0.1:18000/api/v1/releases/$(cat VERSION)/monitor-agent-linux-$arch" -o /dev/null
+          done
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         if: github.event_name == 'push' && github.ref_type == 'tag'
         with:
@@ -37,7 +54,7 @@ jobs:
             test "$GITHUB_REF_NAME" = "v$version"
             outputs=(--push)
           fi
-          docker buildx build --platform linux/amd64,linux/arm64 "${outputs[@]}" \
+          docker buildx build --build-arg PANEL_SOURCE=verified --platform linux/amd64,linux/arm64 "${outputs[@]}" \
             --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             -t "$image:$version" -t "$image:latest" .

@@ -7,15 +7,53 @@ for name in monitor-agent monitor-panel; do
   test ! -e "/etc/systemd/system/$name.service"
 done
 work=$(mktemp -d)
-trap 'rm -rf -- "$work"' EXIT
+trap 'if [[ -n ${proxy:-} ]]; then kill "$proxy" || true; fi; rm -rf -- "$work"' EXIT
 case $(uname -m) in x86_64) arch=amd64;; aarch64) arch=arm64;; *) exit 2;; esac
 file=dist/monitor-panel-linux-$arch
 version=$(cat VERSION)
 url=http://127.0.0.1:8765
+apt-get update -qq
+DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends openssl curl socat ca-certificates python3-pexpect >/dev/null
+external=https://127.0.0.1:18765
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
+  -addext 'subjectAltName=IP:127.0.0.1' -keyout "$work/key.pem" -out "$work/ca.pem" 2>/dev/null
+# A forked WSS connection can outlive the listener until the guest reboots.
+# Do not let any proxy process hold open the SSH session's output pipes.
+socat "OPENSSL-LISTEN:18765,bind=127.0.0.1,reuseaddr,fork,cert=$work/ca.pem,key=$work/key.pem,verify=0" TCP:127.0.0.1:8765 </dev/null >"$work/proxy.log" 2>&1 &
+proxy=$!
+for _ in {1..20}; do
+  kill -0 "$proxy"
+  openssl s_client -connect 127.0.0.1:18765 -verify_ip 127.0.0.1 -verify_return_error -CAfile "$work/ca.pem" </dev/null >/dev/null 2>&1 && break
+  sleep .2
+done
 openssl rand -hex 24 > "$work/password"
 deploy=(bash scripts/install-panel.sh --package "$file" --sha256 "$(cut -d' ' -f1 "$file.sha256")" --yes --skip-deps)
 start=$(date +%s%3N)
-"${deploy[@]}" --version "$version" --password-file "$work/password" --panel "$url"
+# The private repository has no public candidate release. Mirror only GitHub
+# release requests in the test subprocess, with the actual candidate files.
+(
+  curl() {
+    case "$*" in
+      *"/releases/latest") echo "https://github.com/Isga1/network-traffic-monitor/releases/tag/v$(cat VERSION)" ;;
+      *"/releases/download/v$(cat VERSION)/"*) local src=${@: -3:1}; cp "dist/${src##*/}" "${@: -1}" ;;
+      *) command curl "$@" ;;
+    esac
+  }
+  export -f curl
+  /usr/bin/python3 - "$work/password" "$external" <<'PY'
+import pexpect,sys
+password=open(sys.argv[1]).read().strip()
+c=pexpect.spawn('/bin/bash',['scripts/install-panel.sh'], encoding="utf8", timeout=90)
+for prompt,value in [('Listen address',''),('Listen port',''),('Public HTTPS',sys.argv[2]),
+                     ('Administrator password',password),('Confirm password',password),('Install Wireshark','n')]:
+    c.expect_exact(prompt)
+    c.sendline(value)
+c.expect(pexpect.EOF)
+c.close()
+assert c.exitstatus==0
+PY
+  bash scripts/install-panel.sh --yes --skip-deps --version "$version"
+)
 echo "Panel installation including readiness $(( $(date +%s%3N) - start )) ms"
 systemctl show monitor-panel -p MemoryCurrent -p MemoryPeak -p ActiveEnterTimestamp
 curl -fsS "$url/" | grep -q '<div id="app"'
@@ -37,7 +75,7 @@ data=api("enrollments",{"name":"binary-test","transport":"wss"})
 PY
 curl -fsS "$url/api/v1/releases/$version/bootstrap-agent.sh" -o "$work/agent"
 echo "$(cat "$work/sha")  $work/agent" | sha256sum -c -
-agent=(bash "$work/agent" --panel "$url" "--$arch-sha256" "$(cut -d' ' -f1 agents/monitor-agent-linux-$arch.sha256)")
+agent=(bash "$work/agent" --ca-file "$work/ca.pem" --panel "$external" "--$arch-sha256" "$(cut -d' ' -f1 agents/monitor-agent-linux-$arch.sha256)")
 if "${agent[@]}" --skip-deps --enrollment-file "$work/token"; then exit 1; fi
 test ! -e /usr/local/bin/monitor-agent
 "${agent[@]}" --yes --enrollment-file "$work/token"
@@ -46,6 +84,7 @@ CAPTURE_INTERFACES='["lo"]'
 CAPTURE_PROFILES='{"compat":"udp and dst port 38917"}'
 ENV
 systemctl restart monitor-agent
+systemctl show monitor-agent -p MemoryCurrent -p MemoryPeak
 wait_node() {
   for _ in {1..45}; do
     if python3 scripts/verify-upgrade.py "$work" "$1" 2>"$work/errors"; then return; fi
@@ -60,6 +99,10 @@ wait_node capture
 "${agent[@]}" --upgrade --skip-deps
 "${deploy[@]}" --repair
 wait_node verify
+# Port conflict forces rollback after the snapshot, before the switch.
+if "${deploy[@]}" --configure --port 18765; then exit 1; fi
+test ! -e /var/lib/monitor-panel-backups/binary-pending.json
+wait_node verify
 "${deploy[@]}" --configure --port 18766
 curl -fsS http://127.0.0.1:18766/api/v1/auth/status
 "${deploy[@]}" --configure --port 8765
@@ -69,6 +112,12 @@ bash "$work/agent" --uninstall
 test -s /var/lib/monitor-agent/monitor.sqlite3
 "${agent[@]}" --skip-deps
 wait_node verify
+if [[ ${2:-} == --guest-reboot ]]; then
+  python3 scripts/verify-upgrade.py "$work" capture candidate
+  mkdir -m 700 /root/monitor-reboot-test
+  cp "$work"/{password,ca.pem,key.pem,capture.json,candidate.json,agent} /root/monitor-reboot-test/
+  exit 0
+fi
 bash "$work/agent" --uninstall --purge-data
 bash scripts/install-panel.sh --uninstall --purge-data
 echo "Binary deployment verified"

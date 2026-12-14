@@ -67,9 +67,43 @@ jobs:
           name: onefile-panel-${{ matrix.host }}
           path: dist/
           retention-days: 5
+      - name: Verify both executables without host runtimes
+        run: |
+          chmod +x agents/monitor-agent-linux-?????
+          docker run --rm -v "$PWD:/src:ro" debian:bookworm-slim sh -ec '
+            for tool in python3 pip node; do test -z "$(command -v "$tool")"; done
+            case $(uname -m) in x86_64) arch=amd64;; aarch64) arch=arm64;; esac
+            /src/agents/monitor-agent-linux-$arch --version
+            /src/dist/monitor-panel-linux-$arch --version'
       - name: Run native installer and capture tests
         run: sudo bash scripts/verify-binary.sh --disposable-host
       - name: Service diagnostics
         if: failure()
         run: |
           sudo journalctl -u monitor-panel -u monitor-agent -n 70 -o cat --no-pager | grep -E '^(  File|[a-zA-Z0-9_.]+(Error|Exception):|Failed|Traceback)' || true
+  reboot:
+    needs: panel
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        debian: [12, 13]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+        with:
+          name: onefile-panel-ubuntu-22.04
+          path: dist
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+        with:
+          name: onefile-agent-ubuntu-22.04
+          path: agents
+      - name: Prepare disposable host
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends acl cloud-image-utils qemu-system-x86 qemu-utils
+          sudo setfacl -m "u:$USER:rw" /dev/kvm
+      - run: bash scripts/verify-debian-vm.sh "${{ matrix.debian }}" --binary
