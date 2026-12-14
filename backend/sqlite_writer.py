@@ -13,7 +13,7 @@ import time
 
 def busy(error):
     code = getattr(error, "sqlite_errorcode", 0) & 255
-    return code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) or str(error) == "database is locked"
+    return code in (getattr(sqlite3, 'SQLITE_BUSY', 5), getattr(sqlite3, 'SQLITE_LOCKED', 6)) or str(error) == "database is locked"
 
 
 class Writer:

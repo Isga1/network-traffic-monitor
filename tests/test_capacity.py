@@ -131,6 +131,27 @@ def check_pages(db):
         return used
 
 
+def test_python310_authorizer_restored_after_denied_and_successful_write(settings, monkeypatch):
+    from backend import storage_capacity
+
+    monkeypatch.setattr(storage_capacity, "_DEFAULT_AUTHORIZER", storage_capacity._normal_access)
+    db, store = fixture_store(settings)
+    try:
+        with db.connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            c.execute("CREATE TABLE side(id INTEGER)")
+            with pytest.raises(sqlite3.DatabaseError, match="not authorized"):
+                with metadata_write(c):
+                    c.execute("INSERT INTO side VALUES(1)")
+            c.execute("INSERT INTO side VALUES(2)")
+            with metadata_write(c):
+                c.execute("DELETE FROM packets WHERE capture_id='unused'")
+            c.execute("INSERT INTO side VALUES(3)")
+            assert c.execute("SELECT sum(id) FROM side").fetchone()[0] == 5
+    finally:
+        store.close()
+
+
 def test_page_invariant_overflow_reuse_rollback_and_indexes(settings):
     db, store = fixture_store(settings)
     try:

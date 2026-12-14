@@ -1,6 +1,7 @@
 """SQLite allocation accounting for the metadata and aggregate layers."""
 
 import sqlite3
+import sys
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -125,6 +126,15 @@ class CalibrationRequired(AnalysisError):
         super().__init__("METADATA_CALIBRATION_REQUIRED", "L2 页数需要重新核算，已停止发布")
 
 
+# Python 3.10 registers None as a callback, denying subsequent SQL on the
+# shared writer. Restore normal access only after leaving the metered section.
+def _normal_access(*_args):
+    return sqlite3.SQLITE_OK
+
+
+_DEFAULT_AUTHORIZER = None if sys.version_info >= (3, 11) else _normal_access
+
+
 def _isolated_write(action, arg, _column, db, source):
     # No other main B-tree may allocate OR release space between the counters.
     # Allow only the fixed-size, single-row invalidation triggers on the ledger.
@@ -162,7 +172,7 @@ def metadata_write(connection, quota=None, phases=None):
     try:
         yield allocation
     finally:
-        connection.set_authorizer(None)
+        connection.set_authorizer(_DEFAULT_AUTHORIZER)
     with capacity_phase(phases, "capacity_transaction_check"):
         after, file_after = _page_state(connection)
         growth = after - before

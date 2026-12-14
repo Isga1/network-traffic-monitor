@@ -174,9 +174,10 @@ class Replay:
                 return dict(items=items,total=count,limit=limit,offset=offset,
                             participation=participation(scope, source, lambda row: True))
         except sqlite3.OperationalError as exc:
-            if exc.sqlite_errorcode == sqlite3.SQLITE_FULL:
+            code = getattr(exc, "sqlite_errorcode", 0) & 255
+            if code == getattr(sqlite3, "SQLITE_FULL", 13) or str(exc) == "database or disk is full":
                 raise APIError(413, "REPLAY_LIMIT", LIMIT) from exc
-            if exc.sqlite_errorcode == sqlite3.SQLITE_INTERRUPT:
+            if code == getattr(sqlite3, "SQLITE_INTERRUPT", 9) or str(exc) == "interrupted":
                 raise APIError(499 if cancelled.is_set() else 504, "REPLAY_INTERRUPTED", "回源中止，请缩小选区") from exc
             raise
         finally:

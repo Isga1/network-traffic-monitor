@@ -457,7 +457,7 @@ class Database:
                 connection.execute("BEGIN")
                 yield connection
             except sqlite3.OperationalError as error:
-                if getattr(error, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT or str(error) == "interrupted":
+                if getattr(error, "sqlite_errorcode", None) == getattr(sqlite3, "SQLITE_INTERRUPT", 9) or str(error) == "interrupted":
                     if cancelled is not None and cancelled.is_set():
                         raise APIError(499, "QUERY_CANCELLED", "查询已取消") from error
                     raise APIError(504, "QUERY_TIMEOUT", "查询超过时限，请缩短时间范围或增加筛选条件") from error
