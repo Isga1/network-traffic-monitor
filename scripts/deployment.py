@@ -92,7 +92,8 @@ class Deployment:
         if action == "stop" and subprocess.run(["rc-service", self.name, "stopped"], capture_output=True).returncode == 0:
             return ""
         command = "status" if action == "is-active" else action
-        return subprocess.check_output(["rc-service", self.name, command], text=True).strip()
+        subprocess.run(["rc-service", self.name, command], stdout=subprocess.DEVNULL, check=True)
+        return ""
 
     def launch(self):
         # OpenRC has no EnvironmentFile. Never evaluate config as shell code.

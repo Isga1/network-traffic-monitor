@@ -30,7 +30,7 @@ RUN $deps
 EOF
 # systemd needs its own writable cgroup namespace, mount operations and file capabilities.
 if [[ $1 == alpine ]]; then
-  box=$(docker run -d --tmpfs /run --tmpfs /tmp --cap-add NET_ADMIN monitor-test sleep 3600)
+  box=$(docker run -d --init --tmpfs /run --tmpfs /tmp --cap-add NET_ADMIN monitor-test sleep 3600)
 else
 box=$(docker run -d --privileged --cgroupns=private --tmpfs /run --tmpfs /tmp \
   -e container=docker monitor-test /sbin/init)
@@ -52,4 +52,11 @@ inside uname -m
 docker cp dist "$box":/dist
 docker cp scripts/verify-native.sh "$box":/
 docker cp scripts/verify-upgrade.py "$box":/
-inside bash /verify-native.sh --disposable-host /dist
+if [[ $1 == alpine ]]; then
+  inside timeout 240 bash /verify-native.sh --disposable-host /dist || {
+    inside ps -e -o comm,pid,ppid,state,wchan || true
+    exit 1
+  }
+else
+  inside bash /verify-native.sh --disposable-host /dist
+fi
