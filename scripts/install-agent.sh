@@ -193,6 +193,32 @@ probe_unit() {
         properties+=(-p "$line");;
     esac
   done < "$WORK/scripts/monitor-agent.service"
+  if [[ $ID == alinux ]]; then
+    # systemd 239 rejects some sandbox options on transient units. Use
+    # a short-lived regular unit with the exact same service properties.
+    local name="monitor-probe-$$.service" result=0
+    local file="/run/systemd/system/$name"
+    {
+      printf '[Service]\nType=oneshot\n'
+      for line in "${properties[@]}"; do
+        if [[ $line != -p ]]; then printf '%s\n' "$line"; fi
+      done
+      if [[ $1 == /usr/bin/grep ]]; then
+        printf '%s\n' 'ExecStart=/usr/bin/grep -Eq "^NoNewPrivs:[[:space:]]+1$" /proc/self/status'
+      else
+        printf 'ExecStart=/usr/bin/dumpcap -q -i lo -f "udp and port 9" -a duration:1 -w %s\n' "$PROBE"
+      fi
+    } > "$file"
+    systemctl daemon-reload
+    systemctl start "$name" || result=$?
+    if ((result)); then
+      journalctl -u "$name" -n 20 -o cat --no-pager >&2 || true
+      systemctl reset-failed "$name" || true
+    fi
+    rm -f -- "$file"
+    systemctl daemon-reload
+    return "$result"
+  fi
   systemd-run --quiet --wait --pipe --collect "${properties[@]}" "$@"
 }
 probe_capture() {
