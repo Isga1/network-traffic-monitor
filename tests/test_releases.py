@@ -2,6 +2,7 @@ import hashlib
 import time
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from backend import VERSION
@@ -9,7 +10,8 @@ from backend.config import Settings
 from backend.main import create_app
 
 
-def test_versioned_download_install_command_and_wss_enrollment(tmp_path, tshark):
+@pytest.mark.parametrize("onefile", [False, True])
+def test_versioned_download_install_command_and_wss_enrollment(tmp_path, tshark, onefile):
     releases = tmp_path / "releases"
     releases.mkdir()
     for name in (
@@ -20,6 +22,9 @@ def test_versioned_download_install_command_and_wss_enrollment(tmp_path, tshark)
         f"monitor-agent-{VERSION}.tar.gz.sha256",
     ):
         (releases / name).write_bytes(b"fixture-" + name.encode())
+    if onefile:
+        for arch in ("amd64", "arm64"):
+            (releases / f"monitor-agent-linux-{arch}").write_bytes(arch.encode())
     settings = Settings(
         data_dir=tmp_path / "data",
         tshark_path=tshark,
@@ -30,9 +35,16 @@ def test_versioned_download_install_command_and_wss_enrollment(tmp_path, tshark)
         info = client.get("/api/v1/agent-release").json()
         assert info["version"] == VERSION and "--upgrade" in info["update_command"]
         assert "--enrollment" not in info["update_command"]
+        if onefile:
+            assert info["format"] == "onefile"
+            assert "--uninstall" in info["uninstall_command"]
+            assert "github.com" not in info["update_command"]
         for arch in ("amd64", "arm64"):
             item = info["architectures"][arch]
             assert f"--{arch}-sha256" in info["update_command"]
+            assert item["sha256"] in info["update_command"]
+            if onefile:
+                assert item["package"] == f"monitor-agent-linux-{arch}"
             response = client.get(f"/api/v1/releases/{VERSION}/" + item["package"])
             assert response.status_code == 200
             assert hashlib.sha256(response.content).hexdigest() == item["sha256"]
