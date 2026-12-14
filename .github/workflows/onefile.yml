@@ -1,0 +1,36 @@
+name: OneFile verification
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ${{ matrix.host }}
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [ubuntu-22.04, ubuntu-22.04-arm]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: |
+          npm ci --prefix frontend
+          npm run build --prefix frontend
+          python -m pip install -r requirements.txt pyinstaller==6.19.0
+          python scripts/build-onefile.py agent
+          python scripts/build-onefile.py panel
+          docker run --rm -v "$PWD/dist:/bin-test:ro" debian:bookworm-slim sh -ec '
+            ! command -v python3
+            /bin-test/monitor-agent-* --version
+            /bin-test/monitor-panel-* --version
+            MONITOR_READY_DIR=/run /bin-test/monitor-panel-* &
+            for i in $(seq 1 40); do test ! -f /run/ready || break; sleep 1; done
+            cat /run/ready && test -s /var/lib/monitor-panel/monitor.sqlite3
+          '
