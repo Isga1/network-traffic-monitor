@@ -45,7 +45,7 @@ $(sed 's/^/    /' host)
 EOF
 echo 'instance-id: compat-guest' > meta-data
 cloud-localds seed.img user-data meta-data
-qemu-system-x86_64 -enable-kvm -cpu host -smp 2 -m 2048 -no-reboot \
+qemu-system-x86_64 -enable-kvm -cpu host -smp 2 -m 2048 \
   -display none -monitor none -serial file:console.log \
   -drive "if=virtio,file=$image,format=qcow2" -drive if=virtio,file=seed.img,format=raw \
   -nic user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:2222-:22 &
@@ -61,4 +61,41 @@ for _ in {1..40}; do
 done
 guest "cloud-init status --wait && . /etc/os-release && test \"\$VERSION_ID\" = '$1' && uname -m && df -h /"
 guest 'tar xzf -' < test.tar.gz
-guest 'sudo bash scripts/verify-native.sh --disposable-host "$PWD/dist"'
+guest 'sudo bash scripts/verify-native.sh --disposable-host "$PWD/dist" "" --guest-reboot'
+before=$(guest 'cat /proc/sys/kernel/random/boot_id')
+# Only reboot the ephemeral guest authenticated by the generated host key.
+guest 'sudo systemd-run --on-active=2s /usr/bin/systemctl reboot'
+for _ in {1..45}; do
+  kill -0 "$vm"
+  if after=$(guest 'cat /proc/sys/kernel/random/boot_id' 2>/dev/null) && [[ -n $after && $after != "$before" ]]; then break; fi
+  sleep 2
+done
+[[ -n $after && $before != "$after" ]]
+guest 'sudo bash -se' <<'CHECK'
+set -Euo pipefail
+cloud-init status --wait
+work=/root/monitor-reboot-test
+for role in panel agent; do
+  systemctl is-enabled "monitor-$role"
+  python3 "/opt/monitor-$role/deployment.py" "$role" health "$(readlink -f "/opt/monitor-$role/current")"
+done
+socat "OPENSSL-LISTEN:18765,bind=127.0.0.1,reuseaddr,fork,cert=$work/ca.pem,key=$work/key.pem,verify=0" TCP:127.0.0.1:8765 &
+proxy=$!
+trap 'kill "$proxy" 2>/dev/null || true' EXIT
+for _ in {1..30}; do
+  kill -0 "$proxy"
+  if python3 scripts/verify-upgrade.py "$work" verify 2>"$work/query.err"; then break; fi
+  sleep 2
+done
+python3 scripts/verify-upgrade.py "$work" verify
+python3 scripts/verify-upgrade.py "$work" verify candidate
+python3 scripts/verify-upgrade.py "$work" capture
+echo 'Guest reboot, automatic startup, both retained batches and new capture passed'
+for role in agent panel; do
+  bash dist/install.sh --role "$role" --uninstall --purge-data
+  test ! -e "/var/lib/monitor-$role"
+  test ! -e "/etc/monitor-$role"
+  test ! -e "/opt/monitor-$role"
+done
+echo 'Guest cleanup passed'
+CHECK

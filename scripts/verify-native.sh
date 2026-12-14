@@ -142,6 +142,13 @@ deploy agent "$agent"
 verify_connection
 python3 "$checker" "$W" verify
 python3 "$checker" "$W" verify candidate
+# The KVM harness performs the final checks and purge after a real guest reboot.
+if [[ ${4:-} == --guest-reboot ]]; then
+  test "$(systemd-detect-virt --vm)" = kvm
+  mkdir -m 700 /root/monitor-reboot-test
+  cp "$W"/{password,ca.pem,key.pem,capture.json,candidate.json} /root/monitor-reboot-test/
+  exit 0
+fi
 for role in agent panel; do
   bash install.sh --role "$role" --uninstall --purge-data
   test ! -e "/var/lib/monitor-$role"
