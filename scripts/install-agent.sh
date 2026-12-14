@@ -39,12 +39,18 @@ flock -n 8 || fail 'An installation is in progress'
 [[ ! -f $APP/pending.json ]] || fail 'Interrupted upgrade. Recover before proceeding.'
 [[ -f $PACKAGE && $SHA =~ ^[a-fA-F0-9]{64}$ ]] || fail 'Required: --package FILE --sha256 DIGEST'
 . /etc/os-release
-case "$ID:$VERSION_ID" in
-  ubuntu:22.04|ubuntu:24.04|ubuntu:26.04|debian:12|debian:13) ;;
+case "$ID:${VERSION_ID%%.*}" in
+  ubuntu:22|ubuntu:24|ubuntu:26)
+    [[ $VERSION_ID == *.04 ]] || fail "Unsupported Ubuntu release"
+    family=apt ;;
+  debian:12|debian:13) family=apt ;;
+  rocky:9|almalinux:9|alinux:3) family=rpm; runtime=python3.11 ;;
+  rocky:10|almalinux:10) family=rpm; runtime=python3.12 ;;
+  fedora:4[2-5]) family=rpm; runtime=python3.13 ;;
   *) fail "Unsupported distribution: $ID $VERSION_ID";;
 esac
 case $(uname -m) in x86_64) ARCH=amd64 ;; aarch64) ARCH=arm64 ;; *) fail 'Unsupported architecture';; esac
-[[ $(ps -p 1 -o comm=) == systemd ]] || fail 'systemd must run as PID 1.'
+[[ $(cat /proc/1/comm) == systemd ]] || fail 'systemd must run as PID 1.'
 if [[ -n $UPGRADE ]]; then
   [[ -f $ENVFILE && -L $APP/current ]] || fail 'No existing installation.'
 elif [[ -f $ENVFILE ]]; then
@@ -55,9 +61,12 @@ else
   [[ -f $PASSWORD_FILE && $(stat -c %a "$PASSWORD_FILE") == 600 && $(stat -c %u "$PASSWORD_FILE") == 0 ]] || fail 'Provide --password-file with root ownership and mode 0600'
 fi
 [[ $(sha256sum "$PACKAGE" | cut -d' ' -f1) == ${SHA,,} ]] || fail 'Package SHA-256 mismatch. Obtain the expected digest through a trusted channel.'
-command -v apt-get >/dev/null || fail 'apt-get is missing.'
 WORK=$(mktemp -d /var/tmp/monitor-agent-install.XXXXXX)
 trap 'rm -rf -- "$WORK"' EXIT
+if [[ $family == rpm ]]; then
+  dnf install -y -q "$runtime" "$runtime-pip" wireshark-cli iproute libcap shadow-utils util-linux ca-certificates
+  python3() { "/usr/bin/$runtime" "$@"; }
+else
 if [[ $ROLE == agent ]]; then echo 'wireshark-common wireshark-common/install-setuid boolean true' | debconf-set-selections; fi
 apt-get update -qq
 if [[ $ID == ubuntu ]] && ! apt-cache show tshark >/dev/null 2>&1; then
@@ -67,6 +76,7 @@ if [[ $ID == ubuntu ]] && ! apt-cache show tshark >/dev/null 2>&1; then
   apt-get update -qq
 fi
 apt-get install -y -qq python3 python3-venv python3-pip tshark iproute2 libcap2-bin ca-certificates >/dev/null
+fi
 python3 - "$PACKAGE" "$WORK" "$ROLE" "$ARCH" <<'PY'
 import hashlib,json,sys,tarfile
 from pathlib import Path
@@ -130,6 +140,13 @@ cp -a "$WORK/backend" "$WORK/requirements.txt" "$WORK/VERSION" "$WORK/MANIFEST.j
 if [[ $ROLE == panel ]]; then cp -a "$WORK/frontend" "$WORK/artifacts" "$RELEASE/"; fi
 chmod -R a+rX "$RELEASE"
 python3 -m venv "$RELEASE/.venv"
+# EL9 and AL3 may link Python against a SQLite predating RETURNING and
+# MATERIALIZED. Build a private library for this venv, never replace host SQLite.
+if [[ $family == rpm ]] && ! python3 -c 'import sqlite3,sys; sys.exit(sqlite3.sqlite_version_info < (3, 35, 0))'; then
+  dnf install -y -q gcc glibc-devel
+  python3 "$WORK/scripts/private_sqlite.py" "$WORK" "$RELEASE/.venv"
+fi
+"$RELEASE/.venv/bin/python" -c 'import sqlite3; db=sqlite3.connect(":memory:"); db.execute("WITH t AS MATERIALIZED (SELECT json_valid(1)) SELECT * FROM t"); print("SQLite", sqlite3.sqlite_version)'
 "$RELEASE/.venv/bin/pip" install --disable-pip-version-check --no-cache-dir -q -r "$RELEASE/requirements.txt"
 chmod -R a+rX "$RELEASE"
 "$RELEASE/.venv/bin/python" -c 'import fastapi,uvicorn,zstandard,multipart,httpx'

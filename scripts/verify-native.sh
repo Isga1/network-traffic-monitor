@@ -31,7 +31,12 @@ deploy() {
 python3 -c 'import secrets;print(secrets.token_urlsafe(32))' > "$W/password"
 deploy panel "$panel" --password-file "$W/password"
 # Loopback-only TLS terminator. Only the test Agent trusts this temporary certificate.
-DEBIAN_FRONTEND=noninteractive apt-get install -y -qq socat openssl >/dev/null
+if command -v dnf >/dev/null; then
+  dnf -qy install socat openssl
+  python3() { /opt/monitor-panel/current/.venv/bin/python "$@"; }
+else
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq socat openssl >/dev/null
+fi
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
   -addext 'subjectAltName=IP:127.0.0.1' -keyout "$W/key.pem" -out "$W/ca.pem" 2>/dev/null
 # A forked WSS connection can outlive the listener until the guest reboots.

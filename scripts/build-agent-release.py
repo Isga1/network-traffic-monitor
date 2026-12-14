@@ -33,6 +33,7 @@ def build(destination, panel=False, arch=None):
     for name in (
         "requirements.txt",
         "scripts/deployment.py",
+        "scripts/private_sqlite.py",
         "scripts/install-agent.sh",
         "scripts/bootstrap-agent.sh",
         "scripts/uninstall-agent.sh",

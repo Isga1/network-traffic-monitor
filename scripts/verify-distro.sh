@@ -8,6 +8,15 @@ case "$1" in
     image=debian:${1#debian}
     deps='apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq systemd-sysv procps python3 ca-certificates'
     ;;
+  rocky9|rocky10|alma9|alma10|fedora|alinux3)
+    case "$1" in
+      rocky*) image=quay.io/rockylinux/rockylinux:${1#rocky} ;;
+      alma*) image=almalinux:${1#alma} ;;
+      fedora) image=fedora:44 ;;
+      alinux3) image=alibaba-cloud-linux-3-registry.cn-hangzhou.cr.aliyuncs.com/alinux3/alinux3:latest ;;
+    esac
+    deps='dnf install -qy systemd procps-ng python3 ca-certificates util-linux'
+    ;;
   *) exit 2 ;;
 esac
 echo "Host $(uname -m), image $image"
