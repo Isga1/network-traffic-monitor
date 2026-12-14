@@ -122,9 +122,14 @@ def capture_input(path, command):
 
     def pump():
         try:
-            with os.fdopen(write_fd, "wb") as sink, open_capture(path) as source:
+            with os.fdopen(write_fd, "wb", buffering=0) as sink, open_capture(path) as source:
                 while chunk := source.read(65536):
-                    sink.write(chunk)
+                    remaining = memoryview(chunk)
+                    while remaining:
+                        written = sink.write(remaining)
+                        if not written:
+                            raise BrokenPipeError
+                        remaining = remaining[written:]
         except BrokenPipeError:
             pass  # Single-frame requests stop at -c before EOF.
         except Exception as error:

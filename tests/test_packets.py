@@ -221,3 +221,20 @@ def test_windowed_flow_counts_and_numeric_packet_sort(client, tmp_path):
     page = client.get(root + "/packets?sort=source_ip&order=asc&limit=1&offset=1").json()
     assert page["items"][0]["packet_id"] == 3
     assert client.get(root + "/packets?sort=unsupported&order=asc").status_code == 422
+
+
+def test_legacy_tshark_streams_retained_capture(tmp_path, baseline, tshark, monkeypatch):
+    from backend.core.analyzer import analyze_capture
+    from backend.core.dissection import PacketDissector
+    from backend.pcap import compress_capture
+
+    compressed = tmp_path / "sample.pcapng.zst"
+    compress_capture(baseline, compressed)
+    data, _ = first_epb(baseline)
+    monkeypatch.setenv("MONITOR_STREAM_ZSTD", "1")
+    decoder = PacketDissector(tshark, 15)
+    assert decoder.raw_bytes(compressed, 1, len(data)) == data
+    assert decoder.protocol_tree(compressed, 1)
+    result = analyze_capture(compressed, tshark, set())
+    assert result.total_packets == 1379
+    assert analyze_capture(compressed, tshark, set(), only_frame=2).total_packets == 1
