@@ -321,6 +321,36 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise APIError(404, "CAPTURE_NOT_FOUND", "未找到已完成的抓包批次")
         return row
 
+    if settings.mode == "panel":
+        @app.get("/api/v1/runtime", tags=["系统"])
+        def runtime_status():
+            import platform
+            import sqlite3
+            from dataclasses import replace
+            from .config import find_tshark, find_dumpcap
+
+            detected = replace(settings, tshark_path=find_tshark(), dumpcap_path=find_dumpcap())
+            shark = check_tshark(detected.tshark_path)
+            os_info = {}
+            try:
+                os_info = platform.freedesktop_os_release()
+            except OSError:
+                pass
+            distro = os_info.get("ID", "")
+            command = None
+            if distro in ("ubuntu", "debian"):
+                command = "sudo apt-get update && sudo apt-get install tshark"
+            elif distro in ("rocky", "almalinux", "alinux", "fedora"):
+                command = "sudo dnf install wireshark-cli"
+            elif distro == "alpine":
+                command = "apk add tshark"
+            return dict(version=VERSION, architecture=platform.machine(), sqlite=sqlite3.sqlite_version,
+                        system=os_info.get("PRETTY_NAME", platform.system()), tshark=shark,
+                        dumpcap=dumpcap_health(detected), data_dir=str(settings.data_dir),
+                        writable=settings.data_dir.is_dir() and os.access(settings.data_dir, os.W_OK | os.X_OK),
+                        install_command=command, restart_required=shark["available"] and (
+                            not app.state.tshark["available"] or detected.tshark_path != settings.tshark_path))
+
     @app.get("/api/v1/health", tags=["系统"])
     def health():
         tool = app.state.tshark

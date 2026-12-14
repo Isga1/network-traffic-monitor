@@ -26,6 +26,7 @@ import AddressBookEditor from "./components/AddressBookEditor.vue";
 import DetectionRules from "./components/DetectionRules.vue";
 import DetectionEvents from "./components/DetectionEvents.vue";
 import type { DetectionEvent } from "./detection-ui";
+import RuntimeStatus from "./components/RuntimeStatus.vue";
 import NodeManager from "./components/NodeManager.vue";
 import RuleManager from "./components/RuleManager.vue";
 import CaptureAlerts from "./components/CaptureAlerts.vue";
@@ -1270,7 +1271,7 @@ onUnmounted(() => {
           role="alert"
         >
           <Icon name="info" :size="18" /><span
-            >{{ health.tshark.message }}。历史分析结果仍可查询。</span
+            >{{ health.tshark.message }}。本地导入不可用，历史结果和远程节点仍可访问。请在节点管理中检查运行环境。</span
           >
         </div>
         <div
@@ -2221,7 +2222,7 @@ onUnmounted(() => {
           </div>
         </section>
         <template v-else-if="view === 'nodes'"
-          ><NodeManager
+          ><RuntimeStatus /><NodeManager
             @nodes-changed="updateNodes"
             @open-capture="openRemoteCapture" /><AgentInstaller
             :nodes="nodes"

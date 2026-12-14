@@ -146,3 +146,16 @@ def test_native_panel_package_and_role_guard(tmp_path):
         subprocess.run([*cmd, str(tmp_path / arch), "agent", arch], check=True)
         result = subprocess.run([*cmd, str(tmp_path / ("wrong-" + arch)), "agent", wrong], capture_output=True)
         assert result.returncode and b"Incorrect package architecture" in result.stderr
+
+
+def test_runtime_panel_without_local_analyzer(settings, monkeypatch):
+    from backend.main import create_app
+    from fastapi.testclient import TestClient
+    settings.tshark_path = None
+    monkeypatch.setattr("backend.config.find_tshark", lambda: None)
+    with TestClient(create_app(settings)) as client:
+        assert not client.get("/api/v1/health").json()["analysis_ready"]
+        status = client.get("/api/v1/runtime").raise_for_status().json()
+        assert status["version"] == VERSION and status["writable"]
+        assert not status["tshark"]["available"]
+        assert client.get("/api/v1/nodes").status_code == 200
