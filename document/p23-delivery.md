@@ -56,7 +56,7 @@ release.yml 在标签验证和测试后调用 docker.yml，先校验本地 amd64
 
 ## P2.3.8 兼容验收进展
 
-compatibility.yml 仅允许在 main 手动触发，先用 GitHub 托管的独立 Ubuntu 22.04 和 24.04 runner 验证原生安装。scripts/verify-native.sh 仅用于全新可销毁主机，检测已有程序、配置、数据和服务单元时拒绝运行。脚本用本机回环和一次性测试证书验证 HTTPS 注册、WSS 连接和 Panel 重启后的重连。Ubuntu 24.04 另从固定提交 aef9a81 构建旧版 Agent，Ubuntu 22.04 直接安装候选版。公网反向代理、ECS 抢占式实例、ARM 实机和其他发行版仍需分别验收。
+compatibility.yml 仅允许在 main 手动触发，先用 GitHub 托管的独立 Ubuntu 22.04 和 24.04 runner 验证原生安装。scripts/verify-native.sh 仅用于全新可销毁主机，检测已有程序、配置、数据和服务单元时拒绝运行。脚本用本机回环和一次性测试证书验证 HTTPS 注册、WSS 连接和 Panel 重启后的重连。Ubuntu 24.04 另从固定提交 aef9a81 构建旧版 Agent，Ubuntu 22.04 直接安装候选版。公网反向代理、ECS 抢占式实例、不同架构和其他发行版分别验收。
 
 ### 2026-12-14 阶段验收
 
@@ -84,3 +84,34 @@ compatibility.yml 仅允许在 main 手动触发，先用 GitHub 托管的独立
 两组都使用候选 Panel。先验证 HTTPS 注册及 WSS 上线，在 lo 采集测试进程产生的 12 个 UDP 报文，安装候选后重新查询，确认 Python 进程账户为 monitor-agent 且 CapEff 为零。重启 Panel 验证自动重连，另采集 12 个报文。对 Agent 注入启动失败并回滚、成功切换合成版本、卸载保留数据再重装后，分别查询两批数据，核对节点、批次、帧号、时间戳及逐帧原始字节 SHA-256。最后验证显式清理。
 
 该结果不覆盖整机重启、长期轮转、大库迁移、跨主机网络或 ARM 原生运行。阿里云验收尚未开始。尚无可从当前终端直接调用的阿里云会话，未下单，也未改动任何现存实例。
+
+### 扩展兼容性矩阵
+
+在 Actions 中手动运行 Native compatibility，platform 可选 amd64、arm64 或 ubuntu26。前两组各测 22.04 和 24.04，最后一组测试 26.04 双架构。每次用 uname 校验机器架构，安装本机对应的 Agent 包。Debian VM compatibility 仅在 GitHub 托管的 x86_64 runner 上运行，使用 KVM 启动经 Debian SHA512SUMS 校验的 genericcloud 镜像，分配 2 vCPU、2 GiB 内存和 20 GiB 虚拟盘。SSH 转发只绑定本机，使用本次生成的主机密钥和客户端密钥，工作流退出时停止来宾并移除临时文件。
+
+| 环境 | 安装与采集 | systemd 兼容路径 | 首轮通过任务日志跨度 |
+| --- | --- | --- | ---: |
+| [Ubuntu 22.04 arm64](https://github.com/Isga1/network-traffic-monitor/actions/runs/49204546687/job/151369660743) | 通过 | 启用 | 150 秒 |
+| [Ubuntu 24.04 arm64](https://github.com/Isga1/network-traffic-monitor/actions/runs/49204546687/job/151369660398) | 通过 | 未触发 | 138 秒 |
+| [Ubuntu 26.04 amd64](https://github.com/Isga1/network-traffic-monitor/actions/runs/49204833764/job/151370567853) | 通过 | 未触发 | 152 秒 |
+| [Ubuntu 26.04 arm64](https://github.com/Isga1/network-traffic-monitor/actions/runs/49204833764/job/151370567575) | 通过 | 未触发 | 128 秒 |
+| [Debian 12 amd64](https://github.com/Isga1/network-traffic-monitor/actions/runs/49204759759/job/151370326854) | 通过 | 启用 | 202 秒 |
+| [Debian 13 amd64](https://github.com/Isga1/network-traffic-monitor/actions/runs/49204759759/job/151370326503) | 通过 | 未触发 | 167 秒 |
+
+以上六个任务均从 0.8.0 候选版全新安装开始，每个任务完成 10 次每批 12 帧的校验，覆盖两批数据、Panel 重启、WSS 重连、合成版本失败回滚和切换、保留重装及显式清理。时间取自每个任务首尾日志时间戳，包含构建和环境准备，费用以 GitHub 账单为准。未创建 ECS，无需释放云资源。未验证 Debian arm64、RPM 系发行版、跨机链路或云盘性能。
+
+[常规 CI 曾在容量回收测试失败](https://github.com/Isga1/network-traffic-monitor/actions/runs/49204715198)。线程池可能在提交线程尚未退出调度锁时开始执行校准。测试现在暂停在扫描入口，验证锁在等待扫描结果前能于 1 秒内释放，继续核对回收批次、配额、租约和事件数量。仅调整测试同步，未修改运行时锁策略和请求超时。
+
+### 持续采集实测
+
+[修正后的常规 CI](https://github.com/Isga1/network-traffic-monitor/actions/runs/49205185997) 后端通过 172 项，按环境条件跳过 6 项。新增手动工作流 Live loopback acceptance 在 Ubuntu 24.04 使用普通账户和 wireshark 组，向本机临时 UDP 端口发送测试报文。校验定时停止与主动停止、按时长和大小连续轮转、空闲时段与暂停恢复、紧凑存储下的两种轮转。要求 JUnit 报告恰有 6 项且没有跳过。
+
+[amd64](https://github.com/Isga1/network-traffic-monitor/actions/runs/49205722885/job/151373524909) 通过 6 项，耗时 39.42 秒。[arm64](https://github.com/Isga1/network-traffic-monitor/actions/runs/49205722885/job/151373524640) 通过 6 项，耗时 38.47 秒。这组测试使用源码和独立临时库，覆盖短周期正确性。持续满配额压力下的稳定性需要更长时间的负载试验。
+
+### 整机重启验收方法
+
+仅在脚本启动的 KVM 来宾内测试。保留重装完成后的两个报文批次与临时证书，记录 Linux boot_id，通过预置主机公钥验证的本机 SSH 连接在来宾内安排重启。再次连入后必须确认 boot_id 变化，检查两个 systemd 单元已启用、主进程就绪标记与版本一致。测试代码只恢复临时 TLS 转发器，不手动启动 Panel 或 Agent。重新校验两批原始报文，再采集新批次并执行显式清理。
+
+[首次重启任务已取消](https://github.com/Isga1/network-traffic-monitor/actions/runs/49205312789)。保留数据重装成功后，测试代理监听进程退出，仍有活动的 WSS 转发子进程继承 SSH 输出管道。后续将代理标准输入重定向到 /dev/null，输出写入仅来宾可读的临时文件，并记录重启前后的阶段标志。
+
+[修正后复测](https://github.com/Isga1/network-traffic-monitor/actions/runs/49206116731) 和 [常规 CI](https://github.com/Isga1/network-traffic-monitor/actions/runs/49206109718) 均通过。从 Guest prepared for reboot 到 Guest reboot 验收标志，[Debian 12](https://github.com/Isga1/network-traffic-monitor/actions/runs/49206116731/job/151374782404) 用时约 42 秒，[Debian 13](https://github.com/Isga1/network-traffic-monitor/actions/runs/49206116731/job/151374781842) 用时约 39 秒。该区间包括等待重启、启动、自启检查、重连、逐帧查询和新采集。两个任务都记录了启动 ID 变化和最终清理成功。
