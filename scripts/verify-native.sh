@@ -113,10 +113,9 @@ if [[ ${4:-} == --onefile ]]; then
   (cd dist && sha256sum -c *.sha256)
   (cd agents && sha256sum -c *.sha256)
   snapshot=$(sha256sum /etc/monitor-agent/credentials/token.env /etc/monitor-panel/credentials/admin-password)
-  bash scripts/install-panel.sh --upgrade --yes --skip-deps --package "$panel" --sha256 "$(cut -d' ' -f1 "$panel.sha256")"
-  curl -fsS "$origin/api/v1/releases/$(cat VERSION)/bootstrap-agent.sh" -o "$W/bootstrap"
+  bash scripts/update.sh --role panel --yes --skip-deps --package "$panel" --sha256 "$(cut -d' ' -f1 "$panel.sha256")"
   printf '\nMONITOR_SEGMENT_SECONDS=1\n' >>/etc/monitor-agent/agent.env
-  bash "$W/bootstrap" --upgrade --panel "$external" --ca-file "$W/ca.pem" "--$ARCH-sha256" "$(cut -d' ' -f1 "$agent.sha256")" --skip-deps
+  bash scripts/update.sh --role agent --yes --package "$agent" --sha256 "$(cut -d' ' -f1 "$agent.sha256")" --skip-deps
   test "$snapshot" = "$(sha256sum /etc/monitor-agent/credentials/token.env /etc/monitor-panel/credentials/admin-password)"
   verify_connection
   python3 "$checker" "$W" verify

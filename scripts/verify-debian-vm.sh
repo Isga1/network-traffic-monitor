@@ -19,7 +19,7 @@ cleanup() {
 }
 trap cleanup EXIT
 files=(dist scripts/verify-native.sh scripts/verify-upgrade.py)
-if [[ ${2:-} == --binary ]]; then files+=(VERSION agents scripts/install-panel.sh scripts/verify-binary.sh); fi
+if [[ ${2:-} == --binary ]]; then files+=(VERSION agents scripts/install.sh scripts/update.sh scripts/lib scripts/monitorctl scripts/verify-binary.sh); fi
 tar -czf "$work/test.tar.gz" "${files[@]}"
 cd "$work"
 image="debian-$1-genericcloud-amd64.qcow2"
@@ -84,7 +84,11 @@ cloud-init status --wait
 work=/root/monitor-reboot-test
 for role in panel agent; do
   systemctl is-enabled "monitor-$role"
-  if [[ -e "$work/agent" ]]; then systemctl is-active "monitor-$role"; continue; fi
+  if command -v monitorctl >/dev/null; then
+    monitorctl --role "$role" status
+    systemctl is-active "monitor-$role"
+    continue
+  fi
   python3 "/opt/monitor-$role/deployment.py" "$role" health "$(readlink -f "/opt/monitor-$role/current")"
 done
 socat "OPENSSL-LISTEN:18765,bind=127.0.0.1,reuseaddr,fork,cert=$work/ca.pem,key=$work/key.pem,verify=0" TCP:127.0.0.1:8765 </dev/null >"$work/proxy.log" 2>&1 &
@@ -98,12 +102,13 @@ done
 python3 scripts/verify-upgrade.py "$work" verify
 python3 scripts/verify-upgrade.py "$work" verify candidate
 python3 scripts/verify-upgrade.py "$work" capture
+if command -v monitorctl >/dev/null; then
+  curl -g -fsS --noproxy '*' 'http://[::1]:8765/api/v1/auth/status'
+fi
 echo 'Guest reboot, automatic startup, both retained batches and new capture passed'
 for role in agent panel; do
-  if [[ -e "$work/agent" ]]; then
-    installer=$work/agent
-    if [[ $role == panel ]]; then installer=scripts/install-panel.sh; fi
-    bash "$installer" --uninstall --purge-data
+  if command -v monitorctl >/dev/null; then
+    monitorctl --role "$role" uninstall --purge-data --confirm
   else
     bash dist/install.sh --role "$role" --uninstall --purge-data
   fi

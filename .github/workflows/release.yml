@@ -45,14 +45,6 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
-        with:
-          name: native-bundles
-          path: dist
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          path: source
-          persist-credentials: false
       - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
         with:
           pattern: onefile-*
@@ -63,15 +55,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sha256sum -c SHA256SUMS
           sha256sum -c monitor-*-linux-*.sha256
-          cp ../source/scripts/install-panel.sh .
           for cpu in amd64 arm64; do
             jq -e --arg version "$GITHUB_REF_NAME" --arg commit "$GITHUB_SHA" --arg cpu "$cpu" '
               ("v" + .version) == $version and .build == $commit and .architecture == $cpu and .role == "agent"
             ' "agent-build-$cpu.json"
             test "$(jq -r .sha256 "agent-build-$cpu.json")" = "$(cut -d' ' -f1 "monitor-agent-linux-$cpu.sha256")"
           done
-          jq -s --arg revision "$GITHUB_SHA" '{panel_revision:$revision, agents:.}' agent-build-*.json > BUILD-MANIFEST.json
-          sha256sum install-panel.sh monitor-*-linux-????? BUILD-MANIFEST.json >> SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes ./*.tar.gz ./*.sha256 ./*.sh ./monitor-*-linux-????? BUILD-MANIFEST.json SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
+            ./monitor-panel-linux-amd64 ./monitor-panel-linux-arm64 \
+            ./monitor-agent-linux-amd64 ./monitor-agent-linux-arm64

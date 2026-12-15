@@ -27,33 +27,59 @@ for _ in {1..20}; do
   sleep .2
 done
 openssl rand -hex 24 > "$work/password"
-deploy=(bash scripts/install-panel.sh --package "$file" --sha256 "$(cut -d' ' -f1 "$file.sha256")" --yes --skip-deps)
+panelctl=(monitorctl --role panel)
+agentctl=(monitorctl --role agent)
+agent_file=agents/monitor-agent-linux-$arch
+agent_install=(bash scripts/install.sh --role agent --package "$agent_file" --sha256 "$(cut -d' ' -f1 "$agent_file.sha256")")
 start=$(date +%s%3N)
-# The private repository has no public candidate release. Mirror only GitHub
-# release requests in the test subprocess, with the actual candidate files.
-(
-  curl() {
-    case "$*" in
-      *"/releases/latest") echo "https://github.com/Isga1/network-traffic-monitor/releases/tag/v$(cat VERSION)" ;;
-      *"/releases/download/v$(cat VERSION)/"*) local src=${@: -3:1}; cp "dist/${src##*/}" "${@: -1}" ;;
-      *) command curl "$@" ;;
+# Mirror tagged GitHub requests with the checkout and actual native executables.
+curl() {
+  local url path
+  for url in "$@"; do
+    case "$url" in
+      https://github.com/Isga1/network-traffic-monitor/releases/latest)
+        echo "https://github.com/Isga1/network-traffic-monitor/releases/tag/v$(cat VERSION)"; return ;;
+      https://github.com/Isga1/network-traffic-monitor/releases/download/v"$(cat VERSION)"/*)
+        path=${url##*/}
+        if [[ $path == monitor-panel-* ]]; then cp "dist/$path" "${@: -1}"; else cp "agents/$path" "${@: -1}"; fi
+        return ;;
+      https://raw.githubusercontent.com/Isga1/network-traffic-monitor/v"$(cat VERSION)"/scripts/*)
+        cp "scripts/${url#*/scripts/}" "${@: -1}"; return ;;
     esac
-  }
-  export -f curl
-  /usr/bin/python3 - "$work/password" "$external" <<'PY'
-import pexpect,sys
+  done
+  command curl "$@"
+}
+export -f curl
+/usr/bin/python3 - "$work/password" <<'PYTEST'
+import os,pexpect,sys
 password=open(sys.argv[1]).read().strip()
-c=pexpect.spawn('/bin/bash',['scripts/install-panel.sh'], encoding="utf8", timeout=90)
-for prompt,value in [('Listen address',''),('Listen port',''),('Public HTTPS',''),
+c=pexpect.spawn('/bin/bash',['scripts/install.sh', '--lang', 'en'], encoding="utf8", timeout=90)
+for prompt,value in [('Listen address','dual'),('Listen port',''),('Public HTTPS',''),
                      ('Administrator password',password),('Confirm password',password),('Install Wireshark','n'),('Download optional DB-IP','n')]:
     c.expect_exact(prompt)
     c.sendline(value)
 c.expect(pexpect.EOF)
 c.close()
 assert c.exitstatus==0
-PY
-  bash scripts/install-panel.sh --yes --skip-deps --version "$version"
-)
+env=dict(os.environ, TERM="xterm-256color")
+env.pop("NO_COLOR", None)
+menu=pexpect.spawn('/usr/local/bin/monitorctl',['--role', 'panel', '--lang', 'en'], env=env, encoding="utf8", timeout=15)
+menu.expect_exact('\x1b[1;36m')
+menu.expect_exact('Choose:')
+menu.sendline('11')
+menu.expect_exact('[en/zh]')
+menu.sendline('zh')
+menu.expect_exact('请选择')
+menu.sendline('0')
+menu.expect(pexpect.EOF)
+menu.close()
+assert menu.exitstatus==0 and open('/etc/monitorctl.lang').read().strip()=='zh'
+PYTEST
+test -x /usr/local/bin/monitorctl
+"${panelctl[@]}" status
+"${panelctl[@]}" language en
+if bash scripts/install.sh --yes --skip-deps --version "$version"; then exit 1; fi
+curl -g -fsS --noproxy '*' 'http://[::1]:8765/api/v1/auth/status'
 echo "Panel installation including readiness $(( $(date +%s%3N) - start )) ms"
 measure_restart() {
   local start pid
@@ -88,14 +114,15 @@ assert info["format"]=="onefile" and len(info["architectures"])==2
 assert info["local_available"] and not info["remote_available"]
 data=api("enrollments",{"name":"binary-test","transport":"wss","local":True})
 (work/"token").write_text(data["enrollment_token"])
-(work/"sha").write_text(info["bootstrap_sha256"])
+assert info["source"]=="github" and "bootstrap_sha256" not in info
+# Run the actual generated command as root in this disposable environment.
+(work/"command").write_text(data["install_command"].replace(" | sudo bash -c ", " | bash -c ", 1))
 PY
-curl -fsS "$url/api/v1/releases/$version/bootstrap-agent.sh" -o "$work/agent"
-echo "$(cat "$work/sha")  $work/agent" | sha256sum -c -
-agent=(bash "$work/agent" --panel "$url" "--$arch-sha256" "$(cut -d' ' -f1 agents/monitor-agent-linux-$arch.sha256)")
-if "${agent[@]}" --skip-deps --enrollment-file "$work/token"; then exit 1; fi
+test "$(curl -s -o /dev/null -w '%{http_code}' "$url/api/v1/releases/$version/monitor-agent-linux-$arch")" = 404
+if "${agent_install[@]}" --panel "$url" --skip-deps --enrollment-file "$work/token"; then exit 1; fi
 test ! -e /usr/local/bin/monitor-agent
-"${agent[@]}" --yes --enrollment-file "$work/token"
+bash "$work/command"
+rm -f -- "$work/command" "$work/token"
 cat >>/etc/monitor-agent/agent.env <<'ENV'
 CAPTURE_INTERFACES='["lo"]'
 CAPTURE_PROFILES='{"compat":"udp and dst port 38917"}'
@@ -117,35 +144,43 @@ sqlite_schema() {
 }
 test "$(sqlite_schema /var/lib/monitor-agent/monitor.sqlite3)" = 15
 test "$(sqlite_schema /var/lib/monitor-panel/monitor.sqlite3)" = 15
-"${deploy[@]}" --configure --panel "$external"
-"${agent[@]}" --configure --panel "$external" --ca-file "$work/ca.pem" --yes
+"${panelctl[@]}" configure --panel "$external"
+"${agentctl[@]}" configure --panel "$external" --ca-file "$work/ca.pem" --yes
 grep -Fxq "AGENT_PANEL_URL=wss://127.0.0.1:18765" /etc/monitor-agent/agent.env
 wait_node verify
-agent+=(--ca-file "$work/ca.pem")
-"${agent[@]}" --upgrade --skip-deps
-"${deploy[@]}" --repair
+"${agentctl[@]}" update --skip-deps --yes --package "$agent_file"
+if [[ ${2:-} != --guest-reboot ]]; then
+  # The standalone updater reads source from the same tag as its executable.
+  cp scripts/update.sh "$work/update.sh"
+  bash "$work/update.sh" --version "$version" --role panel --yes --skip-deps
+fi
+"${panelctl[@]}" repair --yes --skip-deps --package "$file"
 openssl rand -hex 24 > "$work/password"
-"${deploy[@]}" --password --password-file "$work/password"
+"${panelctl[@]}" password --password-file "$work/password"
 wait_node verify
 # Port conflict forces rollback after the snapshot, before the switch.
-if "${deploy[@]}" --configure --port 18765; then exit 1; fi
+if "${panelctl[@]}" configure --port 18765; then exit 1; fi
 test ! -e /var/lib/monitor-panel-backups/binary-pending.json
 wait_node verify
-"${deploy[@]}" --configure --port 18766
-curl -fsS http://127.0.0.1:18766/api/v1/auth/status
-"${deploy[@]}" --configure --port 8765
+"${panelctl[@]}" configure --port 81
+test "$(systemctl show monitor-panel -p User --value)" = monitor-panel
+test "$(systemctl show monitor-panel -p AmbientCapabilities --value)" = cap_net_bind_service
+curl -fsS http://127.0.0.1:81/api/v1/auth/status
+curl -g -fsS --noproxy '*' 'http://[::1]:81/api/v1/auth/status'
+"${panelctl[@]}" configure --port 8765
 wait_node verify
 for name in monitor-panel monitor-agent; do systemctl is-enabled "$name"; done
-bash "$work/agent" --uninstall
+"${agentctl[@]}" uninstall
 test -s /var/lib/monitor-agent/monitor.sqlite3
-"${agent[@]}" --skip-deps
+"${agent_install[@]}" --yes --skip-deps
 wait_node verify
 if [[ ${2:-} == --guest-reboot ]]; then
   python3 scripts/verify-upgrade.py "$work" capture candidate
   mkdir -m 700 /root/monitor-reboot-test
-  cp "$work"/{password,ca.pem,key.pem,capture.json,candidate.json,agent} /root/monitor-reboot-test/
+  cp "$work"/{password,ca.pem,key.pem,capture.json,candidate.json} /root/monitor-reboot-test/
   exit 0
 fi
-bash "$work/agent" --uninstall --purge-data
-bash scripts/install-panel.sh --uninstall --purge-data
+"${agentctl[@]}" uninstall --purge-data --confirm
+"${panelctl[@]}" uninstall --purge-data --confirm
+test -x /usr/local/bin/monitorctl
 echo "Binary deployment verified"

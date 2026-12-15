@@ -1,5 +1,7 @@
 # P2.4 单文件交付与运维
 
+> 本文保留 0.9.1 的发布记录。当前 OneFile 下载、安装和管理入口见[OneFile 发布与原生安装](onefile-installation.md)。
+
 本文保留 0.9.0 候选版本的原始验收记录。已发布 [v0.9.1](https://github.com/Isga1/network-traffic-monitor/releases/tag/v0.9.1)，使用新版时请查阅[容量修复和对应构建](p241-capacity.md)。私有仓库下请使用已授权下载的文件和本地安装参数，公开下载命令需等仓库开放。
 
 ## 选择安装方式

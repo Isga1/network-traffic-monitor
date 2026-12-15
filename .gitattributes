@@ -1,0 +1,4 @@
+/scripts/install.sh text eol=lf
+/scripts/update.sh text eol=lf
+/scripts/monitorctl text eol=lf
+/scripts/lib/*.sh text eol=lf

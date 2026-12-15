@@ -2,7 +2,6 @@
 import argparse
 import hashlib
 import hmac
-import ipaddress
 import secrets
 import json
 import os
@@ -23,6 +22,7 @@ from contextlib import closing
 from pathlib import Path
 
 from backend import BUILD_ID, VERSION
+from backend.listeners import listen_host, listeners
 from scripts.deployment import Deployment, atomic, checked_database, clone, validate_tree
 
 
@@ -478,15 +478,20 @@ class BinaryDeployment(Deployment):
                 changes["PANEL_PUBLIC_URL"] = origin(opts.panel) if opts.panel else ""
             if opts.host or opts.port is not None or fresh or not any(v.startswith("MONITOR_LOCAL_PANEL_URL=") for v in values):
                 old = dict(line.split("=", 1) for line in values if "=" in line)
-                host = str(ipaddress.ip_address(opts.host or old.get("MONITOR_HOST", "127.0.0.1")))
+                host = listen_host(opts.host or old.get("MONITOR_HOST", "127.0.0.1"))
                 port = opts.port if opts.port is not None else int(old.get("MONITOR_PORT", 8765))
                 if not 1 <= port <= 65535:
                     raise ValueError("Invalid port")
-                with socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET) as probe:
-                    probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                    probe.bind((host, port))
+                try:
+                    with listeners(host, port):
+                        pass
+                except OSError as error:
+                    raise DeploymentError(f"Cannot listen on {host}:{port} ({error.strerror})") from None
                 changes.update(MONITOR_HOST=host, MONITOR_PORT=str(port))
-                loopback = {"127.0.0.1": "127.0.0.1", "0.0.0.0": "127.0.0.1", "::": "[::1]", "::1": "[::1]"}.get(host)
+                loopback = {
+                    "127.0.0.1": "127.0.0.1", "0.0.0.0": "127.0.0.1", "::": "[::1]", "::1": "[::1]",
+                    "dual": "127.0.0.1", "dual-any": "127.0.0.1",
+                }.get(host)
                 changes["MONITOR_LOCAL_PANEL_URL"] = f"http://{loopback}:{port}" if loopback else ""
         elif fresh:
             if not opts.enrollment_file or not opts.panel:
@@ -606,7 +611,7 @@ def manage(role):
         parser.error("--unit is required for installation")
     if opts.action == "validate":
         if opts.host:
-            ipaddress.ip_address(opts.host)
+            listen_host(opts.host)
         if opts.port is not None and not 1 <= opts.port <= 65535:
             raise DeploymentError("Port must be in 1–65535")
         if opts.panel:

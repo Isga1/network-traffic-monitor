@@ -9,7 +9,7 @@ import re
 import tarfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 VERSION = (ROOT / "VERSION").read_text(encoding="ascii").strip()
 if not re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+", VERSION):
     raise ValueError("Invalid release version")
@@ -40,7 +40,10 @@ def build(destination, panel=False, arch=None):
         "scripts/monitor-agent.service",
         "scripts/monitor.openrc",
     ):
-        files[name] = (ROOT / name).read_bytes().replace(b"\r\n", b"\n")
+        source = ROOT / name
+        if name in ("scripts/install-agent.sh", "scripts/bootstrap-agent.sh", "scripts/uninstall-agent.sh"):
+            source = source.parent / "legacy" / source.name
+        files[name] = source.read_bytes().replace(b"\r\n", b"\n")
     for name, data in files.items():
         if name.endswith(".sh"):
             files[name] = data.replace(b"@VERSION@", VERSION.encode("ascii"))

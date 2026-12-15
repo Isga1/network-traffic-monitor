@@ -90,6 +90,14 @@ def main(role):
     else:
         from backend.main import app
         import uvicorn
-        uvicorn.run(app, host=os.getenv("MONITOR_HOST", "127.0.0.1"),
-                    port=int(os.getenv("MONITOR_PORT", "8765" if role == "panel" else "8766")),
-                    timeout_graceful_shutdown=330, ws_max_size=33570816)
+        host = os.getenv("MONITOR_HOST", "127.0.0.1")
+        port = int(os.getenv("MONITOR_PORT", "8765" if role == "panel" else "8766"))
+        config = uvicorn.Config(app, host=host, port=port, timeout_graceful_shutdown=330, ws_max_size=33570816)
+        from backend.listeners import DUAL_STACK, listeners
+
+        server = uvicorn.Server(config)
+        if host in DUAL_STACK:
+            with listeners(host, port) as sockets:
+                server.run(sockets=sockets)
+        else:
+            server.run()

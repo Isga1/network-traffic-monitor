@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+# Network Monitor management command
+set -Eeuo pipefail
+directory=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+if [[ $directory == /usr/local/bin ]]; then directory=/usr/local/lib/monitor; fi
+. "$directory/lib/terminal.sh"
+. "$directory/install.sh"
+lang=
+role=
+while (($#)); do
+  case "$1" in
+    --lang|--role)
+      (($# >= 2)) || { echo "Missing value for $1" >&2; exit 2; }
+      if [[ $1 == --lang ]]; then
+        valid_language "$2" || { echo 'Use --lang en or --lang zh' >&2; exit 2; }
+        lang=$2
+      else
+        [[ $2 == panel || $2 == agent ]] || { echo 'Use --role panel or --role agent' >&2; exit 2; }
+        role=$2
+      fi
+      shift 2 ;;
+    *) break ;;
+  esac
+done
+set_language "$lang"
+
+help() {
+  heading 'Network Monitor management' '流量监控管理'
+  printf '%s\n' '  monitorctl [--role panel|agent] [--lang en|zh] [COMMAND]'
+  entry 'status | start | stop | restart | logs' 'Service state and journal' '服务状态及日志'
+  entry 'update | repair | configure | password' 'Deployment and settings' '升级、修复与配置'
+  entry 'backups | prune | restore | recover | migrate' 'Backups and recovery' '备份与恢复'
+  entry 'uninstall [--purge-data --confirm]' 'Remove the service. Default retains data.' '移除服务，默认保留数据'
+  entry 'language en|zh' 'Save terminal language' '保存终端语言'
+}
+command=${1:-menu}
+if (($#)); then shift; fi
+case "$command" in
+  -h|--help|help) help; exit ;;
+  language)
+    [[ $# == 1 ]] && valid_language "$1" || { help; exit 2; }
+    [[ $EUID == 0 ]] || { echo 'Run with sudo or as root' >&2; exit 1; }
+    language=$1; save_language
+    tr_text 'Language saved.' '语言已保存。'; echo
+    exit ;;
+esac
+[[ $EUID == 0 ]] || { echo 'Run with sudo or as root' >&2; exit 1; }
+
+if [[ ! $role ]]; then
+  roles=()
+  for candidate in panel agent; do
+    [[ ! -e /etc/systemd/system/monitor-$candidate.service &&
+       ! -x /usr/local/bin/monitor-$candidate ]] || roles+=("$candidate")
+  done
+  case ${#roles[@]} in
+    1) role=${roles[0]} ;;
+    0) tr_text 'No installed service. Run install.sh first.' '未找到服务，请先运行 install.sh。'; echo; exit 1 ;;
+    2)
+      if [[ $command == menu && -t 0 ]]; then
+        heading 'Select service' '选择服务'
+        entry 1 Panel Panel
+        entry 2 Agent Agent
+        prompt selected 'Service [1/2]: ' '服务 [1/2]：'
+        case "$selected" in 1) role=panel ;; 2) role=agent ;; *) exit 2 ;; esac
+      else
+        tr_text 'Both services are installed. Specify --role panel or --role agent.' '已安装两个服务，请指定 --role panel 或 --role agent。'; echo
+        exit 2
+      fi ;;
+  esac
+fi
+
+name=monitor-$role
+manage() {
+  local action=$1
+  shift
+  MONITORCTL_LANG=$language bash "$directory/lib/deploy.sh" "$action" --role "$role" "$@"
+}
+run_command() {
+  local action=$1
+  shift
+  case "$action" in
+    update) MONITORCTL_LANG=$language deploy_entry update --role "$role" "$@" ;;
+    status|repair|configure|password|backups|prune|restore|recover|migrate|uninstall|deps)
+      manage "$action" "$@" ;;
+    start|stop|restart)
+      [[ $# == 0 ]] || { help; return 2; }
+      flock -n "/run/lock/$name-install.lock" systemctl "$action" "$name" ;;
+    logs) journalctl --no-pager -u "$name" -n 100 "$@" ;;
+    *) help; return 2 ;;
+  esac
+}
+if [[ $command != menu ]]; then
+  run_command "$command" "$@"
+  exit
+fi
+[[ -t 0 && -t 1 ]] || { help; exit 2; }
+while :; do
+  heading "Network Monitor · $role" "流量监控 · $role"
+  entry 1 'Service status' '运行状态'
+  entry 2 'Start' '启动'
+  entry 3 'Stop' '停止'
+  entry 4 'Restart' '重启'
+  entry 5 'Recent logs' '最近日志'
+  entry 6 'Update from GitHub Release' '从 GitHub Release 更新'
+  entry 7 'Configure' '修改配置'
+  if [[ $role == panel ]]; then entry 8 'Change administrator password' '修改管理员密码'; fi
+  entry 9 'List backups' '查看备份'
+  entry 10 'Uninstall and retain data' '卸载并保留数据'
+  entry 11 'Language / 语言' '语言 / Language'
+  entry 0 'Exit' '退出'
+  prompt choice 'Choose: ' '请选择：' || exit
+  case "$choice" in
+    1) selected=status ;;
+    2) selected=start ;;
+    3) ask_yes 'Stop the service?' '停止服务？' || continue; selected=stop ;;
+    4) selected=restart ;;
+    5) selected=logs ;;
+    6) ask_yes 'Install the latest stable version?' '更新到最新稳定版？' || continue; selected=update ;;
+    7)
+      if [[ $role == agent ]]; then
+        prompt panel 'New Panel HTTPS origin: ' '新 Panel HTTPS 地址：'
+        [[ $panel ]] || continue
+        run_command configure --panel "$panel" || true
+        continue
+      fi
+      selected=configure ;;
+    8) [[ $role == panel ]] || continue; selected=password ;;
+    9) selected=backups ;;
+    10) ask_yes 'Uninstall and retain configuration and data?' '卸载并保留配置与数据？' || continue
+        run_command uninstall
+        exit ;;
+    11)
+      prompt chosen 'Language / 语言 [en/zh]: ' '语言 / Language [en/zh]：'
+      if valid_language "$chosen"; then language=$chosen; save_language; fi
+      continue ;;
+    0) exit ;;
+    *) continue ;;
+  esac
+  # Keep the menu open if a service action fails.
+  ( set -e; run_command "$selected" ) || true
+done

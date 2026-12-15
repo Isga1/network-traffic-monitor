@@ -49,7 +49,7 @@ jobs:
           pattern: onefile-panel-*
           merge-multiple: true
           path: binaries
-      - name: Validate image and packaged downloads
+      - name: Validate standalone Panel image
         run: |
           (cd binaries && sha256sum -c *.sha256)
           docker buildx build --build-arg PANEL_SOURCE=verified --load --platform linux/amd64 -t panel:verify .
@@ -62,7 +62,8 @@ jobs:
           done
           curl -fsS http://127.0.0.1:18000/api/v1/auth/status
           for arch in amd64 arm64; do
-            curl -fsS "http://127.0.0.1:18000/api/v1/releases/$(cat VERSION)/monitor-agent-linux-$arch" -o /dev/null
+            status=$(curl -sS -w '%{http_code}' "http://127.0.0.1:18000/api/v1/releases/$(cat VERSION)/monitor-agent-linux-$arch" -o /dev/null)
+            test "$status" = 404
           done
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         if: github.event_name == 'push' && github.ref_type == 'tag'

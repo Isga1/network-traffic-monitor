@@ -51,7 +51,7 @@ jobs:
         run: |
           npm ci --prefix frontend
           npm run build --prefix frontend
-          python3 scripts/build-agent-release.py --with-panel --output legacy
+          python3 scripts/legacy/build-agent-release.py --with-panel --output legacy
           cd legacy
           sha256sum *.tar.gz *.sh > SHA256SUMS
       - name: Verify cross-version migration and recovery

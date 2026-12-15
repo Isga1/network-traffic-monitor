@@ -14,6 +14,7 @@ const name = ref(""),
   node = ref("");
 const release = ref<{
   version: string;
+  source?: string;
   update_command: string | null;
   uninstall_command: string | null;
   local_update_command: string | null;
@@ -147,8 +148,8 @@ onUnmounted(() => {
       /><button class="button small" @click="copy(command)">复制安装命令</button
       ><button class="text-button" @click="command = ''">隐藏命令</button>
       <p class="muted">
-        系统将下载并校验版本包，自动登记后上线。无需开放 Agent
-        入站端口；安装失败时可查看终端结果及 journalctl -u monitor-agent。
+        {{ release?.source === 'github' ? '安装脚本从对应 GitHub 标签读取，OneFile 从 GitHub Release 下载。私有仓库需让 sudo 环境中的 gh 有读取权限。' : '系统将下载并校验版本包。' }}
+        Agent 自动登记后主动连接 Panel。可用 monitorctl status 或 journalctl -u monitor-agent 查看状态。
       </p>
     </div>
     <div v-if="enrollmentId" class="iteration-toolbar">
@@ -187,7 +188,7 @@ onUnmounted(() => {
     </div>
     <details v-if="release" class="iteration-events">
       <summary>更新与卸载</summary>
-      <p>版本更新保留本机数据与独立凭据；同版本重复执行会核实并跳过。</p>
+      <p>版本更新保留本机数据与节点凭据。</p>
       <textarea v-if="updateCommand"
         readonly
         :value="updateCommand"
@@ -203,7 +204,7 @@ onUnmounted(() => {
         复制卸载命令
       </button>
       <p class="muted">
-        加 --purge-data 同时删除目标主机的采集数据；卸载后可在面板删除登记节点。
+        加 --purge-data --confirm 同时删除目标主机的采集数据；卸载后可在面板删除登记节点。
       </p>
     </details>
     <form class="iteration-form" @submit.prevent="rotate">

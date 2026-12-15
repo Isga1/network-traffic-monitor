@@ -14,17 +14,16 @@ from backend.main import create_app
 def test_versioned_download_install_command_and_wss_enrollment(tmp_path, tshark, onefile):
     releases = tmp_path / "releases"
     releases.mkdir()
-    for name in (
+    legacy_files = (
         "bootstrap-agent.sh",
         f"monitor-agent-{VERSION}-linux-amd64.tar.gz",
         f"monitor-agent-{VERSION}-linux-arm64.tar.gz",
         f"monitor-agent-{VERSION}.tar.gz",
         f"monitor-agent-{VERSION}.tar.gz.sha256",
-    ):
-        (releases / name).write_bytes(b"fixture-" + name.encode())
-    if onefile:
-        for arch in ("amd64", "arm64"):
-            (releases / f"monitor-agent-linux-{arch}").write_bytes(arch.encode())
+    )
+    if not onefile:
+        for name in legacy_files:
+            (releases / name).write_bytes(b"fixture-" + name.encode())
     settings = Settings(
         data_dir=tmp_path / "data",
         tshark_path=tshark,
@@ -33,21 +32,26 @@ def test_versioned_download_install_command_and_wss_enrollment(tmp_path, tshark,
     )
     with TestClient(create_app(settings)) as client:
         info = client.get("/api/v1/agent-release").json()
-        assert info["version"] == VERSION and "--upgrade" in info["update_command"]
+        assert info["version"] == VERSION
         assert "--enrollment" not in info["update_command"]
         if onefile:
-            assert info["format"] == "onefile"
-            assert "--uninstall" in info["uninstall_command"]
-            assert "github.com" not in info["update_command"]
+            assert info["format"] == "onefile" and info["source"] == "github"
+            assert "/scripts/update.sh" in info["update_command"]
+            assert info["uninstall_command"] == "sudo monitorctl --role agent uninstall"
+        else:
+            assert "--upgrade" in info["update_command"]
         for arch in ("amd64", "arm64"):
             item = info["architectures"][arch]
-            assert f"--{arch}-sha256" in info["update_command"]
-            assert item["sha256"] in info["update_command"]
+            response = client.get(f"/api/v1/releases/{VERSION}/" + item["package"])
             if onefile:
                 assert item["package"] == f"monitor-agent-linux-{arch}"
-            response = client.get(f"/api/v1/releases/{VERSION}/" + item["package"])
-            assert response.status_code == 200
-            assert hashlib.sha256(response.content).hexdigest() == item["sha256"]
+                assert item["url"].endswith(f"/download/v{VERSION}/" + item["package"])
+                assert response.status_code == 404
+            else:
+                assert f"--{arch}-sha256" in info["update_command"]
+                assert item["sha256"] in info["update_command"]
+                assert response.status_code == 200
+                assert hashlib.sha256(response.content).hexdigest() == item["sha256"]
         result = client.post(
             "/api/v1/enrollments", json={"name": "Outbound", "transport": "wss"}
         )
@@ -58,6 +62,11 @@ def test_versioned_download_install_command_and_wss_enrollment(tmp_path, tshark,
             and "--advertise" not in body["install_command"]
         )
         assert body["enrollment_token"] in body["install_command"]
+        if onefile:
+            assert "/scripts/install.sh" in body["install_command"]
+            assert '--enrollment-file "$W/token"' in body["install_command"]
+            assert "raw.githubusercontent.com" in body["install_command"]
+            assert "https://panel.example.test" in body["install_command"]
         exchange = client.post(
             "/api/v1/enrollments/exchange",
             json={"enrollment_token": body["enrollment_token"]},
@@ -84,10 +93,11 @@ def test_versioned_download_install_command_and_wss_enrollment(tmp_path, tshark,
         assert (
             client.get("/api/v1/releases/0.5.0/bootstrap-agent.sh").status_code == 404
         )
-        assert (
-            client.get(f"/api/v1/releases/{VERSION}/bootstrap-agent.sh").content
-            == b"fixture-bootstrap-agent.sh"
-        )
+        bootstrap = client.get(f"/api/v1/releases/{VERSION}/bootstrap-agent.sh")
+        if onefile:
+            assert bootstrap.status_code == 404
+        else:
+            assert bootstrap.content == b"fixture-bootstrap-agent.sh"
         assert client.delete("/api/v1/nodes/" + node_id).status_code == 200
 
 
@@ -99,7 +109,7 @@ def test_release_templates_and_package_share_version(tmp_path):
     root = Path(__file__).resolve().parents[1]
     for name in ("package.json", "package-lock.json"):
         assert json.loads((root / "frontend" / name).read_text(encoding="utf8"))["version"] == VERSION
-    build = runpy.run_path(str(root / "scripts/build-agent-release.py"))["build"]
+    build = runpy.run_path(str(root / "scripts/legacy/build-agent-release.py"))["build"]
     build(tmp_path)
     path = tmp_path / f"monitor-agent-{VERSION}.tar.gz"
     data = path.read_bytes()
@@ -120,7 +130,7 @@ def test_native_panel_package_and_role_guard(tmp_path):
     import tarfile
 
     root = Path(__file__).resolve().parents[1]
-    build = runpy.run_path(str(root / "scripts/build-agent-release.py"))["build"]
+    build = runpy.run_path(str(root / "scripts/legacy/build-agent-release.py"))["build"]
     # Supply an isolated mock web build, even in backend-only CI.
     import shutil
     for name in ("scripts", "backend"):
@@ -176,14 +186,12 @@ def test_runtime_panel_without_local_analyzer(settings, monkeypatch):
 def test_native_local_enrollment_without_public_origin(tmp_path):
     root = tmp_path / "releases"
     root.mkdir()
-    for name in ("bootstrap-agent.sh", "monitor-agent-linux-amd64", "monitor-agent-linux-arm64"):
-        (root / name).write_bytes(name.encode())
     settings = Settings(data_dir=tmp_path / "data", release_dir=root,
                         panel_local_url="http://127.0.0.1:8765", panel_public_url="")
     with TestClient(create_app(settings), base_url=settings.panel_local_url) as client:
         release = client.get("/api/v1/agent-release").raise_for_status().json()
         assert release["local_available"] and not release["remote_available"]
-        assert not release["update_command"] and "127.0.0.1:8765" in release["local_update_command"]
+        assert not release["update_command"] and "/scripts/update.sh" in release["local_update_command"]
         body = {"name": "native", "transport": "wss"}
         assert client.post("/api/v1/enrollments", json=body).status_code == 422
         issued = client.post("/api/v1/enrollments", json={**body, "local": True}).raise_for_status().json()
@@ -222,17 +230,15 @@ def test_proof_requires_configured_origin_and_never_returns_agent_token(tmp_path
         assert client.post("/api/v1/enrollments/identity", json={**proof, "origin": "https://other.example.org"}).status_code == 403
 
 
-def test_embedded_manifest_build_identity(tmp_path):
-    import json
-    from backend.releases import BINARIES, release_info
+def test_frozen_panel_ignores_legacy_resources(tmp_path, monkeypatch):
+    import sys
+    from backend.releases import FILES, release_info
 
-    manifest = {}
-    (tmp_path / "bootstrap-agent.sh").write_bytes(b"bootstrap")
-    for arch, name in BINARIES.items():
-        data = arch.encode()
-        (tmp_path / name).write_bytes(data)
-        manifest[arch] = {"sha256": hashlib.sha256(data).hexdigest(), "build": "a" * 40}
-    (tmp_path / "build-manifest.json").write_text(json.dumps(manifest))
-    info = release_info(Settings(release_dir=tmp_path))
-    assert info["architectures"]["arm64"]["build"] == "a" * 40
-    assert info["sha256"] == manifest["amd64"]["sha256"]
+    for name in FILES:
+        (tmp_path / name).write_bytes(b"legacy")
+    settings = Settings(release_dir=tmp_path, data_dir=tmp_path / "data")
+    assert "bootstrap_sha256" in release_info(settings)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    assert release_info(settings)["source"] == "github"
+    with TestClient(create_app(settings)) as client:
+        assert client.get(f"/api/v1/releases/{VERSION}/bootstrap-agent.sh").status_code == 404

@@ -30,7 +30,7 @@ jobs:
         run: |
           npm ci --prefix frontend
           npm run build --prefix frontend
-          python3 scripts/build-agent-release.py --with-panel --output dist
+          python3 scripts/legacy/build-agent-release.py --with-panel --output dist
           cd dist
           sha256sum *.tar.gz *.sh > SHA256SUMS
       - name: Verify distribution with native CPU and service manager

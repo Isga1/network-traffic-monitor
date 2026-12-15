@@ -12,7 +12,7 @@
 
 产物位于 `artifacts/releases/monitor-agent-0.5.0.tar.gz`，旁边生成 `.sha256` 文件。包内有 `VERSION`、逐文件 SHA-256 清单 `MANIFEST.json`、后端源码、锁定的直接依赖、安装器、卸载器及 systemd 单元；不包含运行数据、环境文件、测试凭据或前端依赖。
 
-先审阅 [安装器](../scripts/install-agent.sh)、[服务单元](../scripts/monitor-agent.service) 和 [卸载器](../scripts/uninstall-agent.sh)，通过可信渠道核对期望 SHA-256，再将包及校验文件复制到主机。安装器会再次验证整包与逐文件清单，并拒绝目录穿越、链接及版本不匹配。
+先审阅 [安装器](../scripts/legacy/install-agent.sh)、[服务单元](../scripts/monitor-agent.service) 和 [卸载器](../scripts/legacy/uninstall-agent.sh)，通过可信渠道核对期望 SHA-256，再将包及校验文件复制到主机。安装器会再次验证整包与逐文件清单，并拒绝目录穿越、链接及版本不匹配。
 
 ```bash
 sha256sum -c monitor-agent-0.5.0.tar.gz.sha256

@@ -55,7 +55,7 @@
 
 - 面板：[http://127.0.0.1:8765](http://127.0.0.1:8765)；新增“持续监控”“存储策略”及节点安装/凭据管理。选择 `Linux P2.1 acceptance` 可查看验收结果，远程查询依赖 SSH 通道。
 - [安装与运维说明](p21-installation.md)、[API 补充契约](network-traffic-backend-api.md)。
-- [构建脚本](../scripts/build-agent-release.py)、[安装器](../scripts/install-agent.sh)、[systemd](../scripts/monitor-agent.service)、[卸载器](../scripts/uninstall-agent.sh)。
+- [构建脚本](../scripts/legacy/build-agent-release.py)、[安装器](../scripts/legacy/install-agent.sh)、[systemd](../scripts/monitor-agent.service)、[卸载器](../scripts/legacy/uninstall-agent.sh)。
 - 安装包：`artifacts/releases/monitor-agent-0.5.0.tar.gz`，另附 `.sha256`，包内清单覆盖 28 个文件。
 - 当前包 SHA-256：`ba8d1139f7bd87f02b5381e85021a063c9192590b5fe41f059d42e664d7ec570`。
 - 无凭据实测数据：`artifacts/p21-linux-acceptance.json`；真实 Linux 页面截图：`artifacts/p21-monitor-linux-desktop.png` / `p21-monitor-linux-mobile.png`；存储页面截图：`p21-storage-desktop.png` / `p21-storage-mobile.png`。

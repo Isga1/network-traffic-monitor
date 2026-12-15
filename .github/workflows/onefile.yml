@@ -58,7 +58,7 @@ jobs:
           npm ci --prefix frontend
           npm run build --prefix frontend
           python -m pip install -r requirements.txt pyinstaller==6.19.0
-          python scripts/build-onefile.py panel --resources agents
+          python scripts/build-onefile.py panel
           cd dist
           sha256sum monitor-panel-* > "$(ls monitor-panel-*).sha256"
           du -h monitor-panel-* ../agents/monitor-agent-*

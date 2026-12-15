@@ -38,7 +38,7 @@ jobs:
           npm run build --prefix frontend
       - name: Build candidate bundles
         run: |
-          python scripts/build-agent-release.py --with-panel --output dist
+          python scripts/legacy/build-agent-release.py --with-panel --output dist
           cd dist
           for file in *.sh; do bash -n "$file"; done
           sha256sum -c ./*.sha256
