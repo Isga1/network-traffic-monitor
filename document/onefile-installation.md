@@ -1,6 +1,6 @@
 # OneFile 发布与原生安装
 
-从本次交付起，GitHub Release 上传四个 Linux OneFile 程序，分别覆盖 Panel 和 Agent 的 amd64、arm64。GitHub 按标签生成源码 ZIP 和 tar.gz。SHA-256 和构建身份继续用于 CI 验证，源码安装兼容性测试继续使用 `scripts/legacy/`。OneFile Panel 与 Panel Docker 镜像只包含 Panel 所需的运行文件。
+从 0.9.3 起，GitHub Release 上传四个 Linux OneFile 程序，分别覆盖 Panel 和 Agent 的 amd64、arm64。GitHub 按标签生成源码 ZIP 和 tar.gz。SHA-256 和构建身份继续用于 CI 验证，源码安装兼容性测试继续使用 `scripts/legacy/`。OneFile Panel 与 Panel Docker 镜像只包含 Panel 所需的运行文件。
 
 ## 安装与更新
 
@@ -15,7 +15,7 @@ sudo monitorctl --role panel update
 sudo monitorctl --role agent update
 
 # 从源码入口把旧版 systemd 服务迁移到指定 OneFile 版本
-sudo bash scripts/update.sh --role panel --version 0.9.2
+sudo bash scripts/update.sh --role panel --version 0.9.3
 ```
 
 脚本根据主机架构从 GitHub Release 下载 OneFile。传入 `--version` 可以固定版本。默认使用 GitHub HTTPS，只有独立取得了可信摘要时才使用 `--sha256` 做额外校验。自建下载镜像必须使用 HTTPS、显式版本和可信 SHA-256。
@@ -56,4 +56,4 @@ sudo monitorctl --role panel backups
 sudo monitorctl --role agent uninstall
 ```
 
-交互终端显示彩色标题和英文或中文菜单。可用 `NO_COLOR=1` 禁用颜色，`--lang en|zh` 临时切换，或用 `monitorctl language en|zh` 写入 `/etc/monitorctl.lang`。卸载默认保留配置、数据和独立备份。要删除配置和数据，显式运行 `monitorctl --role agent uninstall --purge-data --confirm`。卸载后仍可使用管理命令管理其他已安装角色。
+交互终端显示彩色标题和英文或中文菜单。可用 `NO_COLOR=1` 禁用颜色。`monitorctl --lang en|zh` 临时切换，`monitorctl language en|zh` 保存为系统默认。安装或更新时显式提供的 `--lang` 也会保存到 `/etc/monitorctl.lang`。卸载默认保留配置、数据和独立备份。要删除配置和数据，显式运行 `monitorctl --role agent uninstall --purge-data --confirm`。卸载后仍可使用管理命令管理其他已安装角色。
