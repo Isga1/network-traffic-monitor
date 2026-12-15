@@ -14,6 +14,7 @@ from .alerts import evaluate_capture
 from .insights import save_insights, ensure_saved_insights
 from .compact import delete_packets
 from .sqlite_writer import busy
+from .detection_features import for_capture, store_features
 from .storage_capacity import CalibrationRequired, MetadataPressure, confirm_publication, metadata_write
 
 logger = logging.getLogger(__name__)
@@ -183,10 +184,12 @@ class ImportService:
                     stage_time += time.monotonic() - started
 
                 started = time.monotonic()
+                features = for_capture(self.database, self.settings, capture_id)
                 analysis = analyze_capture(
                     raw_file, self.settings.tshark_path, ips, self.settings.analysis_timeout_seconds,
-                    progress if "receive" not in phases else None, packet_sink=append,
+                    progress if "receive" not in phases else None, packet_sink=append, feature_sink=features.observe,
                 )
+                feature_payload = features.pack()
                 phases["decode"] = max(0, time.monotonic() - started - stage_time)
                 started = time.monotonic()
                 stage.flush()
@@ -234,6 +237,7 @@ class ImportService:
                     evaluate_capture(connection, capture_id)
                     save_insights(connection, capture_id, insights)
                     publish_rollups(connection, capture_id)
+                    store_features(connection, capture_id, feature_payload)
                     protect_alerts(connection, capture_id, policy.full_hours if policy else 24)
                     run_id = publish_segment(connection, capture_id)
                     if storage:

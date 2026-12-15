@@ -538,7 +538,7 @@ onUnmounted(() => {
           · 实测分段到达间隔 {{ job.adaptive.observed_arrival_seconds }} 秒 · 最近处理 {{ job.adaptive.latest_processing_seconds.toFixed(2) }} 秒
         </template>
         <template v-if="job.adaptive?.retry_seconds"> · {{ job.adaptive.retry_seconds }} 秒后允许再次试探</template>
-        <template v-if="job.analysis_mode !== 'detail'"> · 摘要继续执行包速率和字节速率阈值规则。依赖逐包顺序和会话证据的异常规则在摘要区间不可评估。</template>
+        <template v-if="job.analysis_mode !== 'detail'"> · 摘要保留有界检测特征。各规则的覆盖情况见异常事件。</template>
         <template v-if="job.status === 'paused'"> · 当前抓包暂停，基础趋势可查看独立网卡计数。</template>
       </p>
       <p v-if="job.local_ip_status || job.local_ips?.length" class="muted">

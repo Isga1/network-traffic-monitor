@@ -104,3 +104,28 @@ test("离线摘要显示留存层级并可从原包回源", async ({ page }) => 
   await page.getByRole("tab", { name: "异常事件" }).click();
   await expect(page.getByText("当前批次缺少逐包顺序及会话证据，相关异常规则不可评估。")).toBeVisible();
 });
+
+
+test("摘要批次可以回测 Web 预设并应用独立节点策略", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "导入抓包文件", exact: true }).click();
+  const modal = page.getByRole("dialog");
+  await modal.locator("input[type=file]").setInputFiles(
+    fileURLToPath(new URL("../../document/testdata/tcp-baseline.pcapng", import.meta.url)),
+  );
+  await modal.getByLabel("分析模式").selectOption("summary");
+  await modal.getByLabel("本机 IP 或本地网段").fill("172.18.19.4");
+  await modal.getByRole("button", { name: "开始导入" }).click();
+  await expect(page.getByLabel("分析完整度")).toContainText("仅摘要", { timeout: 30000 });
+  await page.getByRole("tab", { name: "异常事件" }).click();
+  await page.getByLabel("回测策略").selectOption("web");
+  await page.getByRole("button", { name: "回测选区" }).click();
+  const http = page.getByRole("table", { name: "规则可评估性" }).getByRole("row").filter({ hasText: "HTTP 路径探测" });
+  await expect(http).toContainText("不可评估");
+  await expect(http).toContainText("未观测到可评估的明文 HTTP");
+  await expect(page.getByRole("table", { name: "异常事件", exact: true }).locator("tbody tr")).toHaveCount(0);
+  await page.getByRole("button", { name: "管理检测规则" }).click();
+  await page.getByLabel("场景预设").selectOption("web");
+  await page.getByRole("button", { name: "应用预设" }).click();
+  await expect(page.getByRole("table", { name: "异常检测规则" }).locator("tbody tr")).toHaveCount(8);
+});

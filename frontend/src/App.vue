@@ -1552,7 +1552,7 @@ onUnmounted(() => {
                 曲线粒度 {{ capture.traffic_resolutions?.length ? capture.traffic_resolutions.join("／") + " 秒" : "不可用" }}
               </div>
               <div v-if="!capture.offline_analysis.retained?.packets">
-                聚合统计按原始帧统计。逐包筛选和依赖逐包顺序的异常规则缺少常驻证据。
+                聚合统计按原始帧统计。逐包筛选不可用，异常检测依据独立留存的特征评估。
               </div>
               <div v-if="capture.offline_analysis.thresholds === 'unavailable'">当前批次的速率阈值未评估。</div>
             </div>

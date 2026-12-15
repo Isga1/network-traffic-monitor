@@ -9,6 +9,7 @@ from contextlib import ExitStack, contextmanager
 from .alerts import evaluate_capture
 from .core.analyzer import AnalysisError, analyze_capture
 from .detection import protect_new_capture
+from .detection_features import Features, store_features
 from .insights import save_insights
 from .local_addresses import capture_local_addresses
 from .packet_index import PacketStage
@@ -128,7 +129,7 @@ def bounded_writer(db):
             c.set_progress_handler(None, 0)
 
 
-def publish_aggregates(db, row, analysis, summary, raw_path):
+def publish_aggregates(db, row, analysis, summary, raw_path, feature_payload):
     cid = row["id"]
     stats = interface_statistics(raw_path, limit=64)
     with db.connect() as c:
@@ -143,6 +144,7 @@ def publish_aggregates(db, row, analysis, summary, raw_path):
                    json.dumps({"source": "pcapng_isb", "interfaces": stats, "available": bool(stats), "estimated": False}),
                    analysis.traffic_grain, cid))
         save_insights(c, cid, summary.result(analysis))
+        store_features(c, cid, feature_payload)
         if analysis.traffic_grain == 1:
             c.executemany("INSERT INTO traffic_buckets VALUES (?,?,?,?,?)",
                           ((cid, stamp, direction, *counts) for (stamp, direction), counts in analysis.buckets.items()))
@@ -269,7 +271,7 @@ def finish(service, capture_id, reason, thresholds):
         c.execute("BEGIN IMMEDIATE")
         c.execute("""UPDATE captures SET status='completed',completed_at=?,analysis_reason=?,analysis_threshold_status=?
                      WHERE id=?""", (time.time(), reason, thresholds, capture_id))
-        if detector and c.execute("SELECT analysis_level FROM captures WHERE id=?", (capture_id,)).fetchone()[0] == "full":
+        if detector:
             protect_new_capture(c, capture_id, db.storage.policy(c).full_hours)
             detector.enqueue(c, capture_id)
     if detector:
@@ -290,6 +292,7 @@ def run_import(service, capture_id):
             raw = service.settings.data_dir / row["raw_path"]
             local = capture_local_addresses(row)
             summary = OfflineSummary(row)
+            features = Features()
             chosen = row["import_mode"]
             if chosen != "summary":
                 db.storage.prepare_metadata({})
@@ -346,7 +349,7 @@ def run_import(service, capture_id):
             analysis = analyze_capture(raw, service.settings.tshark_path, local, service.settings.analysis_timeout_seconds,
                                        progress, packet_sink=consume,
                                        aggregate_only=chosen == "summary" or (failure == "l2_estimate" and not row["import_reclaim"]),
-                                       flow_limit=MAX_FLOWS, bucket_limit=MAX_BUCKETS, background=True)
+                                       flow_limit=MAX_FLOWS, bucket_limit=MAX_BUCKETS, background=True, feature_sink=features.observe)
             if stage is not None and failure is None:
                 try:
                     stage.finish()
@@ -354,7 +357,7 @@ def run_import(service, capture_id):
                     if (getattr(error, "sqlite_errorcode", 0) & 255) != sqlite3.SQLITE_FULL:
                         raise
                     failure = "stage_limit"
-            publish_aggregates(db, row, analysis, summary, raw)
+            publish_aggregates(db, row, analysis, summary, raw, features.pack())
             published = True
             thresholds = publish_thresholds(db, capture_id, analysis)
             reason = publish_detail(db, row, analysis, local, stage, failure)

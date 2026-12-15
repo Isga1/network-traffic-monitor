@@ -158,13 +158,24 @@ def analyze_capture(path: Path, executable: str, local_ips: set[str], timeout: f
                     packet_sink: Callable[[PacketRecord], None] | None = None, *, only_frame: int | None = None,
                     aggregate_only: bool = False, fields_only: bool = False,
                     flow_limit: int | None = None, bucket_limit: int | None = None,
-                    display_filter: str | None = None, background: bool = False) -> Analysis:
+                    display_filter: str | None = None, background: bool = False,
+                    feature_sink=None) -> Analysis:
     command = [executable, "-n", "-r", str(path), "-T", "fields", "-E", "occurrence=l",
                "-E", "quote=d", "-o", "ip.defragment:FALSE", "-o", "ipv6.defragment:FALSE",
                "-o", "tcp.desegment_tcp_streams:FALSE"]
     if only_frame is not None:
         command.extend(["-c", str(only_frame), "-Y", f"frame.number == {only_frame}"])
     fields = SUMMARY_FIELDS if fields_only else FIELDS
+    if feature_sink and not fields_only:
+        from ..detection_features import HTTP_FIELDS
+        fields += HTTP_FIELDS
+
+    def emit(packet, frame):
+        if feature_sink:
+            feature_sink(packet, frame)
+        if packet_sink:
+            packet_sink(packet)
+
     if display_filter is not None:
         command.extend(["-Y", display_filter])
     for name in fields:
@@ -230,8 +241,7 @@ def analyze_capture(path: Path, executable: str, local_ips: set[str], timeout: f
                 network_index = next((index for index in range(len(layers) - 1, -1, -1)
                                       if layers[index] in ("ip", "ipv6")), None)
                 if network_index is None:
-                    if packet_sink:
-                        packet_sink(packet)
+                    emit(packet, frame)
                     continue
                 network = layers[network_index]
                 packet.source_ip = frame[f"{network}.src"] or None
@@ -246,15 +256,13 @@ def analyze_capture(path: Path, executable: str, local_ips: set[str], timeout: f
                         result.directed_bytes += length
                 transport = next((layer for layer in layers[network_index + 1:] if layer in ("tcp", "udp")), None)
                 if not transport:
-                    if packet_sink:
-                        packet_sink(packet)
+                    emit(packet, frame)
                     continue
                 packet.transport_protocol = transport.upper()
                 source_ip, destination_ip = frame[f"{network}.src"], frame[f"{network}.dst"]
                 source_port, destination_port = frame[f"{transport}.srcport"], frame[f"{transport}.dstport"]
                 if not all((source_ip, destination_ip, source_port, destination_port)):
-                    if packet_sink:
-                        packet_sink(packet)
+                    emit(packet, frame)
                     continue
                 packet.source_port, packet.destination_port = int(source_port), int(destination_port)
                 if not aggregate_only and result.flows_complete:
@@ -305,8 +313,7 @@ def analyze_capture(path: Path, executable: str, local_ips: set[str], timeout: f
                     bucket[1] += length
                 result.analyzed_packets += 1
                 result.analyzed_bytes += length
-                if packet_sink:
-                    packet_sink(packet)
+                emit(packet, frame)
             return_code = process.wait()
             if timed_out.is_set():
                 raise AnalysisError("ANALYSIS_TIMEOUT", f"解析超过 {timeout:g} 秒，请缩小文件或调整解析超时")

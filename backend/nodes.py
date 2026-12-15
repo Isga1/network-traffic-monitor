@@ -406,6 +406,16 @@ def create_node_router(app):
     async def monitor_evaluate_events(node_id: UUID, job_id: UUID, request: Request, body: EvaluationRange):
         return await relay(node_id, request, f"/analysis/monitors/{job_id}/events/evaluate", "POST")
 
+    @router.get("/{node_id}/detection/presets")
+    async def detection_presets(node_id: UUID, request: Request):
+        return await relay(node_id, request, "/detection/presets")
+
+    @router.post("/{node_id}/detection/presets/{profile}")
+    async def install_detection_preset(node_id: UUID, profile: str, request: Request):
+        if profile not in ("public", "web", "enterprise"):
+            raise APIError(404, "PRESET_NOT_FOUND", "未找到检测场景预设")
+        return await relay(node_id, request, f"/detection/presets/{profile}", "POST")
+
     @router.get("/{node_id}/detection/rules")
     async def detection_rules(node_id: UUID, request: Request):
         return await relay(node_id, request, "/detection/rules")

@@ -1898,6 +1898,9 @@ class StorageManager:
             connection.execute("DELETE FROM monitor_summary_samples WHERE id IN ("
                                "SELECT id FROM monitor_summary_samples WHERE recorded_at<? ORDER BY id LIMIT 256)",
                                (now - min(policy.seconds_days, 1) * 86400,))
+            connection.execute("DELETE FROM detection_features WHERE id IN ("
+                               "SELECT id FROM detection_features WHERE created_at<? ORDER BY id LIMIT 128)",
+                               (now - policy.seconds_days * 86400,))
             alerts = connection.execute(
                 "SELECT id,capture_id FROM alerts WHERE created_at<? ORDER BY created_at,id LIMIT 256",
                 (now - policy.hours_days * 86400,),

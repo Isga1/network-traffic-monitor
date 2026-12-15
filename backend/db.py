@@ -269,6 +269,21 @@ CREATE TABLE IF NOT EXISTS detection_rules (
     revision INTEGER NOT NULL, updated_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS detection_rules_enabled ON detection_rules(id) WHERE enabled=1;
+CREATE TABLE IF NOT EXISTS detection_features (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    capture_id TEXT NOT NULL UNIQUE REFERENCES captures(id) ON DELETE CASCADE,
+    created_at REAL NOT NULL, payload BLOB NOT NULL CHECK(length(payload)<=65536)
+);
+CREATE TABLE IF NOT EXISTS detection_policy_states (
+    scope_id TEXT NOT NULL, kind TEXT NOT NULL, rule_id TEXT NOT NULL, revision INTEGER NOT NULL,
+    subject TEXT NOT NULL, state TEXT NOT NULL, touched REAL NOT NULL,
+    PRIMARY KEY(scope_id,kind,rule_id,revision,subject)
+);
+CREATE INDEX IF NOT EXISTS detection_state_touched ON detection_policy_states(touched);
+CREATE TABLE IF NOT EXISTS detection_evaluations (
+    scope_id TEXT NOT NULL, kind TEXT NOT NULL, start_at REAL NOT NULL, end_at REAL NOT NULL,
+    result TEXT NOT NULL, updated_at REAL NOT NULL, PRIMARY KEY(scope_id,kind)
+);
 CREATE TABLE IF NOT EXISTS detection_queue (
     capture_id TEXT PRIMARY KEY REFERENCES captures(id) ON DELETE CASCADE,
     due_at REAL NOT NULL, attempts INTEGER NOT NULL DEFAULT 0
@@ -294,6 +309,16 @@ CREATE TABLE IF NOT EXISTS detection_hits (
     window_start INTEGER NOT NULL, observed INTEGER NOT NULL, partial INTEGER NOT NULL,
     PRIMARY KEY(event_id,window_start)
 );
+CREATE TRIGGER IF NOT EXISTS detection_policy_remove_capture AFTER DELETE ON captures
+BEGIN
+    DELETE FROM detection_policy_states WHERE kind='capture' AND scope_id=OLD.id;
+    DELETE FROM detection_evaluations WHERE kind='capture' AND scope_id=OLD.id;
+END;
+CREATE TRIGGER IF NOT EXISTS detection_policy_remove_monitor AFTER DELETE ON monitor_jobs
+BEGIN
+    DELETE FROM detection_policy_states WHERE kind='monitor' AND scope_id=OLD.id;
+    DELETE FROM detection_evaluations WHERE kind='monitor' AND scope_id=OLD.id;
+END;
 CREATE TRIGGER IF NOT EXISTS detection_remove_capture AFTER DELETE ON captures
 BEGIN DELETE FROM detection_events WHERE kind='capture' AND scope_id=OLD.id; END;
 CREATE TRIGGER IF NOT EXISTS detection_remove_monitor AFTER DELETE ON monitor_jobs
@@ -347,6 +372,8 @@ CREATE INDEX IF NOT EXISTS monitor_segments_open_coverage ON monitor_segments(mo
     WHERE coverage_end IS NULL AND coverage_start IS NOT NULL;
 CREATE INDEX IF NOT EXISTS monitor_segments_legacy_coverage ON monitor_segments(monitor_id,start_time,end_time)
     WHERE coverage_start IS NULL;
+CREATE INDEX IF NOT EXISTS monitor_detection_range ON monitor_segments(monitor_id,COALESCE(coverage_start,start_time))
+    WHERE status='completed';
 CREATE INDEX IF NOT EXISTS monitor_segments_scope_end
     ON monitor_segments(monitor_id,COALESCE(coverage_end,end_time,closed_at)) WHERE status='completed';
 CREATE INDEX IF NOT EXISTS captures_monitor_packet_end
@@ -578,6 +605,9 @@ class Database:
                     "installation_status": "TEXT",
                 },
                 "enrollment_tokens": {"transport": "TEXT NOT NULL DEFAULT 'http'", "local_only": "INTEGER NOT NULL DEFAULT 0"},
+                "detection_rules": {"policy": "TEXT", "preset": "TEXT"},
+                "detection_events": {"policy_snapshot": "TEXT", "observation": "TEXT", "lifecycle": "TEXT",
+                                     "recovered_at": "REAL", "suppressed_windows": "INTEGER NOT NULL DEFAULT 0"},
                 "capture_jobs": {"local_ip_status": "TEXT"},
                 "monitor_jobs": {
                     "local_ip_status": "TEXT",

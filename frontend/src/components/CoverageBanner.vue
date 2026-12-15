@@ -38,7 +38,7 @@ onUnmounted(() => controller?.abort());
     </p>
     <p v-if="coverage.capture_modes?.summary || coverage.capture_modes?.lite" class="notice warning">
       选区含完整解析摘要 {{ coverage.capture_modes?.summary ?? 0 }} 段、精简字段摘要 {{ coverage.capture_modes?.lite ?? 0 }} 段。
-      这些分段具有采集聚合，依赖逐包及会话证据的统计和规则在该区间不可评估。
+      这些分段具有采集聚合，逐包及会话统计不可用。异常规则的可评估范围见异常事件。
     </p>
     <p v-if="coverage.partial_metadata" class="notice warning" role="status">
       该范围内部分逐包元数据不可用；各项统计以对应页面的可用范围为准，聚合按自身保留目标提供。

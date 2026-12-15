@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from .alerts import evaluate_capture
 from .core.analyzer import AnalysisError, analyze_capture
+from .detection_features import for_capture, store_features
 from .storage import publish_rollups
 
 MAX_KEYS = 48
@@ -52,14 +53,16 @@ def summarize_segment(service, capture_id, raw_path, local_ips, phases, mode):
 
     settings, db = service.settings, service.database
     sketch = SegmentSketch()
+    features = for_capture(db, settings, capture_id, http=mode != "lite")
     started = time.monotonic()
     with db.file_lease(capture_id):
         result = analyze_capture(settings.data_dir / raw_path, settings.tshark_path, set(local_ips),
                                  min(settings.analysis_timeout_seconds, max(12, 3 * settings.monitor_segment_seconds)),
-                                 packet_sink=sketch.add, aggregate_only=True, fields_only=mode == "lite")
+                                 packet_sink=sketch.add, aggregate_only=True, fields_only=mode == "lite", feature_sink=features.observe)
     phases["decode"] = time.monotonic() - started
     if not db.storage.disk()["safe"]:
         raise AnalysisError("SUMMARY_DISK_WATERMARK", "磁盘水位不足，暂时只保留独立网卡趋势")
+    feature_payload = features.pack()
     payload = json.dumps(sketch.payload(), separators=(",", ":"), ensure_ascii=False)
     started = time.monotonic()
     with db.connect(write_timeout=.25) as c:
@@ -83,6 +86,9 @@ def summarize_segment(service, capture_id, raw_path, local_ips, phases, mode):
         publish_rollups(c, capture_id)
         evaluate_capture(c, capture_id)
         publish_segment(c, capture_id)
+        store_features(c, capture_id, feature_payload)
+        if detector := getattr(db, "detector", None):
+            detector.enqueue(c, capture_id)
         # The source stays quota-accounted until the existing deletion worker
         # retires it. Commit the cleanup intent atomically with publication.
         c.execute("""INSERT INTO storage_operations (id,capture_id,asset_id,kind,source_path,layer,state,created_at,reason)
@@ -93,4 +99,6 @@ def summarize_segment(service, capture_id, raw_path, local_ips, phases, mode):
         started = time.monotonic()
         c.commit()
         phases["commit"] = time.monotonic() - started
+    if detector:
+        detector.wake.set()
     return result.total_packets, result.total_bytes

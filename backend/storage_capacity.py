@@ -13,6 +13,7 @@ from .core.analyzer import AnalysisError
 METADATA_TABLES = ("packets", "flows", "packet_keys", "packet_codes", "packet_data")
 AGGREGATE_TABLES = (
     "traffic_buckets", "traffic_rollups", "monitor_buckets", "monitor_summary_samples", "alerts", "capture_insights",
+    "detection_features", "detection_events", "detection_hits", "detection_evaluations", "detection_policy_states",
 )
 
 

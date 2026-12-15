@@ -6,13 +6,14 @@ import logging
 import math
 import threading
 import time
-from typing import Literal
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from fastapi import APIRouter, Body, Query
 from pydantic import BaseModel, ConfigDict, Field
 
 from .detection_logic import HANDSHAKE_SECONDS, hits, tcp_attempts
+from .detection_policy import DetectionRule, PROFILES, preset_rules
+from .detection_engine import evaluate_policies, read_features
 from .http_utils import APIError, utc
 from .monitor_coverage import merge_ranges
 from .packet_api import packet_boundary
@@ -24,26 +25,20 @@ MAX_ROWS = 50_000
 MAX_HITS = 2000
 AUTO_SPAN = 600
 MANUAL_SPAN = 3600
-
-
-class DetectionRule(BaseModel):
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    name: str = Field(min_length=1, max_length=80)
-    metric: Literal["port_scan", "host_scan", "syn_burst", "tcp_failures"]
-    threshold: int = Field(ge=1, le=MAX_ROWS)
-    window_seconds: int = Field(30, ge=5, le=300)
-    severity: Literal["warning", "critical"] = "warning"
-    enabled: bool = True
+LEGACY_METRICS = {"port_scan", "host_scan", "syn_burst", "tcp_failures"}
 
 
 class EvaluationRange(BaseModel):
     model_config = ConfigDict(extra="forbid")
     start: str | None = Field(None, max_length=40)
     end: str | None = Field(None, max_length=40)
+    dry_run: bool = False
+    rules: list[DetectionRule] | None = Field(default=None, max_length=24)
 
 
 def rule_data(row):
-    return {**dict(row), "rule_id": row["id"], "enabled": bool(row["enabled"]), "updated_at": utc(row["updated_at"])}
+    return {**dict(row), "rule_id": row["id"], "enabled": bool(row["enabled"]), "updated_at": utc(row["updated_at"]),
+            "policy": json.loads(row["policy"]) if row["policy"] else None}
 
 
 def seconds(value):
@@ -150,12 +145,16 @@ def save_hit(connection, rule, event, kind, identifier, now, retention_hours):
     entity = [kind, identifier, rule["id"], rule["revision"], period, event["source"], event["peer"], event["port"]]
     event_id = str(uuid5(NAMESPACE_URL, json.dumps(entity, separators=(",", ":"))))
     connection.execute("""
-        INSERT OR IGNORE INTO detection_events VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        INSERT OR IGNORE INTO detection_events
+            (id,scope_id,kind,rule_id,rule_name,rule_revision,metric,threshold,severity,source_ip,peer_ip,
+             port,period_end,started_at,ended_at,peak,matched_windows,partial,first_seen_at,protected_until,policy_snapshot)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
     """, (
         event_id, identifier, kind, rule["id"], rule["name"], rule["revision"], rule["metric"],
         rule["threshold"], rule["severity"], event["source"], event["peer"], event["port"],
         period + grain * 4, event["window"], event["end"], event["observed"], 0, int(event["partial"]),
         now, now + retention_hours * 3600,
+        json.dumps({"legacy": True, "window_seconds": grain, "threshold": rule["threshold"], "severity": rule["severity"]}),
     ))
     changed = connection.execute("""
         INSERT INTO detection_hits VALUES (?,?,?,?)
@@ -184,7 +183,7 @@ def save_hit(connection, rule, event, kind, identifier, now, retention_hours):
     return True
 
 
-def evaluate(database, kind, identifier, start=None, end=None, automatic=False):
+def evaluate_legacy(database, kind, identifier, start=None, end=None, automatic=False):
     with database.read() as c:
         if automatic and kind == "monitor" and start is not None and end is not None:
             low, high = start, end + 1e-6
@@ -197,7 +196,8 @@ def evaluate(database, kind, identifier, start=None, end=None, automatic=False):
                 raise APIError(410, "DETECTION_METADATA_UNAVAILABLE", "异常检测需要当前范围的逐包元数据")
         if low is None or high is None:
             return {"changed_windows": 0, "limited": False}
-        rules = c.execute("SELECT * FROM detection_rules WHERE enabled=1 ORDER BY id").fetchall()
+        rules = c.execute("""SELECT * FROM detection_rules WHERE enabled=1 AND policy IS NULL
+                             AND metric IN ('port_scan','host_scan','syn_burst','tcp_failures') ORDER BY id""").fetchall()
         if not rules:
             return {"changed_windows": 0, "limited": False}
         largest = max(rule["window_seconds"] for rule in rules)
@@ -215,16 +215,33 @@ def evaluate(database, kind, identifier, start=None, end=None, automatic=False):
         coverage = windows(c, kind, identifier, lower, upper)
         capability = adaptive_detection_coverage(c, kind, identifier, lower, upper)
         high = max([high, *(right for _, right in coverage)])
-        rows = c.execute(f"""
-            SELECT source_ip,destination_ip,source_port,destination_port,transport_protocol,tcp_flags,
-                   time_seconds,time_nanoseconds
-            FROM packets WHERE capture_id IN (
-                SELECT id FROM captures WHERE {capture_condition(kind)} AND status='completed'
-                  AND metadata_available=1 AND packet_index_status='ready' AND end_time>=? AND start_time<?
-            ) AND time_seconds>=? AND time_seconds<?
-            ORDER BY time_seconds,time_nanoseconds,capture_id,packet_id LIMIT ?
-        """, (identifier, lower, upper, lower, upper, MAX_ROWS + 1)).fetchall()
-    clipped = len(rows) > MAX_ROWS
+        features = read_features(c, kind, identifier, lower, upper)
+        if features.evidence and not features.unavailable.get("all"):
+            rows = []
+            for family in ("tcp", "udp"):
+                for stamp, source, peer, sport, port, _, *flags in features.rows[family]:
+                    if not lower <= stamp < upper:
+                        continue
+                    second = math.floor(stamp)
+                    rows.append(dict(
+                        source_ip=source,destination_ip=peer,source_port=sport,destination_port=port,
+                        time_seconds=second,time_nanoseconds=round((stamp-second)*1e9),
+                        transport_protocol=family.upper(), tcp_flags=flags[0] if flags else None,
+                    ))
+            rows.sort(key=lambda row: (row["time_seconds"],row["time_nanoseconds"]))
+            feature_limited = features.limited or bool(features.unavailable.get("tcp") or features.unavailable.get("udp"))
+        else:
+            feature_limited = False
+            rows = c.execute(f"""
+                SELECT source_ip,destination_ip,source_port,destination_port,transport_protocol,tcp_flags,
+                       time_seconds,time_nanoseconds
+                FROM packets WHERE capture_id IN (
+                    SELECT id FROM captures WHERE {capture_condition(kind)} AND status='completed'
+                      AND metadata_available=1 AND packet_index_status='ready' AND end_time>=? AND start_time<?
+                ) AND time_seconds>=? AND time_seconds<?
+                ORDER BY time_seconds,time_nanoseconds,capture_id,packet_id LIMIT ?
+            """, (identifier, lower, upper, lower, upper, MAX_ROWS + 1)).fetchall()
+    clipped = len(rows) > MAX_ROWS or feature_limited
     packets = rows[:MAX_ROWS]
     attempts = tcp_attempts(packets, coverage, high, not clipped) if any(
         rule["metric"] in ("tcp_failures", "syn_burst") for rule in rules
@@ -265,11 +282,75 @@ def evaluate(database, kind, identifier, start=None, end=None, automatic=False):
     return {"changed_windows": changed, "limited": limited, "evaluation_coverage": capability}
 
 
+def evaluate(database, kind, identifier, start=None, end=None, automatic=False, *, dry_run=False, proposed=None):
+    detector = getattr(database, "detector", None)
+    if detector is None:
+        return evaluate_rules(database, kind, identifier, start, end, automatic, dry_run, proposed)
+    if not detector.active.acquire(timeout=0 if automatic else .25):
+        raise APIError(429, "DETECTION_BUSY", "该节点正在评估其他流量，请稍后重试")
+    try:
+        return evaluate_rules(database, kind, identifier, start, end, automatic, dry_run, proposed)
+    finally:
+        detector.active.release()
+
+
+def evaluate_rules(database, kind, identifier, start, end, automatic, dry_run, proposed):
+    with database.read() as c:
+        configured = [rule_data(row) for row in c.execute("SELECT * FROM detection_rules WHERE enabled=1 ORDER BY id")]
+    if proposed is not None and not dry_run:
+        raise APIError(422, "DETECTION_BACKTEST_REQUIRED", "临时参数仅用于历史回测")
+    policies = [rule for rule in configured if rule.get("policy") or rule["metric"] not in LEGACY_METRICS]
+    if dry_run:
+        rules = policies if proposed is None else [
+            item.model_dump() | {"id": f"backtest-{i}", "revision": 0} for i, item in enumerate(proposed)
+        ]
+        result = evaluate_policies(database, kind, identifier, rules, start, end, dry_run=True)
+        if proposed is None:
+            result["evaluation_rules"].extend({
+                "rule_id": rule["id"], "rule_name": rule["name"], "metric": rule["metric"],
+                "status": "not_evaluable", "evaluated_windows": 0, "unavailable": {"legacy_policy": 1}, "actions": {},
+            } for rule in configured if rule not in policies)
+        return result
+    result = None
+    if policies:
+        # Allow windows that closed shortly before this segment to finish
+        # waiting for replies. Per-subject cursors prevent duplicate updates.
+        overlap = 2 * max(rule["window_seconds"] for rule in policies) + HANDSHAKE_SECONDS
+        first = start - overlap if automatic and start is not None else start
+        stop = end + .000001 if automatic and end is not None else end
+        result = evaluate_policies(database, kind, identifier, policies, first, stop)
+    if not policies or len(policies) != len(configured):
+        try:
+            legacy = evaluate_legacy(database, kind, identifier, start, end, automatic)
+        except APIError as error:
+            if result is None or error.status != 410:
+                raise
+        else:
+            if result is None:
+                return legacy
+            result["changed_windows"] += legacy["changed_windows"]
+            result["limited"] |= legacy["limited"]
+    return result
+
+
+def save_rule(c, body, identifier, revision, preset=None, previous_policy=None):
+    policy = body.policy.model_dump_json() if body.policy else previous_policy
+    return c.execute("""
+        INSERT INTO detection_rules (id,name,metric,threshold,window_seconds,severity,enabled,revision,updated_at,policy,preset)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(id) DO UPDATE SET name=excluded.name,metric=excluded.metric,threshold=excluded.threshold,
+          window_seconds=excluded.window_seconds,severity=excluded.severity,enabled=excluded.enabled,
+          revision=excluded.revision,updated_at=excluded.updated_at,policy=excluded.policy RETURNING *
+    """, (identifier,body.name,body.metric,body.threshold,body.window_seconds,body.severity,int(body.enabled),
+          revision,time.time(),policy,preset)).fetchone()
+
+
 class Detector:
     def __init__(self, database):
         self.database = database
         self.stop = threading.Event()
         self.wake = threading.Event()
+        self.active = threading.Lock()
         self.thread = threading.Thread(target=self.run, name="traffic-detector", daemon=True)
         self.thread.start()
 
@@ -314,6 +395,11 @@ class Detector:
                      start if monitor and end is not None else None, end if monitor and start is not None else None,
                      automatic=True)
         except APIError as error:
+            if error.status == 429:
+                with self.database.connect() as c:
+                    c.execute("UPDATE detection_queue SET due_at=? WHERE capture_id=?",
+                              (time.time() + 2, item["capture_id"]))
+                return
             if error.status not in (404, 410):
                 self.failed(item, error)
                 return
@@ -345,31 +431,60 @@ def create_detection_router(app):
             items = [rule_data(row) for row in c.execute("SELECT * FROM detection_rules ORDER BY updated_at DESC,id")]
         return {"items": items, "total": len(items)}
 
+    def retire_rule(c, identifier):
+        c.execute("DELETE FROM detection_policy_states WHERE rule_id=?", (identifier,))
+        c.execute("UPDATE detection_events SET lifecycle='ended' WHERE rule_id=? AND lifecycle='active'", (identifier,))
+
     @router.post("/detection/rules", status_code=201)
     @router.put("/detection/rules/{rule_id}")
     def upsert(body: DetectionRule, rule_id: UUID | None = None):
         identifier = str(rule_id or uuid4())
         with db.connect() as c:
             c.execute("BEGIN IMMEDIATE")
-            previous = c.execute("SELECT revision FROM detection_rules WHERE id=?", (identifier,)).fetchone()
+            previous = c.execute("SELECT revision,policy FROM detection_rules WHERE id=?", (identifier,)).fetchone()
             if not previous and rule_id:
                 raise APIError(404, "RULE_NOT_FOUND", "未找到异常检测规则")
             if not previous and c.execute("SELECT COUNT(*) FROM detection_rules").fetchone()[0] >= 24:
                 raise APIError(409, "RULE_LIMIT_EXCEEDED", "每个节点最多配置 24 条异常检测规则")
-            row = c.execute("""
-                INSERT INTO detection_rules VALUES (?,?,?,?,?,?,?,?,?)
-                ON CONFLICT(id) DO UPDATE SET name=excluded.name,metric=excluded.metric,threshold=excluded.threshold,
-                  window_seconds=excluded.window_seconds,severity=excluded.severity,enabled=excluded.enabled,
-                  revision=excluded.revision,updated_at=excluded.updated_at RETURNING *
-            """, (identifier, body.name, body.metric, body.threshold, body.window_seconds, body.severity,
-                  int(body.enabled), previous[0] + 1 if previous else 1, time.time())).fetchone()
+            if previous:
+                retire_rule(c, identifier)
+            old_policy = previous["policy"] if previous and "policy" not in body.model_fields_set else None
+            row = save_rule(c, body, identifier, previous[0] + 1 if previous else 1, previous_policy=old_policy)
+            c.execute("DELETE FROM detection_evaluations")
             return rule_data(row)
+
+    @router.get("/detection/presets")
+    def presets():
+        return {"items": [{"id": key, "name": label, "calibration": "starting_profile",
+                           "rules": [rule.model_dump() for rule in preset_rules(key)]}
+                          for key, (label, _, _) in PROFILES.items()]}
+
+    @router.post("/detection/presets/{profile}")
+    def install_preset(profile: str):
+        if profile not in PROFILES:
+            raise APIError(404, "PRESET_NOT_FOUND", "未找到检测场景预设")
+        with db.connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            existing = {row[0] for row in c.execute("SELECT id FROM detection_rules")}
+            pending = []
+            for body in preset_rules(profile):
+                identifier = str(uuid5(NAMESPACE_URL, f"monitor/detection/{profile}/{body.metric}"))
+                if identifier not in existing:
+                    pending.append((identifier, body))
+            if len(existing) + len(pending) > 24:
+                raise APIError(409, "RULE_LIMIT_EXCEEDED", "规则数量超过节点上限，请先整理已配置的规则")
+            items = [rule_data(save_rule(c, body, identifier, 1, preset=profile)) for identifier, body in pending]
+            if items:
+                c.execute("DELETE FROM detection_evaluations")
+        return {"created": len(items), "items": items}
 
     @router.delete("/detection/rules/{rule_id}")
     def delete(rule_id: UUID):
         with db.connect() as c:
             if not c.execute("DELETE FROM detection_rules WHERE id=?", (str(rule_id),)).rowcount:
                 raise APIError(404, "RULE_NOT_FOUND", "未找到异常检测规则")
+            retire_rule(c, str(rule_id))
+            c.execute("DELETE FROM detection_evaluations")
         return {"deleted": True}
 
     def event_page(kind, identifier, start, end, limit, offset):
@@ -403,11 +518,17 @@ def create_detection_router(app):
                            COALESCE(SUM(metadata_available=1 AND packet_index_status='ready'),0)
                     FROM captures WHERE {capture_condition(kind)} AND status='completed' AND start_time<? AND end_time>=?
                 """, (time.time(), identifier, upper, lower)).fetchone()
+                lifecycle = row["lifecycle"]
+                if lifecycle == "active" and (kind == "capture" or status not in ("running", "paused", "queued", "stopping")):
+                    lifecycle = "ended"
                 items.append({
                     **dict(row), "event_id": row["id"], "partial": bool(row["partial"]),
                     "started_at": utc(row["started_at"]), "ended_at": utc(row["ended_at"]),
                     "first_seen_at": utc(row["first_seen_at"]), "protected_until": utc(row["protected_until"]),
-                    "status": "active" if status in ("queued", "running", "paused", "stopping") and last is not None and last < row["period_end"] else "ended",
+                    "policy_snapshot": json.loads(row["policy_snapshot"]) if row["policy_snapshot"] else None,
+                    "observation": json.loads(row["observation"]) if row["observation"] else None,
+                    "recovered_at": utc(row["recovered_at"]),
+                    "status": lifecycle or ("active" if status in ("queued", "running", "paused", "stopping") and last is not None and last < row["period_end"] else "ended"),
                     "evidence": {
                         "start": utc(lower), "end": utc(upper), "associated_segments": evidence[0],
                         "full": evidence[1], "truncated": evidence[2], "protected": evidence[3], "metadata": evidence[4],
@@ -415,9 +536,15 @@ def create_detection_router(app):
                 })
             runtime = dict(c.execute("SELECT skipped,failed FROM detection_runtime WHERE id=1").fetchone())
             runtime["pending"] = c.execute("SELECT COUNT(*) FROM detection_queue").fetchone()[0]
-            capability = adaptive_detection_coverage(c, kind, identifier, low, high)
+            receipt = c.execute("SELECT start_at,end_at,result FROM detection_evaluations WHERE kind=? AND scope_id=?",
+                                (kind, identifier)).fetchone()
+            details = json.loads(receipt[2]) if receipt and (high is None or receipt[0] < high) and (
+                low is None or receipt[1] > low) else {}
+            evaluated = details.get("rules", [])
+            capability = adaptive_detection_coverage(c, kind, identifier, low, high) if not evaluated else None
         return {"items": items, "total": total, "limit": limit, "offset": offset, "runtime": runtime,
-                "evaluation_coverage": capability}
+                "evaluation_coverage": capability, "evaluation_rules": evaluated, "evaluation_visibility": details.get("visibility"),
+                "evaluation_range": {"start": utc(receipt[0]), "end": utc(receipt[1])} if evaluated else None}
 
     @router.get("/captures/{capture_id}/events")
     def capture_events(capture_id: UUID, start: str | None = None, end: str | None = None,
@@ -431,10 +558,10 @@ def create_detection_router(app):
 
     @router.post("/captures/{capture_id}/events/evaluate")
     def capture_evaluate(capture_id: UUID, body: EvaluationRange = Body(default_factory=EvaluationRange)):
-        return evaluate(db, "capture", str(capture_id), seconds(body.start), seconds(body.end))
+        return evaluate(db, "capture", str(capture_id), seconds(body.start), seconds(body.end), dry_run=body.dry_run, proposed=body.rules)
 
     @router.post("/analysis/monitors/{job_id}/events/evaluate")
     def monitor_evaluate(job_id: UUID, body: EvaluationRange = Body(default_factory=EvaluationRange)):
-        return evaluate(db, "monitor", str(job_id), seconds(body.start), seconds(body.end))
+        return evaluate(db, "monitor", str(job_id), seconds(body.start), seconds(body.end), dry_run=body.dry_run, proposed=body.rules)
 
     return router
