@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import socket
 import struct
 import sys
@@ -14,7 +15,7 @@ from pathlib import Path
 from uuid import uuid4
 
 
-def seed(db, settings):
+def seed(db, settings, batches=24, packets=400):
     from backend.storage import StorageManager, StoragePolicy
     from backend.storage_capacity import active_page_bytes
 
@@ -25,23 +26,23 @@ def seed(db, settings):
             raise RuntimeError("This benchmark requires SQLite dbstat for independent quota checks")
         # Small closed captures make the test run through several watermark
         # cycles. Keep enough real bucket rows for the whole DB to exceed L2.
-        for index in range(24):
+        for index in range(batches):
             cid = str(uuid4())
             c.execute("""
                 INSERT INTO captures(id,import_id,filename,file_size,status,packet_index_status,created_at,
                                      completed_at,total_packet_count,total_byte_count)
-                VALUES (?,?,'history',0,'completed','ready',?,?,400,25600)
-            """, (cid, cid, now + index, now + index))
+                VALUES (?,?,'history',0,'completed','ready',?,?,?,?)
+            """, (cid, cid, now + index, now + index, packets, packets * 64))
             flow = c.execute("""
                 INSERT INTO flows(capture_id,protocol,a_ip,a_port,b_ip,b_port,start_time,end_time,
                     a_to_b_packets,a_to_b_bytes,b_to_a_packets,b_to_a_bytes,direction)
-                VALUES (?,'UDP','127.0.0.1',1234,'127.0.0.1',5678,?,?,400,25600,0,0,'unknown')
-            """, (cid, now + index, now + index + .4)).lastrowid
+                VALUES (?,'UDP','127.0.0.1',1234,'127.0.0.1',5678,?,?,?,?,0,0,'unknown')
+            """, (cid, now + index, now + index + .4, packets, packets * 64)).lastrowid
             c.executemany("""
                 INSERT INTO packets(capture_id,packet_id,time_seconds,time_nanoseconds,frame_length,captured_length,
                     source,destination,protocol,protocols,info,direction,flow_id)
                 VALUES (?,?,?,?,64,64,'127.0.0.1','127.0.0.1','UDP','null:ip:udp:data','1234 to 5678','unknown',?)
-            """, ((cid, n + 1, int(now + index), n * 1000000, flow) for n in range(400)))
+            """, ((cid, n + 1, int(now + index), n * (10**9 // packets), flow) for n in range(packets)))
         c.executemany("INSERT INTO traffic_buckets VALUES (?,?,'unknown',1,64)",
                       ((cid, int(now) - n) for n in range(120000)))
         quota = StorageManager.metadata_size(c)
@@ -167,8 +168,10 @@ def measure(client, app, sink, interface, options, report):
                             reclaimed = c.execute("SELECT COUNT(*) FROM storage_events WHERE reason IN ('metadata_quota','metadata_watermark') AND created_at>=?", (report["started"],)).fetchone()[0]
                             ledger = ledger_bytes(c)
                             active = active_page_bytes(c)
+                            free_pages = c.execute("PRAGMA freelist_count").fetchone()[0]
                         o = dict(at=round(elapsed, 2), pending=row["pending_segments"], published=row["processed_segments"],
-                                 lag=row["lag_seconds"], reclaimed=reclaimed, ledger=ledger, active=active)
+                                 lag=row["lag_seconds"], reclaimed=reclaimed, ledger=ledger, active=active,
+                                 free_pages=free_pages, wal_bytes=wal_bytes(db.path))
                         if elapsed - last_refresh >= options.refresh_seconds:
                             t = time.perf_counter()
                             state = client.get("/api/v1/storage").raise_for_status().json()
@@ -241,12 +244,32 @@ def measure(client, app, sink, interface, options, report):
     )
 
 
+def wal_bytes(path):
+    try:
+        return path.with_name(path.name + "-wal").stat().st_size
+    except FileNotFoundError:
+        return 0
+
+
+def linux_observation(path):
+    device = path.stat().st_dev
+    stat = Path(f"/sys/dev/block/{os.major(device)}:{os.minor(device)}/stat")
+    return {"at": time.time(), "cpu": Path("/proc/stat").read_text().splitlines()[0],
+            "disk_stat": list(map(int, stat.read_text().split())) if stat.is_file() else None,
+            "process_io": {k: int(v) for k, v in
+                           (line.split(":") for line in Path("/proc/self/io").read_text().splitlines())},
+            "wal_bytes": wal_bytes(path)}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--sqlite-dll", type=Path)
     parser.add_argument("--seconds", type=int, default=180)
     parser.add_argument("--source", type=Path)
+    parser.add_argument("--seed-batches", type=int, default=24)
+    parser.add_argument("--seed-packets", type=int, default=400)
+    parser.add_argument("--compact-seed", action="store_true")
     target = parser.add_mutually_exclusive_group()
     target.add_argument("--pressure", action="store_true", help="start the private copy exactly at L2 quota")
     target.add_argument("--headroom-mib", type=int, help="private L2 quota above measured usage in MiB")
@@ -256,6 +279,10 @@ def main():
                         help="Storage query interval. Zero queries once per observation.")
     parser.add_argument("--output", type=Path, required=True)
     options = parser.parse_args()
+    if (options.seed_batches < 1 or options.seed_packets < 1
+            or options.seed_batches * options.seed_packets > 5_000_000
+            or options.source and options.compact_seed):
+        parser.error("Expected a bounded seed or a consistent history copy")
     if options.sqlite_dll:
         import ctypes
         ctypes.WinDLL(str(options.sqlite_dll.resolve()))
@@ -285,13 +312,19 @@ def main():
                 c.execute("UPDATE monitor_segments SET status='failed' WHERE status IN ('writing','queued','analyzing','transferring')")
             report = {}
         else:
-            report = seed(app.state.database, settings)
+            report = seed(app.state.database, settings, options.seed_batches, options.seed_packets)
+            if options.compact_seed:
+                from backend.compact import migrate_copy
+                with app.state.database.connect() as c:
+                    report["migration"] = migrate_copy(c)
+                    c.execute("UPDATE storage_policy SET configuration=json_set(configuration,'$.metadata_quota_bytes',?)",
+                              (max(1024**2, report["migration"]["used"]),))
+        with app.state.database.read() as c:
+            report["schema"] = c.execute("PRAGMA user_version").fetchone()[0]
         report.update(version=app.version, seconds=options.seconds, period=options.period, target_pps=options.rate)
         if sys.platform == "linux":
             import resource
-            from runpy import run_path
-            sample = run_path(str(Path(__file__).with_name("benchmark-capacity-idle.py")))["sample"]
-            report["before"] = sample()
+            report["before"] = linux_observation(app.state.database.path)
         with TestClient(app, headers={"Authorization": "Bearer " + token}) as client:
             if options.pressure or options.headroom_mib is not None:
                 storage = app.state.storage
@@ -301,7 +334,7 @@ def main():
                     c.execute("UPDATE storage_policy SET configuration=?,updated_at=?", (policy.model_dump_json(), time.time()))
             measure(client, app, sink, interface, options, report)
             if sys.platform == "linux":
-                report["after"] = sample()
+                report["after"] = linux_observation(app.state.database.path)
                 report["peak_rss_kib"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
                 report["cpu_s"] = time.process_time()
         # Persist capture evidence first. Audit the closed, disposable copy
@@ -312,6 +345,7 @@ def main():
         with closing(sqlite3.connect(uri, uri=True)) as audit:
             audit.execute("BEGIN")
             report["actual"] = table_bytes(audit)
+            report["final_flows_bytes"] = table_bytes(audit, ("flows",))
             report["ledger"] = audit.execute("SELECT used_bytes FROM storage_l2_ledger").fetchone()[0]
         options.output.write_text(json.dumps(report, indent=2), encoding="utf-8")
         print({k: v for k, v in report.items() if not isinstance(v, (dict, list))})

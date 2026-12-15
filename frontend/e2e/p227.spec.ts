@@ -80,3 +80,30 @@ test("L2 校准失败时保留旧值并显示独立的 L3 统计", async ({ page
   await expect(panel.getByText(/L2 逐包与会话分项.*校准异常.*15 秒后可重试/)).toBeVisible();
   await expect(panel.getByText(/L3 聚合与告警.*已更新/)).toBeVisible();
 });
+
+
+test("分层清理先预览，确认后只提交对应计划", async ({ page }) => {
+  const submitted: unknown[] = [];
+  const previewId = "686226ad-d578-4a79-8435-ca615afc05d8";
+  await page.route("**/api/v1/storage/metadata/preview", async route => {
+    expect(route.request().postDataJSON()).toEqual({ layer: "flows", mode: "all" });
+    await route.fulfill({ json: { preview_id: previewId, batches: 2, oldest: null, newest: null,
+      cutoff: "2026-12-15T00:00:00Z", estimated_bytes: 8192 } });
+  });
+  await page.route("**/api/v1/storage/maintenance", async route => {
+    submitted.push(route.request().postDataJSON());
+    await route.fulfill({ status: 202, json: { task_id: "sample", state: "completed", phase: "finished" } });
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "存储策略", exact: true }).click();
+  const panel = page.getByRole("region", { name: "存储策略" });
+  await panel.getByText("分层清理 L2", { exact: true }).click();
+  await panel.getByLabel("清理对象").selectOption("flows");
+  await panel.getByLabel("清理范围").selectOption("all");
+  await panel.getByRole("button", { name: "预览清理" }).click();
+  await expect(panel.getByText(/最多影响 2 批/)).toBeVisible();
+  expect(submitted).toEqual([]);
+  await panel.getByRole("button", { name: "确认清理选定层" }).click();
+  await expect.poll(() => submitted.length).toBe(1);
+  expect(submitted[0]).toMatchObject({ preview_id: previewId, request_id: expect.any(String) });
+});

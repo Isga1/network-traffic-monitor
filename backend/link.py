@@ -46,6 +46,8 @@ RULES = {
         r"/monitor/jobs",
         rf"/monitor/jobs/{ID}/(pause|resume|stop)",
         r"/storage/maintenance",
+        r"/storage/metadata/preview",
+        rf"/storage/maintenance/{ID}/cancel",
         r"/alert-rules",
         r"/detection/rules",
         rf"/captures/{ID}/alerts/evaluate",

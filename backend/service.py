@@ -257,7 +257,9 @@ class ImportService:
                 ).fetchone()
                 if segment:
                     connection.execute(
-                        "UPDATE monitor_jobs SET failed_segments=failed_segments+1 WHERE id=?", (segment[0],)
+                        """UPDATE monitor_jobs SET failed_segments=failed_segments+1,
+                            metadata_required_bytes=MAX(metadata_required_bytes,?) WHERE id=?""",
+                        (error.growth if isinstance(error, MetadataPressure) else 0, segment[0]),
                     )
             return 0, 0
 

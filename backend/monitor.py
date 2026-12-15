@@ -112,6 +112,9 @@ def monitor_job_summary(row):
         "provisional": row["status"] in ACTIVE,
         "tool_statistics": json.loads(row["tool_statistics"]) if row["tool_statistics"] else None,
         "recovery_policy": json.loads(row["recovery_policy"]),
+        "recovery_blocker": row["recovery_blocker"],
+        "recovery_metadata_target": row["recovery_metadata_target"],
+        "metadata_required_bytes": row["metadata_required_bytes"],
         "resume_attempts": row["resume_attempts"],
         "next_resume_at": utc(row["next_resume_at"]),
         "error": {"code": row["error_code"], "message": row["error_message"]} if row["error_code"] else None,
@@ -170,6 +173,8 @@ class MonitorService:
             **self.job_summary(row),
             "pending_segments": pending,
             "performance": performance,
+            "recovery_reclaim": self.storage.recovery_reclaim_status(row["id"])
+                if row["pause_reason"] == "metadata_pressure" else None,
             "events": events,
         }
 
@@ -275,7 +280,7 @@ class MonitorService:
             self.controls[job_id] = control
         self.executor.submit(self._run, job_id, control)
 
-    def action(self, job_id, action):
+    def action(self, job_id, action, *, automatic=None):
         row = self.get(job_id)
         if action == "resume":
             with self.database.capture_lock:
@@ -288,6 +293,8 @@ class MonitorService:
                             "正在结束采集和解析尾段，请稍后恢复",
                         )
                 row = self.get(job_id)
+                if automatic is not None and automatic != (row["status"], row["pause_reason"], row["recovery_policy"]):
+                    raise APIError(409, "CAPTURE_BUSY", "恢复条件已变化")
                 if row["status"] not in ("paused", "interrupted"):
                     raise APIError(
                         409, "MONITOR_NOT_PAUSED", "仅暂停或中断的任务可恢复"
@@ -301,10 +308,15 @@ class MonitorService:
                 with self.database.connect() as connection:
                     connection.execute("BEGIN IMMEDIATE")
                     self._check_slot(connection, job_id)
-                    connection.execute(
-                        "UPDATE monitor_jobs SET status='queued',pause_reason=NULL,error_code=NULL,error_message=NULL,stopped_at=NULL,tool_statistics=NULL WHERE id=?",
-                        (job_id,),
-                    )
+                    if not connection.execute(
+                        """UPDATE monitor_jobs SET status='queued',pause_reason=NULL,error_code=NULL,
+                        error_message=NULL,stopped_at=NULL,tool_statistics=NULL,metadata_required_bytes=0,
+                        recovery_blocker=NULL,recovery_metadata_target=NULL
+                        WHERE id=? AND status=? AND pause_reason IS ? AND recovery_policy=?""",
+                        (job_id, row["status"], row["pause_reason"], row["recovery_policy"]),
+                    ).rowcount:
+                        raise APIError(409, "CAPTURE_BUSY", "恢复条件已变化")
+                self.storage.reset_recovery_reclaim(job_id)
                 self._launch(job_id)
         elif action in ("stop", "pause"):
             with self.lock:
@@ -323,6 +335,11 @@ class MonitorService:
                             "UPDATE monitor_jobs SET status='stopping' WHERE id=?",
                             (job_id,),
                         )
+                elif row["status"] == "paused" and action == "pause":
+                    with self.database.connect() as connection:
+                        connection.execute("""UPDATE monitor_jobs SET pause_reason='user_pause',healthy_checks=0,
+                            recovery_blocker=NULL,recovery_metadata_target=NULL,next_resume_at=NULL
+                            WHERE id=? AND status='paused'""", (job_id,))
                 elif row["status"] in ("paused", "interrupted") and action == "stop":
                     with self.database.connect() as connection:
                         connection.execute(
@@ -965,26 +982,35 @@ class MonitorService:
             disk = self.storage.disk()
             usage = self.storage.usage()
             quota = self.storage.policy()
-            safe = (
-                drained
-                and disk["free_ratio"] >= 0.18
-                and disk["free_bytes"] >= int(1.25 * 1024**3)
-                and usage["accounted_bytes"] + budget <= quota.raw_quota_bytes
-                and self.storage.recovery_metadata_fits((4 * quota.metadata_quota_bytes - 1) // 5)
-            )
+            target = self.storage.recovery_metadata_target(quota.metadata_quota_bytes, reason, job["metadata_required_bytes"])
+            blocker = None
+            if not drained:
+                blocker = "pending_segments"
+            elif disk["free_ratio"] < .18 or disk["free_bytes"] < int(1.25 * 1024**3):
+                blocker = "disk_watermark"
+            elif usage["accounted_bytes"] + budget > quota.raw_quota_bytes:
+                blocker = "raw_budget"
+            elif target <= 0:
+                blocker = "metadata_demand_exceeds_quota"
+            elif not self.storage.recovery_metadata_fits(target):
+                blocker = "metadata_headroom"
+                if reason == "metadata_pressure":
+                    self.storage.request_recovery_reclaim(job["id"], target, quota.metadata_quota_bytes)
+            safe = blocker is None
             checks = (0 if self.recovery_busy else job["healthy_checks"]) + 1 if safe else 0
-            if checks != job["healthy_checks"] or safe:
+            if (checks != job["healthy_checks"] or safe or blocker != job["recovery_blocker"]
+                    or target != job["recovery_metadata_target"]):
                 with self.database.connect(write_timeout=.1) as c:
                     c.execute("BEGIN IMMEDIATE")
-                    if not c.execute("""UPDATE monitor_jobs SET healthy_checks=?
+                    if not c.execute("""UPDATE monitor_jobs SET healthy_checks=?,recovery_blocker=?,recovery_metadata_target=?
                         WHERE id=? AND status=? AND pause_reason=? AND recovery_policy=?""",
-                        (checks, job["id"], job["status"], reason, job["recovery_policy"])).rowcount:
+                        (checks, blocker, target, job["id"], job["status"], reason, job["recovery_policy"])).rowcount:
                         continue
             self.recovery_busy = False
             if checks < 2:
                 continue
             try:
-                self.action(job["id"], "resume")
+                self.action(job["id"], "resume", automatic=(job["status"], reason, job["recovery_policy"]))
                 self.event(job["id"], "auto_resume", "按已配置策略自动恢复采集", now)
             except APIError as error:
                 if error.code == "CAPTURE_BUSY":

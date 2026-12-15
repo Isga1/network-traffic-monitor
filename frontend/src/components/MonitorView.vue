@@ -14,6 +14,11 @@ function capacityCount(counters: Record<string, number>, suffix: string) {
   return Object.entries(counters).reduce((total, [key, value]) =>
     key.endsWith("." + suffix) ? total + value : total, 0);
 }
+const recoveryBlockers: Record<string, string> = {
+  pending_segments: "等待采集尾段排空", disk_watermark: "等待磁盘安全水位恢复",
+  raw_budget: "原包与预留预算不足", metadata_headroom: "等待 L2 校准或释放空间",
+  metadata_demand_exceeds_quota: "分段预计需求超过当前 L2 配额",
+};
 const props = defineProps<{ apiPrefix: string }>();
 const emit = defineEmits<{
   openCapture: [captureId: string];
@@ -56,6 +61,9 @@ interface Job {
   recovery_policy: { on_restart?: boolean; on_pressure?: boolean };
   resume_attempts: number;
   next_resume_at: string | null;
+  recovery_blocker?: string | null;
+  recovery_metadata_target?: number | null;
+  recovery_reclaim?: { state: string; next_attempt_at: string; released_bytes: number } | null;
   interface?: string;
   profile?: string;
   source_label?: string;
@@ -523,6 +531,12 @@ onUnmounted(() => {
         role="status"
       >
         解析延迟超过目标，请检查队列和节点资源。
+      </p>
+      <p v-if="job.status === 'paused' || job.status === 'interrupted'" class="muted">
+        <template v-if="job.recovery_blocker">{{ recoveryBlockers[job.recovery_blocker] || job.recovery_blocker }}。</template>
+        <template v-if="job.recovery_metadata_target != null && job.recovery_metadata_target >= 0">恢复时 L2 用量上限 {{ bytes(job.recovery_metadata_target) }}。</template>
+        <template v-if="job.recovery_reclaim">累计为本次压力恢复释放 {{ bytes(job.recovery_reclaim.released_bytes) }}。{{ job.recovery_reclaim.state === "incomplete" ? "当前回收未满足余量要求。" : "" }}可再次回收时间 {{ date(job.recovery_reclaim.next_attempt_at) }}。</template>
+        <template v-if="job.next_resume_at">下一次尝试 {{ date(job.next_resume_at) }}。</template>
       </p>
       <div class="iteration-toolbar">
         <select v-model="metric" aria-label="实时流量指标">

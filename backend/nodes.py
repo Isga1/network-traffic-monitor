@@ -468,6 +468,14 @@ def create_node_router(app):
     async def storage_maintenance(node_id: UUID, request: Request):
         return await relay(node_id, request, "/storage/maintenance", "POST")
 
+    @router.post("/{node_id}/storage/metadata/preview")
+    async def storage_metadata_preview(node_id: UUID, request: Request):
+        return await relay(node_id, request, "/storage/metadata/preview", "POST")
+
+    @router.post("/{node_id}/storage/maintenance/{task_id}/cancel")
+    async def storage_metadata_cancel(node_id: UUID, task_id: UUID, request: Request):
+        return await relay(node_id, request, f"/storage/maintenance/{task_id}/cancel", "POST")
+
     @router.get("/{node_id}/storage/maintenance/{task_id}")
     async def storage_maintenance_status(node_id: UUID, task_id: UUID, request: Request):
         return await relay(node_id, request, f"/storage/maintenance/{task_id}")

@@ -698,7 +698,8 @@ def test_soft_quota_returns_borrowed_flow_space_only_under_pressure(settings):
         with db.read() as c:
             flow = table_bytes(c, ("flows",))
             token = version(accounting(c))
-        store.capacity_layers["l2"].sample = CapacitySample(total, time.time(), 0, token, True, flow_bytes=flow)
+            basis = store._flow_basis(c, accounting(c))
+        store.capacity_layers["l2"].sample = CapacitySample(total, time.time(), 0, token, True, flow_bytes=flow, flow_basis=basis)
         with db.connect() as c:
             policy = store.policy(c).model_copy(update={"metadata_quota_bytes": total, "flow_soft_quota_percent": 5})
             c.execute("UPDATE storage_policy SET configuration=?", (policy.model_dump_json(),))
@@ -728,5 +729,148 @@ def test_retained_windows_deduplicate_overlaps_and_exclude_gaps(settings):
         assert window["flows"]["indexed_seconds"] == 35
         if store.dbstat_available:
             assert window["packets"]["estimated_seconds"] > 0
+    finally:
+        store.close()
+
+
+def test_metadata_pressure_recovery_reclaims_only_needed_headroom(settings):
+    db, store = fixture_store(settings)
+    try:
+        if not store.dbstat_available:
+            pytest.skip("Requires dbstat")
+        with db.connect() as c:
+            insert_packet(c, "old", 131072)
+            insert_packet(c, "new", 1024**2)
+            c.execute("UPDATE captures SET completed_at=? WHERE id='old'", (time.time() - 100,))
+            c.execute("""INSERT INTO monitor_jobs(id,request_id,parameters,interface,profile,local_ips,
+                source_label,status,created_at,pause_reason,recovery_policy)
+                VALUES ('job','request','{}','lo','all','[]','','paused',?,'metadata_pressure','{"on_pressure":true}')""",
+                (time.time(),))
+        used = store._balance("test")
+        quota = used + 16384
+        target = store.recovery_metadata_target(quota, "metadata_pressure", 65536)
+        assert used > target > quota * .8
+        assert store.recovery_metadata_fits(store.recovery_metadata_target(quota, "queue_pressure", 0))
+        with db.file_lease("old"), db.file_lease("new"):
+            store._reclaim_for_recovery("job", target, time.monotonic() + 2)
+            assert not store.recovery_metadata_fits(target)
+        store._reclaim_for_recovery("job", target, time.monotonic() + 2)
+        assert store.recovery_metadata_fits(target)
+        with db.read() as c:
+            assert ledger_bytes(c) > used * .8
+            assert ledger_bytes(c) == table_bytes(c)
+            assert c.execute("SELECT capture_id FROM storage_events WHERE reason='metadata_recovery'").fetchall()[0][0] == "old"
+    finally:
+        store.close()
+
+
+def test_manual_cleanup_preview_scope_and_idempotency(client):
+    from uuid import uuid4
+
+    app = client.app
+    db, store = app.state.database, app.state.storage
+    if not store.dbstat_available:
+        pytest.skip("Requires dbstat")
+    with db.connect() as c:
+        for cid in ("leased", "remove"):
+            insert_packet(c, cid, 131072)
+            c.execute("UPDATE captures SET packet_index_status='ready',raw_path=? WHERE id=?", (cid + ".pcapng", cid))
+            c.execute("""INSERT INTO flows(capture_id,protocol,a_ip,a_port,b_ip,b_port,start_time,end_time,
+                a_to_b_packets,a_to_b_bytes,b_to_a_packets,b_to_a_bytes,direction)
+                VALUES (?,'UDP','a',1,'b',2,1,2,1,60,0,0,'unknown')""", (cid,))
+            c.execute("INSERT INTO traffic_buckets VALUES (?,1,'unknown',1,60)", (cid,))
+    store._balance("test")
+    root = "/api/v1/storage"
+    def run(layer, **scope):
+        preview = client.post(root + "/metadata/preview", json={"layer": layer, **scope}).raise_for_status().json()
+        body = {"preview_id": preview["preview_id"], "request_id": str(uuid4())}
+        result = client.post(root + "/maintenance", json=body).raise_for_status().json()
+        assert result["task_id"] == body["request_id"]
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            task = client.get(root + "/maintenance/" + result["task_id"]).raise_for_status().json()
+            if task["state"] == "completed":
+                assert client.post(root + "/maintenance", json=body).json() == task
+                return task["cleanup"]
+            assert task["state"] != "failed", task
+            time.sleep(.02)
+        pytest.fail("Cleanup did not finish")
+
+    assert client.post(root + "/maintenance", json={"preview_id": str(uuid4())}).status_code == 409
+    with db.file_lease("leased"):
+        packets = run("packets", mode="target", target_bytes=4096)
+    assert packets["removed"] == packets["skipped"] == 1 and packets["released_bytes"] > 0
+    assert packets["outcome"] == "partial"
+    flows = run("flows", mode="all")
+    assert flows["removed"] == 1 and flows["outcome"] == "completed"
+    with db.read() as c:
+        assert c.execute("SELECT capture_id FROM flows").fetchone()[0] == "leased"
+        assert c.execute("SELECT capture_id FROM packets").fetchone()[0] == "leased"
+        assert c.execute("SELECT COUNT(*) FROM traffic_buckets").fetchone()[0] == 2
+        assert c.execute("SELECT COUNT(*) FROM captures WHERE raw_path IS NOT NULL").fetchone()[0] == 2
+        assert ledger_bytes(c) == table_bytes(c)
+
+
+def test_metadata_cleanup_can_cancel_before_first_batch(client):
+    from uuid import uuid4
+
+    db, store = client.app.state.database, client.app.state.storage
+    blocker = threading.Event()
+    store.maintenance_executor.submit(blocker.wait, 8)
+    root = "/api/v1/storage"
+    try:
+        with db.connect() as c:
+            insert_packet(c, "keep", 131072)
+        store._balance("test")
+        preview = client.post(root + "/metadata/preview", json={"layer": "packets", "mode": "all"}).raise_for_status().json()
+        request_id = str(uuid4())
+        client.post(root + "/maintenance", json={"preview_id": preview["preview_id"],
+                    "request_id": request_id}).raise_for_status()
+        url = root + "/maintenance/" + request_id
+        assert client.post(url + "/cancel").raise_for_status().json()["cancel_requested"]
+        blocker.set()
+        store.maintenance_task.result(timeout=10)
+        assert client.get(url).json()["cleanup"]["outcome"] == "cancelled"
+        with db.read() as c:
+            assert c.execute("SELECT COUNT(*) FROM packets").fetchone()[0] == 1
+    finally:
+        blocker.set()
+
+
+def test_running_metadata_cleanup_is_marked_interrupted_after_restart(settings):
+    db, store = fixture_store(settings)
+    try:
+        with db.connect() as c:
+            c.execute("""INSERT INTO storage_maintenance_tasks(id,state,phase,created_at,request,result)
+                VALUES ('test','running','metadata_cleanup',1,'{}','{"released_bytes":4096,"removed":1,"skipped":0}')""")
+    finally:
+        store.close()
+    db, store = fixture_store(settings)
+    try:
+        task = store.maintenance_status("test")
+        assert task["state"] == "interrupted"
+        assert task["cleanup"] == {"outcome": "interrupted", "released_bytes": 4096, "removed": 1, "skipped": 0}
+    finally:
+        store.close()
+
+
+def test_reclaim_deadline_does_not_wait_behind_busy_writer(settings):
+    db, store = fixture_store(settings)
+    try:
+        with db.connect() as c:
+            insert_packet(c, "old", 131072)
+        used = store._balance("test")
+        with db.read() as c:
+            policy_at = c.execute("SELECT updated_at FROM storage_policy WHERE id=1").fetchone()[0]
+        started = time.monotonic()
+        with db.writer.lock, ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(store._retire_packet_metadata, "old", policy_at, time.time(),
+                                 "metadata_quota", used - 4096, None, "packets", 0,
+                                 deadline=time.monotonic() + .15)
+            assert future.result(timeout=1) is None
+        assert time.monotonic() - started < 1
+        with db.read() as c:
+            assert c.execute("SELECT COUNT(*) FROM packets").fetchone()[0] == 1
+        assert store.performance.summary()["capacity_counters"]["reclaim.writer_busy"] == 1
     finally:
         store.close()

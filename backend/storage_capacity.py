@@ -91,7 +91,7 @@ def migration_baseline(connection, stream):
 
 
 def install_accounting(connection, *, handoff=None):
-    if handoff is not None:
+    if handoff is not None and any(row[1] == "released_bytes" for row in connection.execute("PRAGMA table_info(storage_l2_deltas)")):
         row = accounting(connection)
         if (row["balance"] is not None and handoff == (
                 connection.execute("PRAGMA data_version").fetchone()[0], version(row)[:2])):
@@ -108,10 +108,12 @@ def install_accounting(connection, *, handoff=None):
     connection.execute("""
         CREATE TABLE IF NOT EXISTS storage_l2_deltas (
             id INTEGER PRIMARY KEY CHECK(id=1),
-            revisions INTEGER NOT NULL, net_bytes INTEGER NOT NULL
+            revisions INTEGER NOT NULL, net_bytes INTEGER NOT NULL, released_bytes INTEGER NOT NULL DEFAULT 0
         )
     """)
-    connection.execute("INSERT OR REPLACE INTO storage_l2_deltas VALUES(1,0,0)")
+    if not any(row[1] == "released_bytes" for row in connection.execute("PRAGMA table_info(storage_l2_deltas)")):
+        connection.execute("ALTER TABLE storage_l2_deltas ADD COLUMN released_bytes INTEGER NOT NULL DEFAULT 0")
+    connection.execute("INSERT OR REPLACE INTO storage_l2_deltas VALUES(1,0,0,0)")
     connection.execute("""
         CREATE TABLE IF NOT EXISTS storage_capacity_samples (
             layer TEXT PRIMARY KEY CHECK(layer IN ('l2','l3')), sample TEXT NOT NULL
@@ -241,17 +243,15 @@ def metadata_write(connection, quota=None, phases=None):
         # SQLite skips one lock-byte page when a file grows past 1 GiB.
         # Never certify an exact count based on a delta crossing that page.
         crossed = file_before <= 1 << 30 < file_after
+        if not auto_vacuum and not crossed:
+            connection.execute("""
+                UPDATE storage_l2_deltas SET
+                    revisions=revisions+((SELECT revision FROM storage_l2_ledger WHERE id=1)-?),
+                    net_bytes=net_bytes+?, released_bytes=released_bytes+? WHERE id=1
+            """, (row["revision"], growth, max(0, -growth)))
         if used is None or auto_vacuum:
             if quota is not None and after > quota:
                 raise CalibrationRequired()
-            if used is None and not auto_vacuum and not crossed:
-                # Only credit revisions inside the authorizer above. Rollback
-                # restores both the counter and the underlying packet pages.
-                connection.execute("""
-                    UPDATE storage_l2_deltas SET
-                        revisions=revisions+((SELECT revision FROM storage_l2_ledger WHERE id=1)-?),
-                        net_bytes=net_bytes+? WHERE id=1
-                """, (row["revision"], growth))
             connection.execute("UPDATE storage_l2_ledger SET used_bytes=NULL WHERE id=1")
             return
         balance = used + growth
@@ -284,6 +284,7 @@ class CapacitySample:
     metadata_at: float | None = None
     flow_bytes: int | None = None
     spans: dict | None = None
+    flow_basis: list | None = None
 
     def save(self, connection, layer):
         connection.execute("""

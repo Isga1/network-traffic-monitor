@@ -58,6 +58,7 @@ interface Status {
     error: { message: string } | null;
   };
   maintenance?: MaintenanceTask | null;
+  watermarks?: { high_bytes: number; low_bytes: number; growth_bytes: number; estimated_seconds: number | null };
   last_cleanup: string | null;
   last_error: string | null;
   events: { id: number; reason: string; message: string; created_at: number }[];
@@ -67,8 +68,29 @@ interface MaintenanceTask {
   state: "queued" | "running" | "completed" | "failed" | "interrupted";
   phase: string;
   capacity_safe: boolean | null;
+  cancel_requested?: boolean;
+  targeted_cleanup?: boolean;
+  cleanup?: { removed: number; skipped: number; released_bytes: number; outcome?: string } | null;
   error: string | null;
 }
+interface CleanupPreview {
+  preview_id: string;
+  batches: number;
+  oldest: string | null;
+  newest: string | null;
+  cutoff: string;
+  estimated_bytes: number | null;
+}
+const layer = ref("packets");
+const cleanupMode = ref("before");
+const cutoff = ref("");
+const targetMib = ref(0);
+const preview = ref<CleanupPreview>();
+const cleanupResult: Record<string, string> = {
+  completed: "已清理", cancelled: "已取消，已提交的删除保留", target_reached: "已达到目标用量",
+  partial: "仍有批次被占用或符合条件的批次不足，请复查后重试", policy_changed: "策略变化，清理已停止",
+  ledger_unknown: "L2 正在校准，请稍后重试", error: "清理失败，请检查日志", interrupted: "服务关闭，清理已停止",
+};
 const status = ref<Status | null>(null),
   form = ref<Policy | null>(null),
   task = ref<MaintenanceTask | null>(null),
@@ -82,6 +104,7 @@ const activeTask = computed(() =>
 );
 const capacityLabels = { fresh: "已更新", stale: "数据待更新", refreshing: "统计更新中", failed: "统计更新失败" };
 const taskPhases: Record<string, string> = {
+  metadata_cleanup: "正在分层清理",
   queued: "等待执行", recovery: "恢复文件操作", raw_retention: "检查原包留存",
   metadata_retention: "检查元数据与聚合留存", capacity: "核对配额与磁盘水位", file_operations: "安排文件转换",
 };
@@ -97,6 +120,7 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 let read: AbortController | undefined;
 let write: AbortController | undefined;
 let cleanupRequestId: string | undefined;
+let metadataRequestId: string | undefined;
 let failures = 0;
 let disposed = false;
 
@@ -109,6 +133,11 @@ function applyStatus(data: Status) {
   task.value = data.maintenance ?? null;
   if (cleanupRequestId && data.maintenance?.task_id === cleanupRequestId) {
     cleanupRequestId = undefined;
+    if (error.value?.action === "cleanup") error.value = null;
+  }
+  if (metadataRequestId && data.maintenance?.task_id === metadataRequestId) {
+    metadataRequestId = undefined;
+    preview.value = undefined;
     if (error.value?.action === "cleanup") error.value = null;
   }
   form.value ??= { ...data.policy };
@@ -186,6 +215,36 @@ async function save() {
     }
   } catch (e) {
     if (!signal.aborted) error.value = { action: "save", message: e instanceof Error ? e.message : "保存失败" };
+  } finally {
+    endWrite();
+  }
+}
+async function metadataCleanup(action: "preview" | "start" | "cancel") {
+  if (busy.value || (action !== "cancel" && activeTask.value)) return;
+  const signal = startWrite();
+  const json = (body: object) => ({
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body), signal: querySignal(signal),
+  });
+  try {
+    if (action === "preview") {
+      preview.value = undefined;
+      metadataRequestId = undefined;
+      const body = { layer: layer.value, mode: cleanupMode.value,
+        before: cleanupMode.value === "before" ? new Date(cutoff.value).toISOString() : undefined,
+        target_bytes: cleanupMode.value === "target" ? Math.round(targetMib.value * 1048576) : undefined };
+      preview.value = await request<CleanupPreview>(root + "/metadata/preview", json(body));
+    } else if (action === "start" && preview.value) {
+      metadataRequestId ??= newRequestId();
+      task.value = await request<MaintenanceTask>(root + "/maintenance",
+        json({ request_id: metadataRequestId, preview_id: preview.value.preview_id }));
+      preview.value = undefined;
+      metadataRequestId = undefined;
+    } else if (action === "cancel" && task.value) {
+      task.value = await request<MaintenanceTask>(root + "/maintenance/" + task.value.task_id + "/cancel", json({}));
+    }
+  } catch (e) {
+    if (!signal.aborted) error.value = { action: "cleanup", message: e instanceof Error ? e.message : "分层清理失败" };
   } finally {
     endWrite();
   }
@@ -287,11 +346,18 @@ onUnmounted(() => {
             · 可查批次区间合计 {{ retentionDuration(status.usage.retained_windows[key].indexed_seconds!) }}
           </template>
           <template v-if="status.usage.retained_windows?.[key]?.estimated_seconds != null">
-            · 按当前数据密度和软配额预计 {{ retentionDuration(status.usage.retained_windows[key].estimated_seconds!) }}
+            · 按历史平均密度和软配额预计 {{ retentionDuration(status.usage.retained_windows[key].estimated_seconds!) }}
           </template>
         </span>
-        <span>跨度可能有缺口。L2 两层共享硬配额，可借用闲置空间。预计时长随流量和数据密度变化。</span>
+        <span>跨度可能有缺口。软配额是共享空间的回收偏好，会话仍有逐包引用时不能单独回收。</span>
       </div>
+      <p v-if="status.watermarks" class="muted">
+        L2 当前高水位 {{ bytes(status.watermarks.high_bytes) }}，低水位 {{ bytes(status.watermarks.low_bytes) }}，
+        预测单段增长 {{ bytes(status.watermarks.growth_bytes) }}。
+        <template v-if="status.watermarks.estimated_seconds != null">
+          按近期净写入速度填满低水位容量约 {{ retentionDuration(status.watermarks.estimated_seconds) }}。
+        </template>
+      </p>
       <p v-if="status.reclamation" class="muted">
         节点启动以来 L2 回收 {{ status.reclamation.batches }} 批，释放 {{ bytes(status.reclamation.released_bytes) }}。
         <template v-if="status.reclamation.delete_ms">
@@ -348,6 +414,43 @@ onUnmounted(() => {
         磁盘剩余低于 15% 或 1 GiB
         时进入紧急清理。清理后仍有压力则暂停持续采集，恢复条件满足后手动恢复。
       </p>
+      <details>
+        <summary>分层清理 L2</summary>
+        <form class="iteration-form" @submit.prevent="metadataCleanup('preview')" @change="preview = undefined">
+          <label>清理对象
+            <select v-model="layer">
+              <option value="packets">L2a 逐包索引</option>
+              <option value="flows">L2b 无逐包引用的会话</option>
+            </select>
+          </label>
+          <label>清理范围
+            <select v-model="cleanupMode">
+              <option value="before">截止时间前</option>
+              <option value="target">最早批次优先，直到 L2 总量达到目标</option>
+              <option value="all">该层全部合格批次</option>
+            </select>
+          </label>
+          <label v-if="cleanupMode === 'before'">截止时间（本地时间）
+            <input v-model="cutoff" type="datetime-local" required />
+          </label>
+          <label v-if="cleanupMode === 'target'">L2 目标用量（MiB）
+            <input v-model.number="targetMib" type="number" min="0" max="2048" step="any" required />
+          </label>
+          <button :disabled="busy || !!activeTask">预览清理</button>
+        </form>
+        <div v-if="preview" role="status">
+          <p>最多影响 {{ preview.batches }} 批，截止 {{ date(preview.cutoff) }}。</p>
+          <p v-if="preview.oldest && preview.newest">数据窗口 {{ date(preview.oldest) }} 至 {{ date(preview.newest) }}</p>
+          <p v-if="preview.estimated_bytes != null">按批次平均值粗估最多 {{ bytes(preview.estimated_bytes) }}。实际释放量以回收结果为准。</p>
+          <p>删除索引不可撤销。保留原包、聚合、告警及采集记录。释放的页面可在 SQLite 内复用。</p>
+          <button type="button" :disabled="busy || !!activeTask || !preview.batches" @click="metadataCleanup('start')">确认清理选定层</button>
+        </div>
+      </details>
+      <p v-if="task?.cleanup" role="status">
+        已清理 {{ task.cleanup.removed }} 批，跳过 {{ task.cleanup.skipped }} 批，释放 {{ bytes(task.cleanup.released_bytes) }}。
+        {{ task.cleanup.outcome ? cleanupResult[task.cleanup.outcome] : '' }}
+      </p>
+      <button v-if="activeTask?.targeted_cleanup" type="button" :disabled="busy || activeTask.cancel_requested" @click="metadataCleanup('cancel')">停止后续批次</button>
       <form class="iteration-form" @submit.prevent="save">
         <label
           >原包配额（MiB，上限 5,120）<input

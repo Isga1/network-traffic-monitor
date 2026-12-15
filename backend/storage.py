@@ -7,6 +7,9 @@ import sqlite3
 import threading
 import time
 from collections import deque
+from contextlib import contextmanager
+from datetime import datetime
+from typing import Literal
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -64,6 +67,24 @@ class StoragePolicyUpdate(StoragePolicy):
 
 class StorageMaintenanceRequest(BaseModel):
     request_id: UUID | None = None
+    preview_id: UUID | None = None
+
+
+class MetadataCleanup(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    layer: Literal["packets", "flows"]
+    mode: Literal["before", "target", "all"]
+    before: datetime | None = None
+    target_bytes: int | None = Field(default=None, ge=0, le=2 * GIB)
+
+    @model_validator(mode="after")
+    def selection(self):
+        if self.mode == "before":
+            if self.before is None or self.before.utcoffset() is None or self.target_bytes is not None:
+                raise ValueError("请指定带时区的时间截止点")
+        elif self.before is not None or (self.mode == "target") != (self.target_bytes is not None):
+            raise ValueError("请指定目标用量或显式选择全量")
+        return self
 
 
 def publish_rollups(connection, capture_id):
@@ -143,6 +164,13 @@ class StorageManager:
         self.reclaim_lock = threading.Lock()
         self.maintenance_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="storage-maintenance")
         self.maintenance_task = None
+        self.urgent_reclaim = ThreadPoolExecutor(max_workers=1, thread_name_prefix="storage-urgent")
+        self.emergency_task = None
+        self.recovery_reclaim_task = None
+        self.recovery_reclaim_due = 0
+        self.recovery_reclaim_job = None
+        self.recovery_released_bytes = 0
+        self.cleanup_previews = {}
         self.metadata_lock = threading.Lock()
         self.metadata_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="storage-l2")
         self.metadata_task = None
@@ -158,7 +186,6 @@ class StorageManager:
         self.capacity_task = None
         self.capacity_layers = {"l2": LayerRefresh(), "l3": LayerRefresh()}
         self.capacity_generation = 0
-        self.flow_reclaimed_since_sample = 0
         self.capacity_attempt = None
         self.next_reconcile = 0
         self.performance = Performance(settings.monitor_segment_seconds)
@@ -198,6 +225,7 @@ class StorageManager:
         with database.connect() as connection:
             connection.execute("""
                 UPDATE storage_maintenance_tasks SET state='interrupted',finished_at=?,
+                    result=CASE WHEN request IS NOT NULL THEN json_set(COALESCE(result,'{}'),'$.outcome','interrupted') ELSE result END,
                     error='服务重启中断维护。已登记的文件操作会通过恢复流程继续处理'
                 WHERE state IN ('queued','running')
             """, (time.time(),))
@@ -512,6 +540,57 @@ class StorageManager:
         self._request_calibration("recovery")
         return False
 
+    def recovery_metadata_target(self, quota, reason, demand):
+        if reason != "metadata_pressure":
+            return quota - 4096
+        with self.metadata_lock:
+            predicted = self._growth_estimate()
+        reserve = max(demand, min(quota // 4, predicted), min(quota // 100, 8 * MIB), 4096)
+        return quota - reserve
+
+    def request_recovery_reclaim(self, job_id, target, quota):
+        with self.inflight_lock:
+            if (self.closed or time.monotonic() < self.recovery_reclaim_due
+                    or (self.recovery_reclaim_task and not self.recovery_reclaim_task.done())):
+                return
+            deadline = time.monotonic() + min(2, self.settings.monitor_segment_seconds)
+            if self.recovery_reclaim_job != job_id:
+                self.recovery_released_bytes = 0
+            self.recovery_reclaim_job = job_id
+            self.recovery_reclaim_due = time.monotonic() + 10
+            self.recovery_reclaim_task = self.urgent_reclaim.submit(
+                self._reclaim_for_recovery, job_id, target, deadline, quota
+            )
+
+    def _reclaim_for_recovery(self, job_id, target, deadline, quota=None):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not self.retirement_lock.acquire(timeout=remaining):
+            return False
+        try:
+            fits = self._expire_packet_metadata(0, deadline, recovery=(job_id, target, quota))
+            if not fits:
+                self.performance.count("recovery", "reclaim_incomplete")
+            return fits
+        finally:
+            self.retirement_lock.release()
+
+    def reset_recovery_reclaim(self, job_id):
+        with self.inflight_lock:
+            if self.recovery_reclaim_job == job_id:
+                self.recovery_reclaim_job = None
+                self.recovery_released_bytes = 0
+
+    def recovery_reclaim_status(self, job_id):
+        with self.inflight_lock:
+            task = self.recovery_reclaim_task
+            if task is None or self.recovery_reclaim_job != job_id:
+                return None
+            state = "running"
+            if task.done():
+                state = "ready" if not task.cancelled() and not task.exception() and task.result() else "incomplete"
+            return {"state": state, "released_bytes": self.recovery_released_bytes,
+                    "next_attempt_at": utc(time.time() + max(0, self.recovery_reclaim_due - time.monotonic()))}
+
     def require_metadata_baseline(self, *, replay=False):
         """Check admission before opening the ring, never wait on an HTTP thread."""
         with self.database.read() as reader:
@@ -554,7 +633,12 @@ class StorageManager:
             return False
         with capacity_phase(phases, "capacity_reclaim_wait"):
             timeout = min(2, self.settings.monitor_segment_seconds)
-            future = self.maintenance_executor.submit(self.expire_metadata, growth, time.monotonic() + timeout)
+            with self.inflight_lock:
+                if self.closed or (self.emergency_task and not self.emergency_task.done()):
+                    return False
+                future = self.emergency_task = self.urgent_reclaim.submit(
+                    self.expire_metadata, growth, time.monotonic() + timeout
+                )
             try:
                 return future.result(timeout=timeout)
             except TimeoutError:
@@ -595,13 +679,27 @@ class StorageManager:
             return None, quota
         # Leave room for a segment while the background worker runs and a
         # second one before it needs to wake again. Limit early retirement.
-        high = quota - min(quota // 4, max(2 * headroom, quota // 100))
-        low = quota - min(quota // 3, max(3 * headroom, quota // 50))
+        high, low = self._watermark_limits(quota, headroom)
         with self.metadata_lock:
             if self.growth_run != run_id:
                 return None, quota
             self.watermark_active = used >= high or (self.watermark_active and used > low)
             return (run_id, low) if self.watermark_active else (None, quota)
+
+    @staticmethod
+    def _watermark_limits(quota, headroom):
+        return (quota - min(quota // 4, max(2 * headroom, quota // 100)),
+                quota - min(quota // 3, max(3 * headroom, quota // 50)))
+
+    def _watermark_status(self, quota):
+        with self.metadata_lock:
+            growth = self._growth_estimate()
+            if not growth:
+                return None
+            recent = sum(self.recent_growth) / len(self.recent_growth) if len(self.recent_growth) >= 8 else 0
+            high, low = self._watermark_limits(quota, growth)
+            return {"high_bytes": high, "low_bytes": low, "growth_bytes": growth,
+                    "estimated_seconds": low * self.settings.monitor_segment_seconds / recent if recent else None}
 
     def check_metadata(self, connection, quota=None):
         if quota is None:
@@ -609,6 +707,12 @@ class StorageManager:
         if not self.metadata_fits(quota, connection):
             from .core.analyzer import AnalysisError
             raise AnalysisError("METADATA_QUOTA_EXCEEDED", "逐包元数据容量不足，请调整配额或清理历史数据后重试")
+
+    @staticmethod
+    def _flow_basis(connection, row):
+        mark, _ = calibration_mark(connection, row)
+        released = connection.execute("SELECT released_bytes FROM storage_l2_deltas WHERE id=1").fetchone()[0]
+        return [*mark, released]
 
     def _sample_layer(self, layer):
         started = time.monotonic()
@@ -618,7 +722,7 @@ class StorageManager:
         with self.scan_lock, self.database.read() as c:
             row = accounting(c)
             measured = time.time()
-            flow_bytes = spans = None
+            flow_bytes = spans = flow_basis = None
             if layer == "l3":
                 exact = self.dbstat_available
                 if exact:
@@ -649,10 +753,11 @@ class StorageManager:
                 if exact and self.dbstat_available:
                     self.performance.count("page", "flow_scans")
                     flow_bytes = table_bytes(c, ("flows",))
+                    flow_basis = self._flow_basis(c, row)
         self.performance.record(layer + "_sample", started)
         return CapacitySample(used, measured, (time.monotonic() - started) * 1000,
                               version(row), exact, row["measured_at"] if layer == "l2" else None,
-                              flow_bytes, spans)
+                              flow_bytes, spans, flow_basis)
 
     def _refresh_capacity(self, generation):
         # Publish each layer immediately. L3 can complete even with no L2 baseline.
@@ -685,8 +790,6 @@ class StorageManager:
                     refresh.refreshing = False
             else:
                 with self.metadata_lock:
-                    if layer == "l2":
-                        self.flow_reclaimed_since_sample = 0
                     refresh.sample = sample
                     refresh.due = time.monotonic() + self.capacity_ttl if self.capacity_generation == generation else 0
                     refresh.error = None
@@ -779,6 +882,7 @@ class StorageManager:
         return {
             "policy": policy.model_dump(),
             "reclamation": self.performance.reclamation(),
+            "watermarks": self._watermark_status(policy.metadata_quota_bytes),
             "usage": {
                 **usage,
                 "metadata_bytes": metadata_bytes,
@@ -1236,6 +1340,9 @@ class StorageManager:
             "created_at": utc(row["created_at"]), "started_at": utc(row["started_at"]),
             "finished_at": utc(row["finished_at"]), "error": row["error"],
             "capacity_safe": None if row["capacity_safe"] is None else bool(row["capacity_safe"]),
+            "cleanup": json.loads(row["result"]) if row["result"] else None,
+            "cancel_requested": bool(row["cancel_requested"]),
+            "targeted_cleanup": row["request"] is not None,
         }
 
     def maintenance_status(self, task_id):
@@ -1245,7 +1352,7 @@ class StorageManager:
             raise APIError(404, "MAINTENANCE_NOT_FOUND", "未找到清理任务，可能已超出任务记录保留范围")
         return self._task_status(row)
 
-    def start_maintenance(self, request_id=None):
+    def start_maintenance(self, request_id=None, preview_id=None):
         task_id = str(request_id or uuid4())
         with self.database.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -1259,10 +1366,23 @@ class StorageManager:
                 if request_id is not None:
                     raise APIError(409, "MAINTENANCE_IN_PROGRESS", "已有存储清理任务正在执行")
                 return self._task_status(active)
+            plan = None
+            if preview_id:
+                with self.inflight_lock:
+                    plan = self.cleanup_previews.get(str(preview_id))
+                if not plan or plan["expires"] <= time.time():
+                    raise APIError(409, "CLEANUP_PREVIEW_EXPIRED", "请重新预览清理影响")
+                stamp = connection.execute("SELECT updated_at FROM storage_policy WHERE id=1").fetchone()[0]
+                if stamp != plan["policy_at"]:
+                    raise APIError(409, "CLEANUP_POLICY_CHANGED", "策略已变化，请重新预览")
+                # Reserve this preview in the durable task for idempotent submission.
+                if connection.execute("SELECT 1 FROM storage_maintenance_tasks WHERE json_extract(request,'$.id')=?",
+                                      (str(preview_id),)).fetchone():
+                    raise APIError(409, "CLEANUP_PREVIEW_USED", "预览已执行，请生成新预览")
             row = connection.execute("""
-                INSERT INTO storage_maintenance_tasks(id,state,phase,created_at)
-                VALUES (?,'queued','queued',?) RETURNING *
-            """, (task_id, time.time())).fetchone()
+                INSERT INTO storage_maintenance_tasks(id,state,phase,created_at,request)
+                VALUES (?,'queued','queued',?,?) RETURNING *
+            """, (task_id, time.time(), json.dumps(plan) if plan else None)).fetchone()
             connection.execute("""
                 DELETE FROM storage_maintenance_tasks WHERE rowid IN (
                     SELECT rowid FROM storage_maintenance_tasks ORDER BY rowid DESC LIMIT -1 OFFSET 64
@@ -1271,8 +1391,130 @@ class StorageManager:
         with self.inflight_lock:
             if self.closed:
                 raise APIError(503, "STORAGE_SHUTTING_DOWN", "存储服务正在关闭")
-            self.maintenance_task = self.maintenance_executor.submit(self._run_maintenance, task_id)
+            self.maintenance_task = self.maintenance_executor.submit(self._run_metadata_cleanup if plan else self._run_maintenance, task_id)
         return self._task_status(row)
+
+    @staticmethod
+    def _cleanup_candidates(plan):
+        condition = ("packet_index_status='ready'" if plan["layer"] == "packets"
+                     else "packet_index_status='unavailable'")
+        return f"""FROM captures WHERE status='completed' AND metadata_available=1 AND {condition}
+                    AND COALESCE(completed_at,created_at)<=? AND packet_index_changed_at<=?"""
+
+    def preview_metadata_cleanup(self, body):
+        now = time.time()
+        plan = {"id": str(uuid4()), "layer": body.layer, "mode": body.mode, "target": body.target_bytes,
+                "cutoff": min(now, body.before.timestamp()) if body.before else now, "preview_at": now - .002, "expires": now + 300}
+        # SQLite packet-state timestamps resolve to milliseconds. Exclude
+        # transitions at the preview boundary so confirmation cannot grow scope.
+        with self.database.read() as c:
+            plan["policy_at"] = c.execute("SELECT updated_at FROM storage_policy WHERE id=1").fetchone()[0]
+            total, oldest, newest = c.execute("SELECT COUNT(*),MIN(start_time),MAX(end_time) "
+                + self._cleanup_candidates(plan), (plan["cutoff"], plan["preview_at"])).fetchone()
+            used = ledger_bytes(c)
+            if used is None:
+                self._request_calibration("manual_cleanup")
+                raise APIError(409, "METADATA_CALIBRATING", "容量校准完成后可预览清理")
+            if body.target_bytes is not None and body.target_bytes >= used:
+                total, oldest, newest = 0, None, None
+            layer_total = c.execute("SELECT COUNT(*) " + self._cleanup_candidates(plan), (now, now)).fetchone()[0]
+        with self.inflight_lock:
+            self.cleanup_previews = {key: value for key, value in self.cleanup_previews.items()
+                                     if value["expires"] > now}
+            if len(self.cleanup_previews) >= 32:
+                self.cleanup_previews.pop(next(iter(self.cleanup_previews)))
+            self.cleanup_previews[plan["id"]] = plan
+        with self.metadata_lock:
+            sample = self.capacity_layers["l2"].sample
+        estimate = None
+        if sample and sample.flow_bytes is not None and layer_total:
+            size = sample.used - sample.flow_bytes if body.layer == "packets" else sample.flow_bytes
+            estimate = max(0, size) * total // layer_total
+        return {"preview_id": plan["id"], "batches": total, "cutoff": utc(plan["cutoff"]),
+                "oldest": utc(oldest), "newest": utc(newest), "used_bytes": used,
+                "estimated_bytes": estimate, "layer": body.layer, "target_bytes": body.target_bytes,
+                "expires_at": utc(plan["expires"])}
+
+    def cancel_metadata_cleanup(self, task_id):
+        with self.database.connect() as c:
+            if not c.execute("""UPDATE storage_maintenance_tasks SET cancel_requested=1
+                WHERE id=? AND request IS NOT NULL AND state IN ('queued','running')""", (str(task_id),)).rowcount:
+                raise APIError(409, "CLEANUP_NOT_ACTIVE", "分层清理任务已经结束或不存在")
+        return self.maintenance_status(task_id)
+
+    def _run_metadata_cleanup(self, task_id, cursor=None):
+        try:
+            self._metadata_cleanup_batch(task_id, cursor)
+        except Exception:
+            logger.exception("Metadata cleanup failed")
+            self._finish_metadata_cleanup(task_id, "error")
+
+    def _finish_metadata_cleanup(self, task_id, outcome):
+        with self.database.connect() as c:
+            used = ledger_bytes(c)
+            c.execute("""UPDATE storage_maintenance_tasks SET state=?,phase='finished',finished_at=?,
+                result=json_set(COALESCE(result,'{"removed":0,"skipped":0,"released_bytes":0}'),'$.outcome',?,'$.used_bytes',?)
+                WHERE id=?""", ({"error": "failed", "interrupted": "interrupted"}.get(outcome, "completed"), time.time(), outcome, used, task_id))
+
+    def _metadata_cleanup_batch(self, task_id, cursor):
+        if cursor is None:
+            with self.database.connect() as c:
+                c.execute("""UPDATE storage_maintenance_tasks SET state='running',phase='metadata_cleanup',
+                    started_at=?,result='{"removed":0,"skipped":0,"released_bytes":0}'
+                    WHERE id=? AND state='queued'""", (time.time(), task_id))
+        with self.database.read() as c:
+            task = c.execute("SELECT * FROM storage_maintenance_tasks WHERE id=?", (task_id,)).fetchone()
+            plan = json.loads(task["request"])
+            stamp = c.execute("SELECT updated_at FROM storage_policy WHERE id=1").fetchone()[0]
+            used = ledger_bytes(c)
+            if task["cancel_requested"]:
+                outcome = "cancelled"
+            elif stamp != plan["policy_at"]:
+                outcome = "policy_changed"
+            elif used is None:
+                outcome = "ledger_unknown"
+            elif plan["target"] is not None and used <= plan["target"]:
+                outcome = "target_reached"
+            else:
+                outcome = None
+            if not outcome:
+                stamp_expr = "COALESCE(completed_at,created_at)"
+                after = f" AND ({stamp_expr},id)>(?,?)" if cursor else ""
+                candidates = c.execute(f"SELECT {stamp_expr},id " + self._cleanup_candidates(plan)
+                    + f"{after} ORDER BY 1,2 LIMIT 8", (plan["cutoff"], plan["preview_at"], *(cursor or ()))).fetchall()
+        if outcome:
+            self._finish_metadata_cleanup(task_id, outcome)
+            return
+        if not candidates:
+            result = json.loads(task["result"])
+            self._finish_metadata_cleanup(task_id, "partial" if plan["target"] is not None or result["skipped"] else "completed")
+            return
+        skipped = 0
+        for stamp, cid in candidates:
+            amount = self._retire_packet_metadata(
+                cid, plan["policy_at"], plan["cutoff"], "metadata_manual", plan["target"], None,
+                plan["layer"], 0, deadline=time.monotonic() + .75, manual_task=(task_id, plan["preview_at"]),
+            )
+            if amount is None:
+                with self.database.read() as c:
+                    used = ledger_bytes(c)
+                if plan["target"] is not None and used is not None and used <= plan["target"]:
+                    break
+                skipped += 1
+        if skipped:
+            with self.database.connect() as c:
+                c.execute("""UPDATE storage_maintenance_tasks SET result=json_set(result,
+                    '$.skipped',json_extract(result,'$.skipped')+?) WHERE id=?""", (skipped, task_id))
+        with self.inflight_lock:
+            closed = self.closed
+            if not closed:
+                # Queue one bounded chunk at a time so publication and recovery
+                # can use the writer between chunks.
+                self.maintenance_task = self.maintenance_executor.submit(
+                    self._run_metadata_cleanup, task_id, tuple(candidates[-1])
+                )
+        if closed:
+            self._finish_metadata_cleanup(task_id, "interrupted")
 
     def _run_maintenance(self, task_id):
         with self.database.connect() as connection:
@@ -1372,21 +1614,27 @@ class StorageManager:
             limit = self.policy(reader).metadata_quota_bytes - reserve_bytes
             unknown = ledger_bytes(reader) is None and active_page_bytes(reader) > limit
         if unknown and limit > 0:
-            if reserve_bytes:
+            if reserve_bytes and deadline is None:
                 self._balance("precheck")
             else:
                 self._request_calibration("maintenance")
         # The lock only serializes retirement. In particular it does not
         # cover the potentially long, single-flight read above.
         acquired = time.monotonic()
-        with self.retirement_lock:
+        wait = max(0, deadline - acquired) if deadline is not None else -1
+        if not self.retirement_lock.acquire(timeout=wait):
+            self.performance.count("reclaim", "retirement_busy")
+            return False
+        try:
             self.performance.record("retirement_lock_wait", acquired)
             fits = self._expire_packet_metadata(reserve_bytes, deadline)
+        finally:
+            self.retirement_lock.release()
         if not reserve_bytes:
             self._expire_rollups()
         return fits
 
-    def _expire_packet_metadata(self, reserve_bytes, deadline=None):
+    def _expire_packet_metadata(self, reserve_bytes, deadline=None, *, recovery=None):
         now = time.time()
         with self.database.read() as reader:
             policy = self.policy(reader)
@@ -1396,9 +1644,17 @@ class StorageManager:
                 return False
             policy_at = reader.execute("SELECT updated_at FROM storage_policy WHERE id=1").fetchone()[0]
             balance = accounting(reader)
+            flow_basis = self._flow_basis(reader, balance)
             used = balance["balance"]
             forecast_run = None
-            if not reserve_bytes and balance["exact"] and used is not None and used <= limit:
+            if recovery:
+                if (not balance["exact"] or used is None or recovery[1] <= 0
+                        or recovery[2] not in (None, policy.metadata_quota_bytes)):
+                    return False
+                if used <= recovery[1]:
+                    return True
+                limit = min(limit, recovery[1])
+            if not (reserve_bytes or recovery) and balance["exact"] and used is not None and used <= limit:
                 forecast_run, limit = self._watermark(reader, used, limit)
             if used is None and active_page_bytes(reader) <= limit:
                 used = 0  # Sufficient for the threshold comparison only.
@@ -1427,10 +1683,15 @@ class StorageManager:
             candidates.sort(key=lambda item: (not item[2], item[1] == "flows", item[0]["expiry_base"]))
         with self.metadata_lock:
             sample = self.capacity_layers["l2"].sample
-            flow_bytes = (sample.flow_bytes if sample and sample.version[0] == balance["ddl"]
-                          and time.time() - sample.measured_at <= 2 * self.capacity_ttl else None)
-            if flow_bytes is not None:
-                flow_bytes = max(0, flow_bytes - self.flow_reclaimed_since_sample)
+            flow_bytes = None
+            if (sample and sample.flow_bytes is not None and sample.flow_basis
+                    and sample.flow_basis[:2] == flow_basis[:2]
+                    and sample.flow_basis[2] <= flow_basis[2]
+                    and time.time() - sample.measured_at <= 2 * self.capacity_ttl):
+                # Treat every released L2 page as a possible flow page.
+                # Concurrent deletions between measurement and publication
+                # are charged using the measurement snapshot's counter.
+                flow_bytes = max(0, sample.flow_bytes - (flow_basis[2] - sample.flow_basis[2]))
         flow_target = policy.metadata_quota_bytes * policy.flow_soft_quota_percent // 100
         if pressure and flow_bytes is not None and flow_bytes > flow_target:
             # Flow-only captures can release borrowed space without removing
@@ -1448,22 +1709,28 @@ class StorageManager:
             if not expired and not pressure:
                 break
             started = time.monotonic()
-            reason = "metadata_watermark" if forecast_run else "metadata_quota"
+            reason = "metadata_recovery" if recovery else "metadata_watermark" if forecast_run else "metadata_quota"
             amount = self._retire_packet_metadata(
                 capture["id"], policy_at, (cutoff if layer == "packets" else flow_cutoff) if expired else now,
-                "metadata_retention" if expired else reason, limit, forecast_run, layer, flow_cutoff,
+                reason if recovery else "metadata_retention" if expired else reason, limit, forecast_run, layer, flow_cutoff,
+                deadline=deadline, recovery_job=recovery[0] if recovery else None,
+                flow_preference=(sample, flow_target) if index and layer == "flows" else None,
             )
             if amount is None:
+                if index and layer == "flows":
+                    preferred = 0
                 continue
             self.performance.record("capacity_reclaim_delete", started)
             self.performance.count("reclaim", "elapsed_seconds", time.monotonic() - started)
             if layer == "flows":
                 preferred -= amount
-                with self.metadata_lock:
-                    if self.capacity_layers["l2"].sample is sample:
-                        self.flow_reclaimed_since_sample += amount
             self.performance.count("reclaim", "batches")
             self.performance.count("reclaim", "released_bytes", amount)
+            if recovery:
+                self.performance.count("recovery", "released_bytes", amount)
+                with self.inflight_lock:
+                    if self.recovery_reclaim_job == recovery[0]:
+                        self.recovery_released_bytes += amount
             if forecast_run and not expired:
                 self.performance.count("watermark", "batches")
                 self.performance.count("watermark", "released_bytes", amount)
@@ -1478,26 +1745,58 @@ class StorageManager:
                 pressure = used > limit
         return used is not None and used <= limit
 
-    def _retire_packet_metadata(self, capture_id, policy_at, cutoff, reason, limit, forecast_run, layer, flow_cutoff):
-        with self.database.raw_lock:
+    @contextmanager
+    def _retirement_writer(self, deadline):
+        wait = max(0, deadline - time.monotonic()) if deadline is not None else None
+        with self.database.connect(write_timeout=wait) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            if deadline is not None:
+                connection.set_progress_handler(lambda: time.monotonic() >= deadline, 2000)
+            try:
+                yield connection
+            finally:
+                if deadline is not None:
+                    connection.set_progress_handler(None, 0)
+
+    def _retire_packet_metadata(self, capture_id, policy_at, cutoff, reason, limit, forecast_run, layer, flow_cutoff,
+                                *, deadline=None, recovery_job=None, manual_task=None, flow_preference=None):
+        wait = max(0, deadline - time.monotonic()) if deadline is not None else -1
+        if not self.database.raw_lock.acquire(timeout=wait):
+            return None
+        try:
             if self.database.raw_readers.get(capture_id):
                 return None
-            with self.database.connect() as connection:
-                connection.execute("BEGIN IMMEDIATE")
-                before = ledger_bytes(connection)
-                if reason != "metadata_retention" and (before is None or before <= limit):
+            with self._retirement_writer(deadline) as connection:
+                balance = accounting(connection)
+                before = balance["balance"]
+                if flow_preference:
+                    sample, target = flow_preference
+                    current_basis = self._flow_basis(connection, balance)
+                    if (sample.flow_basis[:2] != current_basis[:2]
+                            or sample.flow_bytes - (current_basis[2] - sample.flow_basis[2]) <= target):
+                        return None
+                if manual_task and not connection.execute("""SELECT 1 FROM storage_maintenance_tasks
+                    WHERE id=? AND state='running' AND cancel_requested=0""", (manual_task[0],)).fetchone():
+                    return None
+                if recovery_job and not connection.execute("""SELECT 1 FROM monitor_jobs
+                    WHERE id=? AND status='paused' AND pause_reason='metadata_pressure'
+                    AND json_extract(recovery_policy,'$.on_pressure')=1""", (recovery_job,)).fetchone():
+                    return None
+                if reason != "metadata_retention" and (before is None or (limit is not None and before <= limit)):
                     return None
                 if reason == "metadata_watermark" and not self._running(connection, forecast_run):
                     return None
                 current = connection.execute("""
-                    SELECT packet_index_status,COALESCE(completed_at,created_at) AS stamp
+                    SELECT packet_index_status,packet_index_changed_at,COALESCE(completed_at,created_at) AS stamp
                     FROM captures WHERE id=? AND status='completed' AND metadata_available=1
                     AND packet_index_status!='indexing' AND COALESCE(completed_at,created_at)<=?
                     AND (SELECT updated_at FROM storage_policy WHERE id=1)=?
                 """, (capture_id, cutoff, policy_at)).fetchone()
                 if not current or (current["packet_index_status"] == "unavailable") != (layer == "flows"):
                     return None
-                remove_flows = layer == "flows" or current["stamp"] <= flow_cutoff
+                if manual_task and current["packet_index_changed_at"] > manual_task[1]:
+                    return None
+                remove_flows = layer == "flows" or (not manual_task and current["stamp"] <= flow_cutoff)
                 if layer == "packets":
                     with metadata_write(connection):
                         delete_packets(connection, capture_id)
@@ -1509,6 +1808,8 @@ class StorageManager:
                     # Fail closed even on inconsistent legacy cross-capture references.
                     if connection.execute("""SELECT 1 FROM flows f JOIN packets p ON p.flow_id=f.id
                         WHERE f.capture_id=? LIMIT 1""", (capture_id,)).fetchone():
+                        if manual_task:
+                            return None
                         raise RuntimeError("会话仍有逐包引用，拒绝级联删除")
                     with metadata_write(connection):
                         connection.execute("DELETE FROM flows WHERE capture_id=?", (capture_id,))
@@ -1522,7 +1823,20 @@ class StorageManager:
                     INSERT INTO storage_events (capture_id,layer,reason,byte_count,message,created_at)
                     VALUES (?,?,?,?,?,?)
                 """, (capture_id, event_layer, reason, released, message, time.time()))
+                if manual_task:
+                    connection.execute("""UPDATE storage_maintenance_tasks SET result=json_set(result,
+                        '$.released_bytes',json_extract(result,'$.released_bytes')+?,
+                        '$.removed',json_extract(result,'$.removed')+1) WHERE id=?""", (released, manual_task[0]))
                 return released
+        except sqlite3.OperationalError as error:
+            from .sqlite_writer import busy
+            interrupted = getattr(error, "sqlite_errorcode", None) == getattr(sqlite3, "SQLITE_INTERRUPT", 9) or str(error) == "interrupted"
+            if deadline is None or not (busy(error) or interrupted):
+                raise
+            self.performance.count("reclaim", "deadline" if interrupted else "writer_busy")
+            return None
+        finally:
+            self.database.raw_lock.release()
 
     def _expire_rollups(self):
         now = time.time()
@@ -1581,6 +1895,7 @@ class StorageManager:
         with self.inflight_lock, self.metadata_lock:
             self.closed = True
         self.maintenance_executor.shutdown(wait=True)
+        self.urgent_reclaim.shutdown(wait=True)
         self.capacity_executor.shutdown(wait=True)
         self.metadata_executor.shutdown(wait=True)
         self.executor.shutdown(wait=True)

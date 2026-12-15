@@ -561,6 +561,9 @@ class Database:
                     "resume_attempts": "INTEGER NOT NULL DEFAULT 0",
                     "next_resume_at": "REAL",
                     "healthy_checks": "INTEGER NOT NULL DEFAULT 0",
+                    "metadata_required_bytes": "INTEGER NOT NULL DEFAULT 0",
+                    "recovery_blocker": "TEXT",
+                    "recovery_metadata_target": "INTEGER",
                     "epoch_started_at": "REAL",
                     "data_version": "INTEGER NOT NULL DEFAULT 0",
                     "lost_segments": "INTEGER NOT NULL DEFAULT 0",
@@ -574,8 +577,9 @@ class Database:
                     "coverage_source": "TEXT",
                     "retention_mask": "INTEGER NOT NULL DEFAULT 0",
                 },
-                "captures": {"retention_mask": "INTEGER NOT NULL DEFAULT 0"},
+                "captures": {"retention_mask": "INTEGER NOT NULL DEFAULT 0", "packet_index_changed_at": "REAL NOT NULL DEFAULT 0"},
                 "storage_operations": {"snaplen": "INTEGER"},
+                "storage_maintenance_tasks": {"request": "TEXT", "result": "TEXT", "cancel_requested": "INTEGER NOT NULL DEFAULT 0"},
             }.items():
                 existing = {
                     r["name"] for r in connection.execute(f"PRAGMA table_info({table})")
@@ -592,6 +596,15 @@ class Database:
                     "INSERT OR IGNORE INTO monitor_statistics SELECT DISTINCT segment_id,interval_seconds FROM monitor_buckets"
                 )
             connection.executescript(STORAGE_INDEXES)
+            connection.execute("""
+                CREATE TRIGGER IF NOT EXISTS captures_packet_index_changed
+                AFTER UPDATE OF packet_index_status ON captures
+                WHEN old.packet_index_status IS NOT new.packet_index_status
+                BEGIN
+                    UPDATE captures SET packet_index_changed_at=(julianday('now')-2440587.5)*86400.0
+                    WHERE id=new.id;
+                END
+            """)
             for table, total, column in (
                 ("storage_assets", "assets", "size"),
                 ("storage_reservations", "reservations", "bytes"),

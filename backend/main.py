@@ -51,7 +51,7 @@ from .service import ImportService, recover_orphan_files
 from .removal import CaptureReadLease, create_removal_router, recover_removals
 from .exports import create_export_router
 from .insights import create_insights_router
-from .storage import StorageMaintenanceRequest, StorageManager, StoragePolicyUpdate
+from .storage import MetadataCleanup, StorageMaintenanceRequest, StorageManager, StoragePolicyUpdate
 from .monitor import MonitorService, create_monitor_router
 from .enrollment import create_enrollment_router
 from .panel_auth import PanelAuthorization, create_auth_router, initialize_admin
@@ -393,7 +393,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/v1/storage/maintenance", status_code=202, tags=["存储策略"])
     def storage_cleanup(body: StorageMaintenanceRequest | None = None):
-        return app.state.storage.start_maintenance(body.request_id if body else None)
+        return app.state.storage.start_maintenance(body.request_id, body.preview_id) if body else app.state.storage.start_maintenance()
+
+    @app.post("/api/v1/storage/metadata/preview", tags=["存储策略"])
+    def storage_metadata_preview(body: MetadataCleanup):
+        return app.state.storage.preview_metadata_cleanup(body)
+
+    @app.post("/api/v1/storage/maintenance/{task_id}/cancel", tags=["存储策略"])
+    def storage_metadata_cancel(task_id: UUID):
+        return app.state.storage.cancel_metadata_cleanup(task_id)
 
     @app.get("/api/v1/storage/maintenance/{task_id}", tags=["存储策略"])
     def storage_maintenance_status(task_id: UUID):
