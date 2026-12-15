@@ -172,6 +172,8 @@ def test_legacy_database_upgrade_backfills_without_changing_flows(settings, base
         connection.execute("DROP INDEX IF EXISTS captures_retire_packets")
         connection.execute("DROP INDEX IF EXISTS captures_retire_flows")
         connection.execute("DROP TRIGGER IF EXISTS monitor_capture_revision")
+        connection.execute("DROP TRIGGER IF EXISTS captures_packet_index_changed")
+        connection.execute("ALTER TABLE captures DROP COLUMN packet_index_changed_at")
         connection.execute("DROP TABLE packets")
         connection.execute("ALTER TABLE captures DROP COLUMN packet_index_status")
         connection.execute("ALTER TABLE captures DROP COLUMN packet_index_error")
