@@ -7,6 +7,7 @@ from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
 
 from .http_utils import utc
+from .local_addresses import direction_statistics
 from .models import HistoryPage
 from .query_order import HISTORY_SORT, order_sql, sort_echo
 
@@ -20,6 +21,9 @@ def capture_summary(row, removal_mode=None):
         "source_label": row["source_label"],
         "interface": row["interface"],
         "local_ips": json.loads(row["local_ips"]),
+        "local_ip_status": json.loads(row["local_ip_status"]) if row["local_ip_status"] else None,
+        "direction_statistics": direction_statistics(row["unknown_packet_count"], row["unknown_byte_count"],
+                                                     row["total_packet_count"], row["total_byte_count"]),
         "file_size": row["file_size"],
         "raw_available": row["raw_path"] is not None and removal_mode is None,
         "status": row["status"],

@@ -72,9 +72,11 @@ def summarize_segment(service, capture_id, raw_path, local_ips, phases, mode):
                       ((capture_id, second, direction, *counts) for (second, direction), counts in result.buckets.items()))
         c.execute("""UPDATE captures SET status='completed',completed_at=?,start_time=?,end_time=?,
                      flow_count=0,total_packet_count=?,analyzed_packet_count=?,total_byte_count=?,analyzed_byte_count=?,
-                     processed_packets=?,packet_index_status='unavailable',metadata_available=0 WHERE id=?""",
+                     processed_packets=?,packet_index_status='unavailable',metadata_available=0,
+                     unknown_packet_count=?,unknown_byte_count=? WHERE id=?""",
                   (stamp, result.start_time, result.end_time, result.total_packets, result.analyzed_packets,
-                   result.total_bytes, result.analyzed_bytes, result.total_packets, capture_id))
+                   result.total_bytes, result.analyzed_bytes, result.total_packets,
+                   result.total_packets - result.directed_packets, result.total_bytes - result.directed_bytes, capture_id))
         seq = c.execute("INSERT INTO monitor_summary_samples(segment_id,monitor_id,recorded_at,payload) VALUES (?,?,?,?)",
                         (segment[0], segment[1], stamp, payload)).lastrowid
         c.execute("DELETE FROM monitor_summary_samples WHERE id<=?", (seq - MAX_SAMPLES,))

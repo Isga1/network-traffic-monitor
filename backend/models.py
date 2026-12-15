@@ -57,6 +57,8 @@ class CaptureSummary(BaseModel):
     source_label: str
     interface: str | None
     local_ips: list[str]
+    local_ip_status: dict | None = None
+    direction_statistics: dict | None = None
     file_size: int
     raw_available: bool
     removal_pending: bool = False

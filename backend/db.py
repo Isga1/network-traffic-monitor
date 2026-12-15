@@ -578,7 +578,13 @@ class Database:
                     "installation_status": "TEXT",
                 },
                 "enrollment_tokens": {"transport": "TEXT NOT NULL DEFAULT 'http'", "local_only": "INTEGER NOT NULL DEFAULT 0"},
+                "capture_jobs": {"local_ip_status": "TEXT"},
                 "monitor_jobs": {
+                    "local_ip_status": "TEXT",
+                    "direction_packet_count": "INTEGER NOT NULL DEFAULT 0",
+                    "direction_byte_count": "INTEGER NOT NULL DEFAULT 0",
+                    "unknown_packet_count": "INTEGER NOT NULL DEFAULT 0",
+                    "unknown_byte_count": "INTEGER NOT NULL DEFAULT 0",
                     "recovery_policy": "TEXT NOT NULL DEFAULT '{}'",
                     "resume_attempts": "INTEGER NOT NULL DEFAULT 0",
                     "next_resume_at": "REAL",
@@ -596,6 +602,8 @@ class Database:
                     "queue_pauses": "INTEGER NOT NULL DEFAULT 0",
                 },
                 "monitor_segments": {
+                    "local_ips": "TEXT",
+                    "local_ip_status": "TEXT",
                     "analysis_mode": "TEXT",
                     "analysis_reason": "TEXT",
                     "capture_run_id": "TEXT REFERENCES monitor_capture_runs(id)",
@@ -604,7 +612,13 @@ class Database:
                     "coverage_source": "TEXT",
                     "retention_mask": "INTEGER NOT NULL DEFAULT 0",
                 },
-                "captures": {"retention_mask": "INTEGER NOT NULL DEFAULT 0", "packet_index_changed_at": "REAL NOT NULL DEFAULT 0"},
+                "captures": {
+                    "retention_mask": "INTEGER NOT NULL DEFAULT 0",
+                    "packet_index_changed_at": "REAL NOT NULL DEFAULT 0",
+                    "local_ip_status": "TEXT",
+                    "unknown_packet_count": "INTEGER",
+                    "unknown_byte_count": "INTEGER",
+                },
                 "storage_operations": {"snaplen": "INTEGER"},
                 "storage_maintenance_tasks": {"request": "TEXT", "result": "TEXT", "cancel_requested": "INTEGER NOT NULL DEFAULT 0"},
             }.items():

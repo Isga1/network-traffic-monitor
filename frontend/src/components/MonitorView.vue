@@ -13,6 +13,9 @@ import {
 } from "../api";
 import LiveTrafficChart from "./LiveTrafficChart.vue";
 import TrafficChart from "./TrafficChart.vue";
+import LocalIpPicker from "./LocalIpPicker.vue";
+import { localIpPayload, localIpReason, unknownDirection, type LocalIpMode, type LocalIpStatus,
+  type DirectionStatistics } from "../local-addresses";
 function capacityCount(counters: Record<string, number>, suffix: string) {
   return Object.entries(counters).reduce((total, [key, value]) =>
     key.endsWith("." + suffix) ? total + value : total, 0);
@@ -39,6 +42,9 @@ interface Timing {
 }
 interface Job {
   data_version?: number;
+  local_ips: string[];
+  local_ip_status?: LocalIpStatus | null;
+  direction_statistics?: DirectionStatistics | null;
   adaptive_summary?: boolean;
   analysis_mode?: string;
   analysis_reason?: string | null;
@@ -108,6 +114,9 @@ interface Job {
   }[];
 }
 interface Segment {
+  local_ips?: string[] | null;
+  local_ip_status?: LocalIpStatus | null;
+  direction_statistics?: DirectionStatistics | null;
   analysis_mode?: string;
   analysis_reason?: string | null;
   coverage_start?: number | null;
@@ -199,6 +208,8 @@ const form = reactive({
   recover_on_pressure: false,
   adaptive_summary: true,
 });
+const ipMode = ref<LocalIpMode>("auto");
+const selectedInterface = computed(() => options.value?.items.find((item) => item.name === form.interface));
 const active = computed(() =>
   jobs.value.some((j) =>
     ["queued", "running", "paused", "stopping"].includes(j.status),
@@ -317,7 +328,7 @@ async function start() {
       request_id: crypto.randomUUID(),
       ...settings,
       ...(options.value?.adaptive_summary ? { adaptive_summary } : {}),
-      local_ips: form.local_ips.split(/[,，\s]+/).filter(Boolean),
+      local_ips: localIpPayload(ipMode.value, form.local_ips),
     };
     const data = await request<Job>(props.apiPrefix + "/monitor/jobs", {
       method: "POST",
@@ -392,7 +403,6 @@ onMounted(async () => {
     counterInterface.value = form.interface;
     if (options.value.adaptive_summary) counterTimer = setInterval(() => void refreshCounters(), 5000);
     form.profile = options.value.profiles[0]?.name || "all";
-    form.local_ips = options.value.items[0]?.addresses.join(", ") || "";
   } catch (e) {
     error.value = e instanceof Error ? e.message : "无法读取网卡";
   }
@@ -454,12 +464,9 @@ onUnmounted(() => {
           </option>
         </select></label
       >
+      <LocalIpPicker v-model="form.local_ips" v-model:mode="ipMode"
+        :selected-interface="selectedInterface" :disabled="active" />
       <label
-        >本地 IP<input
-          v-model="form.local_ips"
-          aria-label="监控本地 IP"
-          :disabled="active" /></label
-      ><label
         >来源名称<input
           v-model="form.source_label"
           aria-label="监控来源名称"
@@ -533,6 +540,18 @@ onUnmounted(() => {
         <template v-if="job.adaptive?.retry_seconds"> · {{ job.adaptive.retry_seconds }} 秒后允许再次试探</template>
         <template v-if="job.analysis_mode !== 'detail'"> · 摘要继续执行包速率和字节速率阈值规则。依赖逐包顺序和会话证据的异常规则在摘要区间不可评估。</template>
         <template v-if="job.status === 'paused'"> · 当前抓包暂停，基础趋势可查看独立网卡计数。</template>
+      </p>
+      <p v-if="job.local_ip_status || job.local_ips?.length" class="muted">
+        本机 IP（{{ job.local_ip_status?.mode === "auto" ? "自动识别" : job.local_ip_status?.mode === "manual" ? "手动指定" : "任务记录" }}）
+        {{ job.local_ips?.join("、") || localIpReason(job.local_ip_status?.reason) }}
+        <template v-if="job.local_ip_status?.message"> · {{ job.local_ip_status.message }}</template>
+      </p>
+      <p v-if="unknownDirection(job.direction_statistics)" class="muted">
+        {{ unknownDirection(job.direction_statistics) }}
+        <template v-if="job.direction_statistics && job.direction_statistics.accounted_packets < job.processed_packets">
+          · 已记录方向统计的 {{ job.direction_statistics.accounted_packets }} 个报文
+        </template>
+        <template v-else> · 任务累计</template>
       </p>
       <div class="iteration-toolbar" aria-label="自动恢复策略">
         <label
@@ -766,6 +785,7 @@ onUnmounted(() => {
               <th>状态</th>
               <th>包数</th>
               <th>原始帧字节</th>
+              <th>本机 IP 快照</th>
               <th>结果</th>
             </tr>
           </thead>
@@ -790,6 +810,11 @@ onUnmounted(() => {
               </td>
               <td>{{ segment.packet_count }}</td>
               <td>{{ bytes(segment.byte_count) }}</td>
+              <td>
+                {{ segment.local_ips?.join("、") || localIpReason(segment.local_ip_status?.reason) || "—" }}
+                <small v-if="segment.local_ip_status?.message">{{ segment.local_ip_status.message }}</small>
+                <small v-if="unknownDirection(segment.direction_statistics)">{{ unknownDirection(segment.direction_statistics) }}</small>
+              </td>
               <td>
                 <button
                   v-if="segment.capture_id && segment.status === 'completed' && (!segment.analysis_mode || segment.analysis_mode === 'detail')"

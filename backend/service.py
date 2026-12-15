@@ -217,10 +217,13 @@ class ImportService:
                     connection.execute(
                         "UPDATE captures SET status='completed',completed_at=?,start_time=?,end_time=?,"
                         "total_packet_count=?,analyzed_packet_count=?,total_byte_count=?,analyzed_byte_count=?,"
-                        "flow_count=?,processed_packets=?,packet_index_status='ready',metadata_available=1,tool_statistics=? WHERE id=?",
+                        "flow_count=?,processed_packets=?,packet_index_status='ready',metadata_available=1,tool_statistics=?,"
+                        "unknown_packet_count=?,unknown_byte_count=? WHERE id=?",
                         (time.time(), analysis.start_time, analysis.end_time, analysis.total_packets,
                          analysis.analyzed_packets, analysis.total_bytes, analysis.analyzed_bytes,
-                         len(analysis.flows), analysis.total_packets, statistics, capture_id),
+                         len(analysis.flows), analysis.total_packets, statistics,
+                         analysis.total_packets - analysis.directed_packets,
+                         analysis.total_bytes - analysis.directed_bytes, capture_id),
                     )
                     evaluate_capture(connection, capture_id)
                     save_insights(connection, capture_id, insights)

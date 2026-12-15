@@ -58,6 +58,7 @@ test("P2.1 实时累计、暂停恢复及节点切换隔离", async ({ page }) =
   const a = "a0000000-0000-4000-8000-000000000001",
     b = "b0000000-0000-4000-8000-000000000002";
   const jobId = "c0000000-0000-4000-8000-000000000003";
+  let submittedIps: unknown;
   let started = false,
     state = "running",
     starts = 1,
@@ -120,12 +121,14 @@ test("P2.1 实时累计、暂停恢复及节点切换隔离", async ({ page }) =
         json: {
           items: [
             { name: "lo", description: "Loopback", addresses: ["127.0.0.1"] },
+            { name: "eth0", description: "Ethernet", addresses: ["192.0.2.10", "2001:db8::10"] },
           ],
           profiles: [{ name: "all", filter: "" }],
           limits: { duration_seconds: 60, max_bytes: 2097152 },
         },
       });
     if (path.endsWith("/monitor/jobs") && route.request().method() === "POST") {
+      submittedIps = route.request().postDataJSON().local_ips;
       started = true;
       return route.fulfill({ status: 202, json: job(node) });
     }
@@ -195,7 +198,20 @@ test("P2.1 实时累计、暂停恢复及节点切换隔离", async ({ page }) =
   await page.goto("/");
   await page.getByRole("button", { name: "持续监控", exact: true }).click();
   await page.getByLabel("数据来源", { exact: true }).selectOption(a);
+  const ipMode = page.getByLabel("本机 IP 模式", { exact: true });
+  const nic = page.getByLabel("监控网卡", { exact: true });
+  await expect(page.getByText("127.0.0.1", { exact: true })).toBeVisible();
+  await nic.selectOption("eth0");
+  await expect(page.getByText("192.0.2.10、2001:db8::10", { exact: true })).toBeVisible();
+  await ipMode.selectOption("manual");
+  const manualIps = page.getByLabel("本机 IP", { exact: true });
+  await manualIps.fill("198.51.100.12");
+  await nic.selectOption("lo");
+  await expect(manualIps).toHaveValue("198.51.100.12");
+  await ipMode.selectOption("auto");
+  await expect(page.getByText("127.0.0.1", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "启动持续监控", exact: true }).click();
+  await expect.poll(() => submittedIps).toBeNull();
   await expect(page.locator(".iteration-stats").first()).toContainText("10 包");
   await expect(page.locator(".live-chart svg")).toBeVisible();
   await page.getByRole("button", { name: "刷新监控", exact: true }).click();

@@ -52,7 +52,7 @@ class MonitorScope:
                     (c.raw_path IS NULL AND EXISTS(SELECT 1 FROM storage_events e
                          WHERE e.reason='missing_file' AND e.capture_id=c.id)) AS raw_missing,
                     s.packet_count,s.byte_count,c.raw_path,c.raw_layer,c.metadata_available,c.packet_index_status,
-                    c.total_packet_count,c.analyzed_packet_count,c.local_ips,
+                    c.total_packet_count,c.analyzed_packet_count,COALESCE(s.local_ips,c.local_ips) AS local_ips,
                     (SELECT GROUP_CONCAT(interval_seconds) FROM monitor_statistics m WHERE m.segment_id=s.id) AS grains
                    FROM monitor_segments s LEFT JOIN captures c ON c.id=s.capture_id WHERE """
                 + " AND ".join(filters),
@@ -362,15 +362,15 @@ def create_workspace_router(app):
             extra = window.retained("insights", filters)
             def eligible(row):
                 return metadata_ready(row) or row["capture_id"] in extra
-            retained = min((s for s in selected.segments if eligible(s)), key=lambda row: row["sequence"], default=None)
-            if selected.segments and retained is None:
+            has_evidence = any(eligible(s) for s in selected.segments)
+            if selected.segments and not has_evidence:
                 raise APIError(
                     410, "INSIGHTS_FILTER_UNAVAILABLE",
                     "该范围的包元数据已不可用；请查看仍保留的聚合粒度或其他时间范围",
                 )
             evidence = participation(selected, "insights", eligible)
             compiled = window.filters(filters)
-            local_ips = window.local_ips if extra else json.loads((retained or selected.job)["local_ips"])
+            local_ips = window.local_ips
             key = window.key("insights_page", window.filter_values(filters), tuple(local_ips), metric, top_n)
             if (cached := window.cache.get(key, selected.timing)) is not None:
                 return {**cached, "participation": evidence, "coverage": selected.coverage()}
@@ -403,7 +403,7 @@ def create_workspace_router(app):
                     "remote_hosts_remainder": remainder(result["remote_hosts"], hosts),
                     "remote_ports_remainder": remainder(result["remote_ports"], ports),
                 }
-                if retained is not None:
+                if has_evidence:
                     response["population"] = "all_captured_frames"
             return {**window.cache.put(key, response), "participation": evidence, "coverage": selected.coverage()}
 

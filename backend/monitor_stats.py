@@ -5,7 +5,7 @@ import json
 import math
 from collections import defaultdict
 
-from .http_utils import APIError, ip_condition, utc
+from .http_utils import APIError, ip_condition, normalize_ip, utc
 from .packet_api import packet_summary
 
 
@@ -49,7 +49,9 @@ class Window:
         self.compact = scope.db.compact
         self.timing, self.cache = scope.timing, scope.db.analysis_cache
         self.low, self.high = scope.low, scope.high
-        self.local_ips = json.loads(scope.job["local_ips"])
+        snapshots = {row["local_ips"] for row in scope.segments if row["local_ips"] is not None}
+        self.local_ips = sorted({address for snapshot in snapshots for address in json.loads(snapshot)})
+        self.multiple_local_snapshots = len(snapshots) > 1
         self.whole, self.edges, self.captures = [], [], {}
         self.spans = {}
         filters = ["monitor_id=?", "status='completed'", "metadata_available=1", "packet_index_status='ready'",
@@ -98,10 +100,7 @@ class Window:
             cid = row["capture_id"]
             if not cid or row["packet_index_status"] == "ready" or not whole_capture(row, self.low, self.high):
                 continue
-            if kind == "insights":
-                if not row["local_ips"] or set(json.loads(row["local_ips"])) != set(self.local_ips):
-                    continue
-            elif not row["metadata_available"]:
+            if kind != "insights" and not row["metadata_available"]:
                 continue
             elif kind == "ips" and row["total_packet_count"] != row["analyzed_packet_count"]:
                 # Unclassified frames cannot be reconstructed from the five-tuples.
@@ -132,7 +131,7 @@ class Window:
         # The cache belongs to the node database. Remote annotations are added
         # after reading its results, using the requesting Panel's address book.
         return (self.scope.job_id, self.low, self.high, self.version, self.scope.retention_version,
-                self.scope.job["local_ips"], resource, filters)
+                tuple(self.local_ips), resource, filters)
 
     def filter_values(self, filters):
         return tuple(filters.get(key) or "" for key in (*FILTER_FIELDS, "ip_side"))
@@ -197,7 +196,12 @@ class Window:
         clauses, args, flow_clauses, flow_args = [], [], [], []
         use_flows = True
         ip, port, protocol, direction, flow_id, side = self.filter_values(filters)
-        if ip:
+        if ip and side == "remote" and self.multiple_local_snapshots:
+            address = normalize_ip(ip)
+            clauses.append("((source_ip=? AND direction='inbound') OR (destination_ip=? AND direction='outbound'))")
+            args.extend((address, address))
+            use_flows = False
+        elif ip:
             clause, params = ip_condition(ip, side or "any", self.local_ips)
             clauses.append(clause)
             args.extend(params)
@@ -480,7 +484,7 @@ class Window:
                 parts.append(merge_insights(self.insight_blocks(attribution_ips, scan, protocol), attribution_ips))
         if scan:
             with self.timing.measure("scan"):
-                parts.append(merge_insights(self.packet_insight_groups(scan, clauses, values, attribution_ips), attribution_ips))
+                parts.append(merge_insights(self.packet_insight_groups(scan, clauses, values), attribution_ips))
         with self.timing.measure("aggregate"):
             result = parts[0] if len(parts) == 1 else merge_insights(parts, attribution_ips)
         return self.cache.put(key, result)
@@ -490,7 +494,6 @@ class Window:
         for cid in self.whole:
             stamp = self.captures[cid]["start_time"] or self.captures[cid]["completed_at"] or 0
             blocks[math.floor(stamp / 21600)].append(cid)
-        local = set(attribution_ips)
         for block, ids in sorted(blocks.items()):
             # A rolling query reuses interior blocks as segments enter or leave
             # its edges. Retention and publication revise only affected blocks.
@@ -504,7 +507,8 @@ class Window:
                 def matching_rollups():
                     for row in self.c.execute(f"SELECT capture_id,summary_json FROM capture_insights WHERE {condition}", args):
                         summary = json.loads(row["summary_json"])
-                        if set(summary["local_ips"]) == local:
+                        snapshot = self.captures[row["capture_id"]]["local_ips"]
+                        if snapshot is not None and set(summary["local_ips"]) == set(json.loads(snapshot)):
                             if protocol:
                                 matches = [
                                     f":{protocol}:" in f":{item['protocols']}:" or item["protocol"].lower() == protocol
@@ -524,16 +528,8 @@ class Window:
             scan.extend(missing)
             yield summary
 
-    def packet_insight_groups(self, ids, clauses, values, attribution_ips):
-        ips = ",".join("?" for _ in attribution_ips)
-        if ips:
-            attribution = f"""CASE
-                WHEN source_ip IN ({ips}) AND destination_ip NOT IN ({ips}) THEN 1
-                WHEN destination_ip IN ({ips}) AND source_ip NOT IN ({ips}) THEN 2
-            END"""
-        else:
-            attribution = "NULL"
-        columns = "protocols,protocol,source_ip,destination_ip,source_port,destination_port,transport_protocol,frame_length"
+    def packet_insight_groups(self, ids, clauses, values):
+        columns = "protocols,protocol,source_ip,destination_ip,source_port,destination_port,transport_protocol,frame_length,direction"
         for offset in range(0, len(ids), 64):
             source, args = self.packet_sources(ids[offset:offset + 64], clauses, values, columns)
             groups = self.c.execute(f"""
@@ -541,9 +537,10 @@ class Window:
                     CASE WHEN source_port IS NOT NULL AND destination_port IS NOT NULL THEN
                         transport_protocol || '/' || CASE remote WHEN 1 THEN destination_port WHEN 2 THEN source_port END END AS port,
                     COUNT(*) AS packet_count,SUM(frame_length) AS byte_count
-                FROM (SELECT *,{attribution} AS remote FROM ({source}))
+                FROM (SELECT *,CASE direction WHEN 'outbound' THEN 1 WHEN 'inbound' THEN 2 END AS remote
+                      FROM ({source}))
                 GROUP BY protocols,protocol,host,port
-            """, [*(attribution_ips * 4), *args])
+            """, args)
             totals = {"total_packet_count": 0, "total_byte_count": 0, "remote_packet_count": 0, "unassigned_packet_count": 0,
                       "protocol_stacks": [], "remote_hosts": [], "remote_ports": []}
             for row in groups:

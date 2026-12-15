@@ -441,3 +441,108 @@ def test_missing_notification_and_failed_restart_do_not_reuse_tool_counters(tmp_
         assert current["pause_reason"] == "process_failed" and current["tool_statistics"] is None
         assert current["lost_segments"] == 1 and current["failed_segments"] == 0
         assert sum(e["kind"] == "gap" and e["ended_at"] is None for e in current["events"]) == 1
+
+
+def test_monitor_refreshes_auto_ips_at_segment_boundaries(tmp_path, tshark, monkeypatch):
+    from pathlib import Path
+    from queue import Queue
+
+    from backend import monitor as monitor_module
+    from backend.http_utils import APIError
+
+    addresses = ["10.0.0.1"]
+
+    def interfaces(_):
+        if not addresses:
+            raise APIError(503, "INTERFACE_QUERY_FAILED", "测试网卡查询失败")
+        return [{"name": "test0", "addresses": list(addresses)}]
+
+    class Notifications:
+        def __init__(self):
+            self.queue = Queue()
+
+        def __iter__(self):
+            return iter(self.queue.get, None)
+
+        def close(self):
+            pass
+
+    processes = []
+
+    class Process:
+        def __init__(self, command, **_):
+            self.base = Path(command[command.index("-w") + 1])
+            self.returncode = None
+            self.stdout = Notifications()
+            self.add_segment(1)
+            processes.append(self)
+
+        def add_segment(self, sequence):
+            path = self.base.with_name(f"{self.base.stem}_{sequence:05d}_20261216000000.pcapng")
+            write_pcap(path, [(time.time(), frame(), None)])
+            return path
+
+        def poll(self):
+            return self.returncode
+
+        def finish(self):
+            if self.returncode is None:
+                self.returncode = 0
+                self.stdout.queue.put(None)
+
+    def wait_for(check):
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            value = check()
+            if value:
+                return value
+            time.sleep(.04)
+        pytest.fail("Timed out waiting for the address refresh or segment")
+
+    monkeypatch.setattr(monitor_module, "capture_interfaces", interfaces)
+    monkeypatch.setattr(monitor_module, "ADDRESS_REFRESH_SECONDS", .2)
+    monkeypatch.setattr(monitor_module.CaptureService, "_stop_owned", staticmethod(Process.finish))
+    settings = Settings(data_dir=tmp_path / "addresses", mode="agent", agent_token=TOKEN, tshark_path=tshark)
+    with TestClient(create_app(settings)) as client:
+        client.headers["Authorization"] = "Bearer " + TOKEN
+        client.app.state.monitor.process_factory = Process
+        first = client.post("/api/v1/monitor/jobs", json={
+            "request_id": str(uuid4()), "interface": "test0", "local_ips": None,
+        }).raise_for_status().json()
+        assert first["local_ips"] == ["10.0.0.1"] and first["local_ip_status"]["mode"] == "auto"
+        root = "/api/v1/monitor/jobs/" + first["job_id"]
+
+        def segments():
+            return sorted(client.get(root + "/segments").raise_for_status().json()["items"], key=lambda row: row["sequence"])
+
+        def current():
+            return client.get(root).raise_for_status().json()
+
+        process = wait_for(lambda: processes and processes[0])
+        wait_for(lambda: len(segments()) == 1)
+        addresses[:] = ["10.0.0.2"]
+        wait_for(lambda: current()["local_ips"] == ["10.0.0.2"])
+        process.add_segment(2)
+        wait_for(lambda: len(segments()) == 2)
+        addresses.clear()
+        wait_for(lambda: current()["local_ip_status"]["reason"] == "address_query_failed")
+        process.add_segment(3)
+        wait_for(lambda: len(segments()) == 3)
+        client.post(root + "/stop").raise_for_status()
+        result = wait(client, first["job_id"])
+        rows = segments()
+        assert [item["local_ips"] for item in rows] == [["10.0.0.1"], ["10.0.0.2"], []]
+        assert [item["direction_statistics"]["unknown_packets"] for item in rows] == [0, 0, 1]
+        assert result["direction_statistics"]["unknown_packet_ratio"] == pytest.approx(1 / 3)
+        assert rows[2]["local_ip_status"]["message"] == "测试网卡查询失败"
+
+        analysis = "/api/v1/analysis/monitors/" + first["job_id"]
+        packets = client.get(analysis + "/packets").raise_for_status().json()["items"]
+        assert [p["direction"] for p in packets] == ["outbound", "inbound", "unknown"]
+        for remote in ("10.0.0.1", "10.0.0.2"):
+            page = client.get(analysis + "/packets", params={"ip": remote, "ip_side": "remote"}).raise_for_status().json()
+            assert page["total"] == 1
+        hosts = client.get(analysis + "/insights").raise_for_status().json()["remote_hosts"]
+        assert {host["name"]: host["packet_count"] for host in hosts} == {"10.0.0.1": 1, "10.0.0.2": 1}
+        remote_view = client.post(analysis + "/ips/query", json={"view": "remote"}).raise_for_status().json()["items"]
+        assert {item["ip"]: item["packet_count"] for item in remote_view} == {"10.0.0.1": 1, "10.0.0.2": 1}

@@ -134,17 +134,10 @@ class CoverageRecorder:
                     ).fetchone()[0]
                     identifier = str(uuid4())
                     c.execute(
-                        "INSERT INTO monitor_segments (id,monitor_id,sequence,source_path,status,closed_at,capture_run_id,coverage_start,coverage_source) VALUES (?,?,?,?,'writing',?,?,?,?)",
-                        (
-                            identifier,
-                            self.monitor_id,
-                            sequence,
-                            relative,
-                            now,
-                            self.run_id,
-                            started,
-                            source,
-                        ),
+                        """INSERT INTO monitor_segments (id,monitor_id,sequence,source_path,status,closed_at,capture_run_id,
+                                                         coverage_start,coverage_source,local_ips,local_ip_status)
+                           SELECT ?,id,?,?,'writing',?,?,?,?,local_ips,local_ip_status FROM monitor_jobs WHERE id=?""",
+                        (identifier, sequence, relative, now, self.run_id, started, source, self.monitor_id),
                     )
                     c.execute(
                         "UPDATE monitor_capture_runs SET started_at=COALESCE(started_at,?),observed_until=? WHERE id=?",

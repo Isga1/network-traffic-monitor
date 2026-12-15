@@ -16,7 +16,8 @@ from uuid import uuid4
 
 from .config import Settings
 from .db import Database
-from .http_utils import APIError, normalize_ip, utc
+from .http_utils import APIError, utc
+from .local_addresses import addresses_for_capture, canonical_ips
 from .service import ImportService
 
 logger = logging.getLogger(__name__)
@@ -66,23 +67,37 @@ def capture_interfaces(settings: Settings) -> list[dict]:
                 match = re.match(r"^(\d+)\.\s+(\S+)(?:\s+\((.*)\))?$", line)
                 if match and not match[2].startswith(("rpcap:", "TCP@", "sshdump")):
                     interfaces.append({"name": match[2], "index": int(match[1]), "description": match[3] or match[2],
-                                       "addresses": [], "loopback": match[2] in ("lo", "lo0", r"\Device\NPF_Loopback")})
-        enabled = None
+                                       "addresses": [], "address_reason": "address_source_unavailable", "loopback": match[2] in ("lo", "lo0", r"\Device\NPF_Loopback")})
         if sys.platform.startswith("linux"):
-            links = subprocess.run(["ip", "-j", "link", "show", "up"], capture_output=True,
+            links = subprocess.run(["ip", "-j", "address", "show", "up"], capture_output=True,
                                    text=True, encoding="utf-8", timeout=10, check=True)
             entries = json.loads(links.stdout)
             if not isinstance(entries, list) or any(
                 not isinstance(entry, dict) or not isinstance(entry.get("ifname"), str)
+                or not isinstance(entry.get("addr_info", []), list)
                 for entry in entries
             ):
-                raise ValueError("Invalid ip link output")
-            enabled = {entry["ifname"] for entry in entries}
+                raise ValueError("Invalid ip address output")
+            enabled = {entry["ifname"]: entry.get("addr_info", []) for entry in entries}
+            interfaces = [item for item in interfaces if item["name"] in enabled]
+            for item in interfaces:
+                addresses = set()
+                for address in enabled[item["name"]]:
+                    if not isinstance(address, dict) or address.get("family") not in ("inet", "inet6"):
+                        continue
+                    if any(address.get(flag) or flag in (address.get("flags") or ())
+                           for flag in ("tentative", "dadfailed")):
+                        continue
+                    try:
+                        addresses.add(str(ipaddress.ip_address(address.get("local"))))
+                    except ValueError:
+                        continue
+                item["addresses"] = sorted(addresses)
+                item["address_reason"] = None if addresses else "no_interface_addresses"
         return [item for item in interfaces
-                if (enabled is None or item["name"] in enabled)
-                and (not settings.capture_interfaces or item["name"] in settings.capture_interfaces)]
+                if not settings.capture_interfaces or item["name"] in settings.capture_interfaces]
     except (ValueError, subprocess.CalledProcessError) as error:
-        raise APIError(503, "INTERFACE_QUERY_FAILED", "无法枚举已启用的网卡，请检查 iproute2 和 ip link 输出") from error
+        raise APIError(503, "INTERFACE_QUERY_FAILED", "无法枚举已启用的网卡，请检查 iproute2 和 ip address 输出") from error
     except (OSError, subprocess.SubprocessError) as error:
         raise APIError(503, "INTERFACE_QUERY_FAILED", "网卡查询失败或超时，请检查采集工具及 Linux 的 iproute2") from error
 
@@ -91,6 +106,7 @@ def job_summary(row) -> dict:
     return {"job_id": row["id"], "request_id": row["request_id"], "status": row["status"],
             "interface": row["interface"], "profile": row["profile"], "duration_seconds": row["duration_seconds"],
             "max_bytes": row["max_bytes"], "local_ips": json.loads(row["local_ips"]), "source_label": row["source_label"],
+            "local_ip_status": json.loads(row["local_ip_status"]) if row["local_ip_status"] else None,
             "created_at": utc(row["created_at"]), "started_at": utc(row["started_at"]), "finished_at": utc(row["finished_at"]),
             "capture_id": row["capture_id"] if row["status"] == "completed" else None,
             "result_deleted": bool(row["result_deleted"]),
@@ -117,7 +133,7 @@ class CaptureService:
 
     def create(self, body) -> dict:
         parameters = body.model_dump(mode="json")
-        parameters["local_ips"] = sorted({normalize_ip(value) for value in body.local_ips}) if body.local_ips is not None else None
+        parameters["local_ips"] = canonical_ips(body.local_ips) if body.local_ips is not None else None
         parameters["source_label"] = body.source_label.strip()
         parameters["max_bytes"] = body.max_bytes if body.max_bytes is not None else self.settings.capture_max_bytes
         request_id = str(body.request_id)
@@ -142,7 +158,7 @@ class CaptureService:
             interfaces = {item["name"]: item for item in capture_interfaces(self.settings)}
             if body.interface not in interfaces:
                 raise APIError(422, "INVALID_INTERFACE", "网卡不存在或不在节点允许列表中")
-            local_ips = parameters["local_ips"] if parameters["local_ips"] is not None else interfaces[body.interface]["addresses"]
+            local_ips, ip_status = addresses_for_capture(parameters["local_ips"], interfaces[body.interface])
             capacity = parameters["max_bytes"]
             storage = self.database.storage
             if not storage.has_capacity(capacity):
@@ -153,9 +169,9 @@ class CaptureService:
                     if not storage.has_capacity(capacity):
                         raise APIError(507, "STORAGE_QUOTA_EXCEEDED", "节点原包配额不足，无法预留本次采集空间")
                     connection.execute("INSERT INTO capture_jobs (id,request_id,parameters,interface,profile,duration_seconds,max_bytes,local_ips,"
-                                       "source_label,created_at,status) VALUES (?,?,?,?,?,?,?,?,?,?,'queued')",
+                                       "local_ip_status,source_label,created_at,status) VALUES (?,?,?,?,?,?,?,?,?,?,?,'queued')",
                                        (job_id, request_id, canonical, body.interface, body.profile, body.duration_seconds,
-                                        parameters["max_bytes"], json.dumps(local_ips), body.source_label.strip(), time.time()))
+                                        parameters["max_bytes"], json.dumps(local_ips), json.dumps(ip_status), body.source_label.strip(), time.time()))
             except sqlite3.IntegrityError as error:
                 raise APIError(409, "CAPTURE_BUSY", "该节点已有采集任务") from error
             stop = threading.Event()
@@ -218,10 +234,10 @@ class CaptureService:
                     return
                 capture_id = str(uuid4())
                 raw_path = f"captures/{capture_id}.pcapng"
-                connection.execute("INSERT INTO captures (id,import_id,filename,source_type,source_label,interface,local_ips,raw_path,file_size,created_at,status) "
-                                   "VALUES (?,?,?,'live',?,?,?,?,0,?,'queued')",
+                connection.execute("INSERT INTO captures (id,import_id,filename,source_type,source_label,interface,local_ips,local_ip_status,raw_path,file_size,created_at,status) "
+                                   "VALUES (?,?,?,'live',?,?,?,?,?,0,?,'queued')",
                                    (capture_id, str(uuid4()), f"capture-{job_id[:8]}.pcapng", row["source_label"] or row["profile"],
-                                    row["interface"], row["local_ips"], raw_path, time.time()))
+                                    row["interface"], row["local_ips"], row["local_ip_status"], raw_path, time.time()))
                 connection.execute("UPDATE capture_jobs SET status='capturing', capture_id=?, started_at=? WHERE id=?", (capture_id, time.time(), job_id))
             target = self.settings.data_dir / raw_path
             # Leave enough room for the final snaplen-limited frame and pcapng metadata.

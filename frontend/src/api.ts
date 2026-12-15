@@ -1,3 +1,4 @@
+import type { DirectionStatistics, LocalIpStatus } from "./local-addresses";
 export type Direction = "inbound" | "outbound" | "unknown";
 export type Trust = "neutral" | "trusted" | "watch";
 export interface AddressNote {
@@ -89,6 +90,8 @@ export interface Capture {
   source_type: string;
   source_label: string;
   local_ips: string[];
+  local_ip_status?: LocalIpStatus | null;
+  direction_statistics?: DirectionStatistics | null;
   file_size: number;
   raw_available: boolean;
   removal_pending: boolean;
@@ -354,6 +357,7 @@ export interface CaptureJob {
   duration_seconds: number;
   max_bytes: number;
   local_ips: string[];
+  local_ip_status?: LocalIpStatus | null;
   source_label: string;
   created_at: string;
   capture_id: string | null;
@@ -366,6 +370,7 @@ export interface CaptureInterface {
   index: number;
   description: string;
   addresses: string[];
+  address_reason?: string | null;
   loopback: boolean;
 }
 export interface CaptureOptions {

@@ -70,6 +70,8 @@ class Analysis:
     analyzed_packets: int = 0
     total_bytes: int = 0
     analyzed_bytes: int = 0
+    directed_packets: int = 0
+    directed_bytes: int = 0
     start_time: float | None = None
     end_time: float | None = None
     flows: dict = field(default_factory=dict)
@@ -227,6 +229,9 @@ def analyze_capture(path: Path, executable: str, local_ips: set[str], timeout: f
                     packet.destination_ip = str(ipaddress.ip_address(packet.destination_ip))
                     packet.source, packet.destination = packet.source_ip, packet.destination_ip
                     packet.direction = packet_direction(packet.source_ip, packet.destination_ip, local_ips)
+                    if packet.direction != "unknown":
+                        result.directed_packets += 1
+                        result.directed_bytes += length
                 transport = next((layer for layer in layers[network_index + 1:] if layer in ("tcp", "udp")), None)
                 if not transport:
                     if packet_sink:

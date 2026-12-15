@@ -159,8 +159,9 @@ def packet_ip_groups(window, ids, only_unclassified=False):
             SUM(direction='inbound') AS inbound_packets,SUM(direction='outbound') AS outbound_packets,
             SUM(CASE WHEN direction='inbound' THEN frame_length ELSE 0 END) AS inbound_bytes,
             SUM(CASE WHEN direction='outbound' THEN frame_length ELSE 0 END) AS outbound_bytes,
-            SUM(direction='unknown') AS unknown_packets,1 AS exact_seen
-        FROM ({source}) GROUP BY flow_id,source_ip,destination_ip
+            SUM(direction='unknown') AS unknown_packets,1 AS exact_seen,
+            CASE direction WHEN 'inbound' THEN source_ip WHEN 'outbound' THEN destination_ip END AS remote_ip
+        FROM ({source}) GROUP BY flow_id,source_ip,destination_ip,direction
     """, args
 
 
@@ -171,12 +172,13 @@ def ip_window_groups(window, view, deferred_times):
     partial = window.edges if use_flows else list(window.captures)
     if use_flows and window.whole:
         where, args = captures_in(window.whole)
-        locals_unchanged = all(window.captures[cid]["local_ips"] == window.scope.job["local_ips"] for cid in window.whole)
+        snapshots = {window.captures[cid]["local_ips"] for cid in window.whole}
+        locals_unchanged = len(snapshots) == 1
         locals_sql = "?" if locals_unchanged else "c.local_ips"
         source = f"(SELECT * FROM flows WHERE {where}) f"
         if not locals_unchanged:
             source += " JOIN captures c ON c.id=f.capture_id"
-        arguments = [window.scope.job["local_ips"]] * 2 + args if locals_unchanged else args
+        arguments = [next(iter(snapshots))] * 2 + args if locals_unchanged else args
         if bidirectional:
             project = """
                 SELECT id AS flow_id,a_ip AS source_ip,b_ip AS destination_ip,start_time AS first_seen,end_time AS last_seen,
@@ -185,7 +187,8 @@ def ip_window_groups(window, view, deferred_times):
                     CASE WHEN a_local=b_local THEN 0 WHEN a_local THEN a_to_b_packets ELSE b_to_a_packets END AS outbound_packets,
                     CASE WHEN a_local=b_local THEN 0 WHEN a_local THEN b_to_a_bytes ELSE a_to_b_bytes END AS inbound_bytes,
                     CASE WHEN a_local=b_local THEN 0 WHEN a_local THEN a_to_b_bytes ELSE b_to_a_bytes END AS outbound_bytes,
-                    CASE WHEN a_local=b_local THEN a_to_b_packets+b_to_a_packets ELSE 0 END AS unknown_packets,1 AS exact_seen
+                    CASE WHEN a_local=b_local THEN a_to_b_packets+b_to_a_packets ELSE 0 END AS unknown_packets,1 AS exact_seen,
+                    CASE WHEN a_local!=b_local THEN CASE WHEN a_local THEN b_ip ELSE a_ip END END AS remote_ip
                 FROM records"""
         else:
             project = """, oriented AS (
@@ -201,7 +204,7 @@ def ip_window_groups(window, view, deferred_times):
                     CASE WHEN src_local=1 AND dst_local=0 THEN packet_count ELSE 0 END AS outbound_packets,
                     CASE WHEN src_local=0 AND dst_local=1 THEN byte_count ELSE 0 END AS inbound_bytes,
                     CASE WHEN src_local=1 AND dst_local=0 THEN byte_count ELSE 0 END AS outbound_bytes,
-                    CASE WHEN src_local=dst_local THEN packet_count ELSE 0 END AS unknown_packets,exact_seen
+                    CASE WHEN src_local=dst_local THEN packet_count ELSE 0 END AS unknown_packets,exact_seen,NULL AS remote_ip
                 FROM oriented"""
         with timing.measure("aggregate"):
             c.execute(f"""CREATE TEMP TABLE ip_groups AS
@@ -258,19 +261,14 @@ def monitor_ip_page(window, body):
         return cached
     deferred_times = body.view in ("source", "destination") and body.sort not in ("first_seen", "last_seen")
     ip_window_groups(window, body.view, deferred_times)
-    attribution_args = []
     if body.view == "remote":
-        ips = ",".join("?" for _ in window.local_ips)
-        attribution = f"""CASE
-            WHEN source_ip IN ({ips}) AND destination_ip NOT IN ({ips}) THEN destination_ip
-            WHEN destination_ip IN ({ips}) AND source_ip NOT IN ({ips}) THEN source_ip END""" if ips else "NULL"
-        attribution_args = window.local_ips * 4
+        attribution = "remote_ip"
     elif body.view == "destination":
         attribution = "destination_ip"
     else:
         attribution = "source_ip"
     with timing.measure("aggregate"):
-        c.execute(f"CREATE TEMP TABLE ip_attributed AS SELECT *,{attribution} AS ip FROM ip_groups", attribution_args)
+        c.execute(f"CREATE TEMP TABLE ip_attributed AS SELECT *,{attribution} AS ip FROM ip_groups")
     with timing.measure("count"):
         no_ip = "ip IS NULL"
         if body.view == "endpoints":
@@ -278,7 +276,9 @@ def monitor_ip_page(window, body):
         packets, unassigned = c.execute(
             f"SELECT COALESCE(SUM(packet_count),0),COALESCE(SUM(CASE WHEN {no_ip} THEN packet_count ELSE 0 END),0) FROM ip_attributed"
         ).fetchone()
-    endpoints = "SELECT * FROM ip_attributed"
+    endpoints = """SELECT flow_id,source_ip,destination_ip,first_seen,last_seen,packet_count,byte_count,
+                          inbound_packets,outbound_packets,inbound_bytes,outbound_bytes,unknown_packets,exact_seen,ip
+                   FROM ip_attributed"""
     if body.view == "endpoints":
         endpoints += """ UNION ALL SELECT flow_id,source_ip,destination_ip,first_seen,last_seen,packet_count,byte_count,
                           inbound_packets,outbound_packets,inbound_bytes,outbound_bytes,unknown_packets,exact_seen,destination_ip
@@ -313,7 +313,7 @@ def monitor_ip_page(window, body):
             f"SELECT * FROM ip_results{where} ORDER BY {order} LIMIT ? OFFSET ?",
             (*values, body.limit, body.offset),
         ).fetchall() if body.offset < total else []
-    items = [dict(row, first_seen=utc(row["first_seen"]), last_seen=utc(row["last_seen"]), local=row["ip"] in window.local_ips)
+    items = [dict(row, first_seen=utc(row["first_seen"]), last_seen=utc(row["last_seen"]), local=body.view != "remote" and row["ip"] in window.local_ips)
              for row in rows]
     if deferred_times and items:
         with timing.measure("scan"):

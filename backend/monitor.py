@@ -20,13 +20,15 @@ from pydantic import BaseModel, ConfigDict, Field
 from .adaptive_capture import AdaptiveCapture, SUMMARY_MODES
 from .capture import CaptureService, capture_interfaces
 from .interface_counters import InterfaceCounters
-from .http_utils import APIError, normalize_ip, utc
+from .http_utils import APIError, utc
+from .local_addresses import addresses_for_capture, canonical_ips, direction_statistics
 from .monitor_coverage import CoverageBusy, CoverageRecorder, traffic_window
 from .sqlite_writer import busy
 from .storage_capacity import accounting, version
 
 logger = logging.getLogger(__name__)
 ACTIVE = ("queued", "running", "paused", "stopping")
+ADDRESS_REFRESH_SECONDS = 10
 PENDING_SEGMENTS = "status IN ('transferring','queued','analyzing')"
 
 
@@ -82,11 +84,16 @@ def publish_segment(connection, capture_id):
         ),
     )
     connection.execute(
-        "UPDATE monitor_jobs SET processed_segments=processed_segments+1,processed_packets=processed_packets+?,processed_bytes=processed_bytes+?,latest_analyzed_at=? WHERE id=?",
+        """UPDATE monitor_jobs SET processed_segments=processed_segments+1,processed_packets=processed_packets+?,
+                   processed_bytes=processed_bytes+?,latest_analyzed_at=?,
+                   direction_packet_count=direction_packet_count+?,direction_byte_count=direction_byte_count+?,
+                   unknown_packet_count=unknown_packet_count+?,unknown_byte_count=unknown_byte_count+?
+           WHERE id=?""",
         (
-            capture["total_packet_count"],
-            capture["total_byte_count"],
-            now,
+            capture["total_packet_count"], capture["total_byte_count"], now,
+            capture["total_packet_count"] if capture["unknown_packet_count"] is not None else 0,
+            capture["total_byte_count"] if capture["unknown_byte_count"] is not None else 0,
+            capture["unknown_packet_count"] or 0, capture["unknown_byte_count"] or 0,
             segment["monitor_id"],
         ),
     )
@@ -107,6 +114,10 @@ def monitor_job_summary(row):
         "job_id": row["id"],
         "request_id": row["request_id"],
         "local_ips": json.loads(row["local_ips"]),
+        "local_ip_status": json.loads(row["local_ip_status"]) if row["local_ip_status"] else None,
+        "direction_statistics": direction_statistics(row["unknown_packet_count"], row["unknown_byte_count"],
+                                                      row["direction_packet_count"], row["direction_byte_count"])
+            if row["direction_packet_count"] else None,
         **{key: utc(row[key]) for key in ("created_at", "started_at", "stopped_at", "latest_closed_at", "latest_analyzed_at")},
         "lag_seconds": lag,
         "lag_target_seconds": 30,
@@ -135,6 +146,7 @@ class MonitorService:
         self.executor = ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="dumpcap-monitor"
         )
+        self.address_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="monitor-addresses")
         self.lock = threading.Lock()
         self.controls = {}
         self.recovery_busy = False
@@ -204,7 +216,7 @@ class MonitorService:
             if not params[key]:
                 params.pop(key)
         if params["local_ips"] is not None:
-            params["local_ips"] = sorted({normalize_ip(v) for v in params["local_ips"]})
+            params["local_ips"] = canonical_ips(params["local_ips"])
         canonical = json.dumps(params, sort_keys=True)
         with self.database.capture_lock:
             with self.database.connect() as connection:
@@ -226,18 +238,14 @@ class MonitorService:
             interfaces = {v["name"]: v for v in capture_interfaces(self.settings)}
             if body.interface not in interfaces:
                 raise APIError(422, "INVALID_INTERFACE", "网卡不存在或不在允许列表")
-            local_ips = (
-                params["local_ips"]
-                if params["local_ips"] is not None
-                else interfaces[body.interface]["addresses"]
-            )
+            local_ips, ip_status = addresses_for_capture(params["local_ips"], interfaces[body.interface])
             mode, reason = self._admission_mode(body.adaptive_summary)
             job_id = str(uuid4())
             with self.database.connect() as connection:
                 connection.execute("BEGIN IMMEDIATE")
                 self._check_slot(connection)
                 connection.execute(
-                    "INSERT INTO monitor_jobs (id,request_id,parameters,interface,profile,local_ips,source_label,status,created_at) VALUES (?,?,?,?,?,?,?,'queued',?)",
+                    "INSERT INTO monitor_jobs (id,request_id,parameters,interface,profile,local_ips,local_ip_status,source_label,status,created_at) VALUES (?,?,?,?,?,?,?,?,'queued',?)",
                     (
                         job_id,
                         str(body.request_id),
@@ -245,6 +253,7 @@ class MonitorService:
                         body.interface,
                         body.profile,
                         json.dumps(local_ips),
+                        json.dumps(ip_status),
                         body.source_label,
                         time.time(),
                     ),
@@ -295,6 +304,33 @@ class MonitorService:
         if reason == "healthy_probe":
             mode, reason = "summary", "interrupted_probe"
         return AdaptiveCapture(self.settings.monitor_queue_size + 1, self.settings.monitor_segment_seconds, mode, reason)
+
+    @staticmethod
+    def _automatic_addresses(row):
+        params = json.loads(row["parameters"])
+        return "local_ips" in params and params["local_ips"] is None
+
+    def _refresh_addresses(self, job_id, interface, stop):
+        try:
+            selected = next((item for item in capture_interfaces(self.settings) if item["name"] == interface), None)
+            addresses, status = addresses_for_capture(None, selected)
+        except APIError as error:
+            addresses = []
+            status = {"mode": "auto", "reason": "address_query_failed", "message": error.message}
+        if stop.is_set() or self.closing:
+            return
+        encoded, identification = json.dumps(addresses), json.dumps(status)
+        try:
+            with self.database.connect(write_timeout=.1) as c:
+                # A fixed address set need not acquire the shared writer.
+                current = c.execute("SELECT local_ips,local_ip_status FROM monitor_jobs WHERE id=?",
+                                    (job_id,)).fetchone()
+                if current and tuple(current) != (encoded, identification):
+                    c.execute("""UPDATE monitor_jobs SET local_ips=?,local_ip_status=? WHERE id=?
+                                 AND status IN ('queued','running')""", (encoded, identification, job_id))
+        except sqlite3.OperationalError as error:
+            if not busy(error):
+                raise
 
     def _launch(self, job_id):
         control = {
@@ -351,6 +387,9 @@ class MonitorService:
                         (mode, reason, job_id, row["status"], row["pause_reason"], row["recovery_policy"]),
                     ).rowcount:
                         raise APIError(409, "CAPTURE_BUSY", "恢复条件已变化")
+                    if self._automatic_addresses(row):
+                        connection.execute("UPDATE monitor_jobs SET local_ips='[]',local_ip_status=? WHERE id=?",
+                                           (json.dumps({"mode": "auto", "reason": "address_refresh_pending"}), job_id))
                 self.storage.reset_recovery_reclaim(job_id)
                 self._launch(job_id)
         elif action in ("stop", "pause"):
@@ -416,7 +455,7 @@ class MonitorService:
                 return
             connection.execute("BEGIN IMMEDIATE")
             recorded = connection.execute(
-                "SELECT id,sequence,capture_id FROM monitor_segments WHERE monitor_id=? AND source_path=?",
+                "SELECT id,sequence,capture_id,local_ips,local_ip_status FROM monitor_segments WHERE monitor_id=? AND source_path=?",
                 (job_id, source),
             ).fetchone()
             if recorded and recorded["capture_id"]:
@@ -427,22 +466,27 @@ class MonitorService:
             now = time.time()
             connection.execute("""
                 INSERT INTO captures (id,import_id,filename,source_type,source_label,interface,local_ips,
-                                      raw_path,file_size,created_at,status,monitor_id,segment_index)
-                SELECT ?,?,?,'monitor',source_label,interface,local_ips,?,?,?,'queued',id,?
+                                      local_ip_status,raw_path,file_size,created_at,status,monitor_id,segment_index)
+                SELECT ?,?,?,'monitor',source_label,interface,COALESCE(?,local_ips),
+                       CASE WHEN ? IS NULL THEN local_ip_status ELSE ? END,?,?,?,'queued',id,?
                 FROM monitor_jobs WHERE id=?
-            """, (capture_id, str(uuid4()), f"monitor-{job_id[:8]}-{seq}.pcapng", relative, size, now, seq, job_id))
+            """, (capture_id, str(uuid4()), f"monitor-{job_id[:8]}-{seq}.pcapng",
+                  recorded["local_ips"] if recorded else None, recorded["local_ips"] if recorded else None,
+                  recorded["local_ip_status"] if recorded else None, relative, size, now, seq, job_id))
             if recorded:
                 segment_id = recorded["id"]
                 connection.execute(
-                    "UPDATE monitor_segments SET capture_id=?,status='transferring' WHERE id=?",
-                    (capture_id, segment_id),
+                    """UPDATE monitor_segments SET capture_id=?,status='transferring',
+                       local_ips=(SELECT local_ips FROM captures WHERE id=?),
+                       local_ip_status=(SELECT local_ip_status FROM captures WHERE id=?) WHERE id=?""",
+                    (capture_id, capture_id, capture_id, segment_id),
                 )
             else:
                 segment_id = str(uuid4())
                 connection.execute("""
-                    INSERT INTO monitor_segments (id,monitor_id,sequence,capture_id,source_path,status,closed_at)
-                    VALUES (?,?,?,?,?,'transferring',?)
-                """, (segment_id, job_id, seq, capture_id, source, now))
+                    INSERT INTO monitor_segments (id,monitor_id,sequence,capture_id,source_path,status,closed_at,local_ips,local_ip_status)
+                    SELECT ?,?,?,id,?,'transferring',?,local_ips,local_ip_status FROM captures WHERE id=?
+                """, (segment_id, job_id, seq, source, now, capture_id))
             self.storage.register_asset(connection, capture_id, size=size, policy=policy)
             if draining:
                 connection.execute(
@@ -627,6 +671,7 @@ class MonitorService:
         finally:
             if control.pop("replay_needed", False) and not control.get("finalization_failed") and not self.closing:
                 control["retry_at"] = time.monotonic() + 2
+            control["stop"].set()
             control["done"].set()
 
     def _capture(self, job_id, control):
@@ -646,6 +691,9 @@ class MonitorService:
 
         try:
             row = self.get(job_id)
+            auto_addresses = self._automatic_addresses(row)
+            address_refresh = None
+            next_address_refresh = time.monotonic() + (0 if row["process_starts"] else ADDRESS_REFRESH_SECONDS)
             slots = self.settings.monitor_queue_size + 3
             if any(root.glob("*.pcapng")):
                 control["reason"] = "pending_recovery"
@@ -765,6 +813,11 @@ class MonitorService:
                         CaptureService._stop_owned(process)
                         break
                     now = time.monotonic()
+                    if auto_addresses and now >= next_address_refresh and (address_refresh is None or address_refresh.done()):
+                        if address_refresh and address_refresh.exception():
+                            logger.warning("Monitor address refresh failed: %s", job_id, exc_info=address_refresh.exception())
+                        address_refresh = self.address_worker.submit(self._refresh_addresses, job_id, row["interface"], control["stop"])
+                        next_address_refresh = now + ADDRESS_REFRESH_SECONDS
                     if now - last_safety_check >= 0.2:
                         last_safety_check = now
                         if not self.storage.disk()["safe"]:
@@ -1009,6 +1062,7 @@ class MonitorService:
                 control["stop"].set()
         self.interface_counters.close()
         self.executor.shutdown(wait=True)
+        self.address_worker.shutdown(wait=True, cancel_futures=True)
 
     def _drained(self, job_id):
         if any((self.settings.data_dir / "rings" / job_id).glob("*.pcapng")):
@@ -1227,7 +1281,11 @@ def create_monitor_router(app):
         service().get(job_id)
         with app.state.database.connect() as connection:
             rows = connection.execute(
-                "SELECT * FROM monitor_segments WHERE monitor_id=? ORDER BY sequence DESC LIMIT ? OFFSET ?",
+                """SELECT s.*,COALESCE(s.local_ips,c.local_ips) AS snapshot_ips,
+                          COALESCE(s.local_ip_status,c.local_ip_status) AS snapshot_status,
+                          c.unknown_packet_count,c.unknown_byte_count
+                   FROM monitor_segments s LEFT JOIN captures c ON c.id=s.capture_id
+                   WHERE s.monitor_id=? ORDER BY s.sequence DESC LIMIT ? OFFSET ?""",
                 (str(job_id), limit, offset),
             ).fetchall()
             total = connection.execute(
@@ -1236,7 +1294,14 @@ def create_monitor_router(app):
             ).fetchone()[0]
         return {
             "items": [
-                {k: v for k, v in dict(row).items() if k != "source_path"}
+                {
+                    **{k: v for k, v in dict(row).items() if k not in ("source_path", "snapshot_ips", "snapshot_status",
+                                                                          "unknown_packet_count", "unknown_byte_count")},
+                    "local_ips": json.loads(row["snapshot_ips"]) if row["snapshot_ips"] is not None else None,
+                    "local_ip_status": json.loads(row["snapshot_status"]) if row["snapshot_status"] else None,
+                    "direction_statistics": direction_statistics(row["unknown_packet_count"], row["unknown_byte_count"],
+                                                                 row["packet_count"], row["byte_count"]),
+                }
                 for row in rows
             ],
             "total": total,

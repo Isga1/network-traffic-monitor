@@ -188,7 +188,7 @@ def test_linux_capture_interfaces_uses_enabled_native_links(monkeypatch, tmp_pat
     enabled = [{"ifname": name} for name in ("lo", "wg0", "docker0", "vlan.5")]
 
     def run(args, **kwargs):
-        if args == ["ip", "-j", "link", "show", "up"]:
+        if args == ["ip", "-j", "address", "show", "up"]:
             return SimpleNamespace(stdout=json.dumps(enabled))
         assert args == ["dumpcap", "-D", "-M"]
         return SimpleNamespace(returncode=0, stdout=json.dumps(entries))
@@ -198,6 +198,12 @@ def test_linux_capture_interfaces_uses_enabled_native_links(monkeypatch, tmp_pat
     assert [item["name"] for item in capture.capture_interfaces(settings)] == ["lo", "wg0", "docker0", "vlan.5"]
     settings.capture_interfaces = ["wg0", "any"]
     assert [item["name"] for item in capture.capture_interfaces(settings)] == ["wg0"]
+    enabled[1]["addr_info"] = [
+        {"family": "inet", "local": "192.0.2.4"},
+        {"family": "inet6", "local": "2001:db8::5", "tentative": True},
+        {"family": "inet6", "local": "fe80::1"},
+    ]
+    assert capture.capture_interfaces(settings)[0]["addresses"] == ["192.0.2.4", "fe80::1"]
     enabled[:] = ["malformed"]
     with pytest.raises(APIError, match="iproute2"):
         capture.capture_interfaces(settings)

@@ -13,6 +13,8 @@ import {
   type CaptureJob,
   type Page,
 } from "../api";
+import LocalIpPicker from "./LocalIpPicker.vue";
+import { localIpPayload, localIpReason, type LocalIpMode } from "../local-addresses";
 const emit = defineEmits<{
   nodesChanged: [nodes: NodeInfo[]];
   openCapture: [captureId: string, nodeId: string];
@@ -35,6 +37,8 @@ const form = reactive({
   local_ips: "",
   source_label: "",
 });
+const ipMode = ref<LocalIpMode>("auto");
+const selectedInterface = computed(() => options.value?.items.find((item) => item.name === form.interface));
 const actionBusy = ref(false),
   loadingOptions = ref(false);
 const currentNode = computed(() =>
@@ -140,7 +144,8 @@ async function select(id: string) {
         form.interface = data.items[0]?.name || "";
         form.profile = data.profiles[0]?.name || "all";
         form.duration_seconds = Math.min(60, data.limits.duration_seconds);
-        fillIps();
+        ipMode.value = "auto";
+        form.local_ips = "";
       })
       .catch((reason) => {
         if (current === version) error.value = message(reason);
@@ -150,12 +155,6 @@ async function select(id: string) {
     }),
   ]);
   if (current === version) loadingOptions.value = false;
-}
-function fillIps() {
-  form.local_ips =
-    options.value?.items
-      .find((item) => item.name === form.interface)
-      ?.addresses.join(", ") || "";
 }
 function edit(node?: NodeInfo) {
   editingTransport.value = node?.transport || "http";
@@ -227,7 +226,7 @@ async function start(retry = false) {
             interface: form.interface,
             profile: form.profile,
             duration_seconds: form.duration_seconds,
-            local_ips: form.local_ips.split(/[,，\s]+/).filter(Boolean),
+            local_ips: localIpPayload(ipMode.value, form.local_ips),
             source_label: form.source_label,
           };
     attempts.value[nodeId] = body;
@@ -441,7 +440,6 @@ onUnmounted(() => {
           v-model="form.interface"
           aria-label="采集网卡"
           required
-          @change="fillIps"
         >
           <option
             v-for="item in options.items"
@@ -470,12 +468,9 @@ onUnmounted(() => {
           min="1"
           :max="options.limits.duration_seconds"
           required /></label
-      ><label
-        >本机 IP<input
-          v-model="form.local_ips"
-          aria-label="采集本机 IP"
-          placeholder="多个 IP 用逗号分隔" /></label
-      ><label
+      >
+      <LocalIpPicker v-model="form.local_ips" v-model:mode="ipMode" :selected-interface="selectedInterface" />
+      <label
         >来源标签<input
           v-model="form.source_label"
           aria-label="采集来源标签"
@@ -544,6 +539,9 @@ onUnmounted(() => {
                 >{{ job.duration_seconds }} 秒 ·
                 {{ job.source_label || "未设置标签" }}</small
               >
+              <small v-if="job.local_ip_status || job.local_ips?.length">
+                {{ job.local_ips?.join("、") || localIpReason(job.local_ip_status?.reason) }}
+              </small>
             </td>
             <td>
               <span

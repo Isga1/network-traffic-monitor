@@ -1,6 +1,7 @@
 <script setup lang="ts">
 declare const __MONITOR_VERSION__: string;
 const appVersion = __MONITOR_VERSION__;
+import { localIpReason, unknownDirection } from "./local-addresses";
 import ParticipationNote from "./components/ParticipationNote.vue";
 import {
   computed,
@@ -1527,14 +1528,16 @@ onUnmounted(() => {
             <div class="capture-context">
               <Icon name="info" :size="15" /><span
                 >本机 IP：<strong>{{
-                  capture.local_ips.join("、") || "未指定，方向记为未知"
+                  capture.local_ips.join("、") || localIpReason(capture.local_ip_status?.reason) || "未指定，方向记为未知"
                 }}</strong
                 ><span class="context-divider">|</span>未纳入统计：{{
                   capture.analysis_statistics_available === false
                     ? "不可用"
                     : number(capture.skipped_packet_count)
                 }}
-                包<span v-if="!capture.raw_available" class="context-divider"
+                包<template v-if="unknownDirection(capture.direction_statistics)">
+                  <span class="context-divider">|</span>{{ unknownDirection(capture.direction_statistics) }}
+                </template><span v-if="!capture.raw_available" class="context-divider"
                   >|</span
                 ><span v-if="!capture.raw_available"
                   >原始文件已清理，汇总结果保留</span
