@@ -50,6 +50,7 @@ def node_summary(row):
         "transport": row["transport"],
         "agent_version": row["agent_version"],
         "installation_status": row["installation_status"],
+        "agent_build": row["agent_build"],
         "created_at": utc(row["created_at"]),
         "checked_at": utc(row["checked_at"]),
         "reachability": row["reachability"],

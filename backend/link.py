@@ -311,6 +311,15 @@ def create_link_router(app):
         if not accepted:
             await ws.close(code=1008)
             return
+        with db.connect() as c:
+            # Claim a never-connected registration before accepting the
+            # socket so admin cleanup cannot race the first connection.
+            claimed = c.execute("""UPDATE nodes SET installation_status=CASE WHEN installation_status='enrolled'
+                THEN 'connected' ELSE installation_status END
+                WHERE id=? AND transport='wss' AND token=?""", (str(node_id), supplied[7:].decode())).rowcount
+        if not claimed:
+            await ws.close(code=1008)
+            return
         hub = app.state.links
         await ws.accept()
         await hub.disconnect(str(node_id))
@@ -321,10 +330,11 @@ def create_link_router(app):
             peer.cancel_supported = (item.get("body") or {}).get("cancel_queries") is True
             with db.connect() as c:
                 c.execute(
-                    "UPDATE nodes SET checked_at=?,reachability='online',health_error=NULL,agent_version=?,installation_status='online' WHERE id=?",
+                    "UPDATE nodes SET checked_at=?,reachability='online',health_error=NULL,agent_version=?,agent_build=?,installation_status='online' WHERE id=?",
                     (
                         time.time(),
                         str((item.get("body") or {}).get("version", ""))[:32],
+                        str((item.get("body") or {}).get("build", ""))[:96],
                         str(node_id),
                     ),
                 )

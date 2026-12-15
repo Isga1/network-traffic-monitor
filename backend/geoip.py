@@ -9,9 +9,10 @@ import stat
 import threading
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 import maxminddb
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from maxminddb.errors import InvalidDatabaseError
 
 from .http_utils import utc
@@ -159,11 +160,58 @@ class IPEnricher:
 
 
 def create_geoip_router(enricher):
+    import asyncio
+    from starlette.concurrency import run_in_threadpool
+    from . import geoip_update
+    from .http_utils import APIError
+
     router = APIRouter(prefix="/api/v1/geoip", tags=["本地 IP 地理信息"])
+    update_lock = asyncio.Lock()
+    updates = {}
 
     @router.get("/status")
     def status():
         _, status = enricher.batch()
-        return status
+        return {kind: {**value, "update": updates.get(kind)} for kind, value in status.items()}
+
+    async def change(request, kind, remote):
+        from datetime import datetime, timezone
+        dataset = getattr(enricher, kind)
+        if dataset.path is None:
+            raise APIError(409, "GEOIP_NOT_CONFIGURED", "请先在 Panel 配置数据库路径")
+        if update_lock.locked():
+            raise APIError(409, "GEOIP_UPDATE_RUNNING", "已有 GeoIP 更新正在进行")
+        async with update_lock:
+            updates[kind] = {"state": "updating"}
+            try:
+                if remote:
+                    result = await run_in_threadpool(geoip_update.update, kind, dataset.path)
+                else:
+                    checksum = request.headers.get("x-mmdb-sha256")
+                    if checksum and not re.fullmatch(r"[0-9a-fA-F]{64}", checksum):
+                        raise ValueError("Incorrect SHA-256 format")
+                    body = bytearray()
+                    import anyio
+                    with anyio.fail_after(120):
+                        async for chunk in request.stream():
+                            if len(body) + len(chunk) > MAX_DATASET_BYTES:
+                                raise ValueError("MMDB file exceeds the size limit")
+                            body.extend(chunk)
+                    result = await run_in_threadpool(geoip_update.install, kind, dataset.path, bytes(body), sha256=checksum)
+                await run_in_threadpool(enricher.batch)
+            except Exception as error:
+                updates[kind] = {"state": "failed", "at": datetime.now(timezone.utc).isoformat(),
+                                 "reason": type(error).__name__}
+                raise APIError(422, "GEOIP_UPDATE_FAILED", "更新失败，请核对来源、校验值、数据库类型和目录权限") from None
+            updates[kind] = {"state": "completed", "at": datetime.now(timezone.utc).isoformat(), **result}
+            return updates[kind]
+
+    @router.post("/{kind}/update")
+    async def update(request: Request, kind: Literal["country", "asn"]):
+        return await change(request, kind, True)
+
+    @router.post("/{kind}/import")
+    async def import_mmdb(request: Request, kind: Literal["country", "asn"]):
+        return await change(request, kind, False)
 
     return router

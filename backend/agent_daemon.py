@@ -2,21 +2,46 @@
 
 import asyncio
 import json
+import logging
+import os
+import socket
+from pathlib import Path
 import random
 import signal
 import ssl
 
 import httpx
 from websockets.asyncio.client import connect
+from websockets.exceptions import InvalidStatus
 
-from . import VERSION
+from . import BUILD_ID, VERSION
 from .config import Settings
 from .http_utils import APIError
 from .link import RPCPeer, allowed, MAX_BODY
 
 
+logger = logging.getLogger(__name__)
+
+
+def link_failure(error):
+    if isinstance(error, InvalidStatus):
+        return f"WebSocket handshake HTTP {error.response.status_code}"
+    if isinstance(error, ssl.SSLError):
+        return "TLS certificate verification failed"
+    if isinstance(error, socket.gaierror):
+        return "DNS lookup failed"
+    if isinstance(error, TimeoutError):
+        return "connection or heartbeat timed out"
+    if isinstance(error, OSError):
+        return "TCP connection failed"
+    return "WebSocket or heartbeat failed"
+
+
 async def run_link(app, settings, stop):
     delay = 1
+    runtime = os.environ.get("MONITOR_READY_DIR")
+    linked = Path(runtime) / "linked" if runtime else None
+    last_failure = None
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
         base_url="http://127.0.0.1",
@@ -39,10 +64,6 @@ async def run_link(app, settings, stop):
                     if address.startswith("wss:")
                     else None
                 )
-                if not address.startswith(
-                    ("wss://", "ws://127.0.0.1:", "ws://localhost:")
-                ):
-                    raise ValueError("TLS is required")
                 async with connect(
                     address,
                     additional_headers={"Authorization": "Bearer " + token},
@@ -80,13 +101,19 @@ async def run_link(app, settings, stop):
                     delay = 1
 
                     async def heartbeat():
+                        nonlocal last_failure
                         while True:
-                            await peer.request(
+                            response = await peer.request(
                                 "GET",
                                 "/link/status",
-                                body={"version": VERSION, "cancel_queries": True},
+                                body={"version": VERSION, "build": BUILD_ID, "cancel_queries": True},
                                 timeout=15,
                             )
+                            if response.status_code != 200:
+                                raise RuntimeError("Panel heartbeat rejected")
+                            if linked and not linked.exists():
+                                linked.write_text(str(os.environ.get("MONITOR_BOOT_PID", os.getpid())), encoding="ascii")
+                            last_failure = None
                             await asyncio.sleep(10)
 
                     async def receiver():
@@ -99,15 +126,22 @@ async def run_link(app, settings, stop):
                     done, _ = await asyncio.wait(
                         [heart, reader, ending], return_when=asyncio.FIRST_COMPLETED
                     )
+                    failures = [task.exception() for task in done if not task.cancelled() and task.exception()]
                     for task in (heart, reader, ending):
                         task.cancel()
                     await asyncio.gather(heart, reader, ending, return_exceptions=True)
+                    if failures:
+                        raise failures[0]
             except asyncio.CancelledError:
                 raise
-            except Exception:
-                # Never log handshake headers, credentials, request bodies or URLs.
-                pass
+            except Exception as error:
+                failure = link_failure(error)
+                if failure != last_failure:
+                    logger.warning("Agent connection /api/v1/link/agents: %s", failure)
+                    last_failure = failure
             finally:
+                if linked:
+                    linked.unlink(missing_ok=True)
                 if peer:
                     await peer.close()
             try:

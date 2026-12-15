@@ -171,3 +171,52 @@ def test_runtime_panel_without_local_analyzer(settings, monkeypatch):
         assert status["version"] == VERSION and status["writable"]
         assert not status["tshark"]["available"]
         assert client.get("/api/v1/nodes").status_code == 200
+
+
+def test_native_local_enrollment_without_public_origin(tmp_path):
+    root = tmp_path / "releases"
+    root.mkdir()
+    for name in ("bootstrap-agent.sh", "monitor-agent-linux-amd64", "monitor-agent-linux-arm64"):
+        (root / name).write_bytes(name.encode())
+    settings = Settings(data_dir=tmp_path / "data", release_dir=root,
+                        panel_local_url="http://127.0.0.1:8765", panel_public_url="")
+    with TestClient(create_app(settings), base_url=settings.panel_local_url) as client:
+        release = client.get("/api/v1/agent-release").raise_for_status().json()
+        assert release["local_available"] and not release["remote_available"]
+        assert not release["update_command"] and "127.0.0.1:8765" in release["local_update_command"]
+        body = {"name": "native", "transport": "wss"}
+        assert client.post("/api/v1/enrollments", json=body).status_code == 422
+        issued = client.post("/api/v1/enrollments", json={**body, "local": True}).raise_for_status().json()
+        exchange = {"enrollment_token": issued["enrollment_token"]}
+        status = "/api/v1/enrollments/" + issued["enrollment_id"]
+        for headers in ({"Host": "remote.example"}, {"X-Forwarded-For": "127.0.0.1"}):
+            assert client.post("/api/v1/enrollments/exchange", json=exchange, headers=headers).status_code == 403
+        registration = client.post("/api/v1/enrollments/exchange", json=exchange).raise_for_status().json()
+        assert client.get(status).json()["state"] == "enrolled"
+        assert "agent_token" not in client.get(status).json()
+        assert client.post("/api/v1/enrollments/exchange", json=exchange).status_code == 401
+        assert client.delete(status).json()["revoked"]
+        assert client.get("/api/v1/nodes").json()["items"] == []
+
+
+def test_proof_requires_configured_origin_and_never_returns_agent_token(tmp_path):
+    from backend.enrollment import identity_proof
+
+    settings = Settings(data_dir=tmp_path, panel_public_url="https://panel.example.org")
+    with TestClient(create_app(settings)) as client:
+        enrollment = client.post("/api/v1/enrollments", json={"name": "proof"}).raise_for_status().json()
+        status = "/api/v1/enrollments/" + enrollment["enrollment_id"]
+        assert client.get(status).json()["state"] == "pending"
+        client.delete(status).raise_for_status()
+        assert client.get(status).status_code == 404
+        from uuid import uuid4
+        node = str(uuid4())
+        token = "temporary-example-credential-not-a-secret"
+        with client.app.state.database.connect() as c:
+            c.execute("""INSERT INTO nodes(id,name,base_url,token,created_at,transport,installation_status)
+                VALUES(?,?,?,?,?,'wss','online')""", (node, "identity", "wss://channel/" + node, token, time.time()))
+        proof = {"node_id": node, "origin": settings.panel_public_url, "nonce": "a" * 64}
+        response = client.post("/api/v1/enrollments/identity", json=proof).raise_for_status().json()
+        assert response == {"proof": identity_proof(token, node, proof["origin"], proof["nonce"])}
+        assert token not in str(response)
+        assert client.post("/api/v1/enrollments/identity", json={**proof, "origin": "https://other.example.org"}).status_code == 403

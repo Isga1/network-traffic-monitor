@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter
 from fastapi.responses import FileResponse
 
-from . import VERSION
+from . import BUILD_ID, VERSION
 from .http_utils import APIError
 
 PACKAGES = {arch: f"monitor-agent-{VERSION}-linux-{arch}.tar.gz" for arch in ("amd64", "arm64")}
@@ -36,7 +36,13 @@ def _binary_info(root, stamps):
             while chunk := stream.read(1024 * 1024):
                 digest.update(chunk)
         packages[arch] = dict(package=name, sha256=digest.hexdigest())
-    return dict(architectures=packages, version=VERSION, format="onefile",
+    manifest = root / "build-manifest.json"
+    if manifest.is_file():
+        for cpu, item in json.loads(manifest.read_text()).items():
+            if cpu not in packages or item["sha256"] != packages[cpu]["sha256"]:
+                raise APIError(503, "RELEASE_MISMATCH", "Agent 构建与校验清单不一致")
+            packages[cpu]["build"] = item["build"]
+    return dict(architectures=packages, version=VERSION, build=BUILD_ID, format="onefile",
                 **packages["amd64"], bootstrap_sha256=hashlib.sha256((root / FILES[0]).read_bytes()).hexdigest())
 
 
@@ -63,14 +69,18 @@ def release_info(settings):
     }
 
 
-def install_command(settings, info, enrollment=None, *, uninstall=False):
-    url = settings.panel_public_url
+def install_command(settings, info, enrollment=None, *, uninstall=False, local=False):
+    url = settings.panel_local_url if local else settings.panel_public_url
+    if local and (not url or info.get("format") != "onefile"):
+        raise APIError(422, "LOCAL_PANEL_UNAVAILABLE", "本机命令需要支持回环部署的原生 Panel")
     if not url:
         raise APIError(
             422, "PUBLIC_URL_REQUIRED", "请配置可从 Agent 访问的 PANEL_PUBLIC_URL"
         )
-    pin = settings.panel_tls_pin
+    pin = "" if local else settings.panel_tls_pin
     curl = "curl --retry 3 --fail --silent --show-error --connect-timeout 15 --max-time 120 "
+    if local:
+        curl += "--noproxy '*' "
     if pin:
         curl += "--insecure --pinnedpubkey " + shlex.quote(pin) + " "
     args = ["--panel", url, "--sha256", info["sha256"]]
@@ -78,13 +88,16 @@ def install_command(settings, info, enrollment=None, *, uninstall=False):
         args += [f"--{arch}-sha256", package["sha256"]]
     if pin:
         args += ["--pin", pin]
-    args += ["--enrollment", enrollment] if enrollment else ["--upgrade"]
+    private_file = bool(enrollment and info.get("format") == "onefile")
+    if not private_file:
+        args += ["--enrollment", enrollment] if enrollment else ["--upgrade"]
     if uninstall:
         args = ["--uninstall"]
     shell = (
         "set -Eeuo pipefail; umask 077; "
         "command -v curl >/dev/null || { echo \'Install curl and ca-certificates first\' >&2; exit 1; }; "
         "W=$(mktemp -d); trap 'rm -rf -- \"$W\"' EXIT; "
+        + ('IFS= read -r token; printf "%s" "$token" > "$W/token"; unset token; ' if private_file else "")
         + curl
         + shlex.quote(url + "/api/v1/releases/" + VERSION + "/bootstrap-agent.sh")
         + ' -o "$W/bootstrap.sh"; printf "%s  %s\\n" '
@@ -92,7 +105,12 @@ def install_command(settings, info, enrollment=None, *, uninstall=False):
         + ' "$W/bootstrap.sh" | sha256sum -c - >/dev/null; '
         + 'bash "$W/bootstrap.sh" '
         + shlex.join(args)
+        + (' --enrollment-file "$W/token"' if private_file else "")
     )
+    if private_file:
+        # Pass the secret on stdin. It is never a sudo argument or a
+        # bootstrap process argument. The generated command itself is secret.
+        return "printf '%s\\n' " + shlex.quote(enrollment) + " | sudo bash -c " + shlex.quote(shell)
     return "sudo bash -c " + shlex.quote(shell)
 
 
@@ -128,10 +146,14 @@ def create_release_router(app):
     @router.get("/agent-release")
     def release():
         info = release_info(settings)
+        local = bool(settings.panel_local_url and info.get("format") == "onefile")
+        remote = bool(settings.panel_public_url)
         return {
-            **info,
-            "update_command": install_command(settings, info),
-            "uninstall_command": install_command(settings, info, uninstall=True) if info.get("format") == "onefile" else "sudo /opt/monitor-agent/uninstall-agent.sh",
+            **info, "local_available": local, "remote_available": remote,
+            "update_command": install_command(settings, info) if remote else None,
+            "local_update_command": install_command(settings, info, local=True) if local else None,
+            "uninstall_command": ("sudo /opt/monitor-agent/uninstall-agent.sh" if info.get("format") != "onefile"
+                else install_command(settings, info, uninstall=True, local=not remote) if remote or local else None),
             "uninstall_data": "默认保留配置与数据，--purge-data 删除两者，独立备份仍保留",
         }
 

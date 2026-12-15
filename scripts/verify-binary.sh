@@ -44,8 +44,8 @@ start=$(date +%s%3N)
 import pexpect,sys
 password=open(sys.argv[1]).read().strip()
 c=pexpect.spawn('/bin/bash',['scripts/install-panel.sh'], encoding="utf8", timeout=90)
-for prompt,value in [('Listen address',''),('Listen port',''),('Public HTTPS',sys.argv[2]),
-                     ('Administrator password',password),('Confirm password',password),('Install Wireshark','n')]:
+for prompt,value in [('Listen address',''),('Listen port',''),('Public HTTPS',''),
+                     ('Administrator password',password),('Confirm password',password),('Install Wireshark','n'),('Download optional DB-IP','n')]:
     c.expect_exact(prompt)
     c.sendline(value)
 c.expect(pexpect.EOF)
@@ -85,13 +85,14 @@ api("auth/login",{"password":(work/"password").read_text().strip()})
 assert not api("runtime")["tshark"]["available"]
 info=api("agent-release")
 assert info["format"]=="onefile" and len(info["architectures"])==2
-data=api("enrollments",{"name":"binary-test","transport":"wss"})
+assert info["local_available"] and not info["remote_available"]
+data=api("enrollments",{"name":"binary-test","transport":"wss","local":True})
 (work/"token").write_text(data["enrollment_token"])
 (work/"sha").write_text(info["bootstrap_sha256"])
 PY
 curl -fsS "$url/api/v1/releases/$version/bootstrap-agent.sh" -o "$work/agent"
 echo "$(cat "$work/sha")  $work/agent" | sha256sum -c -
-agent=(bash "$work/agent" --ca-file "$work/ca.pem" --panel "$external" "--$arch-sha256" "$(cut -d' ' -f1 agents/monitor-agent-linux-$arch.sha256)")
+agent=(bash "$work/agent" --panel "$url" "--$arch-sha256" "$(cut -d' ' -f1 agents/monitor-agent-linux-$arch.sha256)")
 if "${agent[@]}" --skip-deps --enrollment-file "$work/token"; then exit 1; fi
 test ! -e /usr/local/bin/monitor-agent
 "${agent[@]}" --yes --enrollment-file "$work/token"
@@ -111,6 +112,16 @@ wait_node() {
 }
 sleep 4
 wait_node capture
+sqlite_schema() {
+  python3 -c 'import sqlite3,sys; print(sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True).execute("PRAGMA user_version").fetchone()[0])' "$1"
+}
+test "$(sqlite_schema /var/lib/monitor-agent/monitor.sqlite3)" = 15
+test "$(sqlite_schema /var/lib/monitor-panel/monitor.sqlite3)" = 15
+"${deploy[@]}" --configure --panel "$external"
+"${agent[@]}" --configure --panel "$external" --ca-file "$work/ca.pem" --yes
+grep -Fxq "AGENT_PANEL_URL=wss://127.0.0.1:18765" /etc/monitor-agent/agent.env
+wait_node verify
+agent+=(--ca-file "$work/ca.pem")
 "${agent[@]}" --upgrade --skip-deps
 "${deploy[@]}" --repair
 openssl rand -hex 24 > "$work/password"

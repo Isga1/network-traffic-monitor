@@ -57,6 +57,7 @@ class Settings:
     packet_query_timeout_seconds: float = field(
         default_factory=lambda: float(os.getenv("PACKET_QUERY_TIMEOUT_SECONDS", "30"))
     )
+    new_db_schema: int = field(default_factory=lambda: int(os.getenv("MONITOR_NEW_DB_SCHEMA", "14")))
     mode: str = field(default_factory=lambda: os.getenv("MONITOR_MODE", "panel"))
     agent_token: str = field(default_factory=lambda: os.getenv("AGENT_TOKEN", ""))
     dumpcap_path: str | None = field(default_factory=find_dumpcap)
@@ -114,6 +115,9 @@ class Settings:
     panel_public_url: str = field(
         default_factory=lambda: os.getenv("PANEL_PUBLIC_URL", "").rstrip("/")
     )
+    panel_local_url: str = field(
+        default_factory=lambda: os.getenv("MONITOR_LOCAL_PANEL_URL", "").rstrip("/")
+    )
     panel_tls_cert: str | None = field(
         default_factory=lambda: os.getenv("PANEL_TLS_CERT")
     )
@@ -131,6 +135,8 @@ class Settings:
     )
 
     def __post_init__(self):
+        if self.new_db_schema not in (14, 15):
+            raise ValueError("MONITOR_NEW_DB_SCHEMA must be 14 or 15")
         if self.panel_public_url:
             parts = urlsplit(self.panel_public_url)
             if (
@@ -151,6 +157,12 @@ class Settings:
                 raise ValueError(
                     "PANEL_PUBLIC_URL requires an HTTPS origin (HTTP loopback only)"
                 )
+        if self.panel_local_url:
+            local = urlsplit(self.panel_local_url)
+            if (local.scheme != "http" or local.hostname not in ("127.0.0.1", "::1")
+                    or not local.port or local.path or local.query or local.fragment
+                    or local.username is not None):
+                raise ValueError("MONITOR_LOCAL_PANEL_URL requires a numeric loopback origin with a port")
         if self.panel_tls_pin and not re.fullmatch(
             r"sha256//[A-Za-z0-9+/]{43}=", self.panel_tls_pin
         ):

@@ -158,3 +158,26 @@ def test_offline_migration_handoff_is_single_use(settings, tmp_path, extra_commi
     db.initialize()
     with db.read() as c:
         assert ledger_bytes(c) is None
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_managed_schema_creates_compact_only_for_empty_database(settings, baseline, existing):
+    from backend.db import Database
+    database = Database(settings.data_dir / "monitor.sqlite3")
+    if existing:
+        database.initialize()
+    settings.new_db_schema = 15
+    for attempt in range(2):
+        with TestClient(create_app(settings)) as client:
+            with client.app.state.database.read() as c:
+                assert c.execute("PRAGMA user_version").fetchone()[0] == (14 if existing else 15)
+                assert c.execute("SELECT type FROM sqlite_schema WHERE name='packets'").fetchone()[0] == (
+                    "table" if existing else "view")
+            if attempt == 0:
+                capture_id = import_file(client, baseline)["capture_id"]
+            assert client.get(f"/api/v1/captures/{capture_id}/packets").json()["total"] == 1379
+            storage = client.app.state.storage
+            storage._balance("test")
+            with client.app.state.database.read() as c:
+                if storage.dbstat_available:
+                    assert ledger_bytes(c) == table_bytes(c)

@@ -328,6 +328,7 @@ export interface Health {
 export interface NodeInfo {
   transport?: "http" | "wss";
   agent_version?: string | null;
+  agent_build?: string | null;
   installation_status?: string | null;
   node_id: string;
   name: string;

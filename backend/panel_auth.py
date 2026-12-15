@@ -74,6 +74,7 @@ class PanelAuthorization:
             "/api/v1/auth/status",
             "/api/v1/auth/login",
             "/api/v1/enrollments/exchange",
+            "/api/v1/enrollments/identity",
         ) or path.startswith("/api/v1/releases/")
         if not path.startswith("/api/") or public:
             return await self.app(scope, receive, send)

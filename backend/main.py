@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException
 
-from . import VERSION
+from . import BUILD_ID, VERSION
 from .config import ROOT, Settings
 from .core.analyzer import check_tshark
 from .db import Database
@@ -117,7 +117,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(application: FastAPI):
         (settings.data_dir / "captures").mkdir(parents=True, exist_ok=True)
-        database.initialize()
+        database.initialize(new_schema=settings.new_db_schema)
         database.recover_interrupted()
         if settings.mode == "panel":
             initialize_admin(settings, database)
@@ -344,7 +344,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 command = "sudo dnf install wireshark-cli"
             elif distro == "alpine":
                 command = "apk add tshark"
-            return dict(version=VERSION, architecture=platform.machine(), sqlite=sqlite3.sqlite_version,
+            return dict(version=VERSION, build=BUILD_ID, architecture=platform.machine(), sqlite=sqlite3.sqlite_version,
                         system=os_info.get("PRETTY_NAME", platform.system()), tshark=shark,
                         dumpcap=dumpcap_health(detected), data_dir=str(settings.data_dir),
                         writable=settings.data_dir.is_dir() and os.access(settings.data_dir, os.W_OK | os.X_OK),

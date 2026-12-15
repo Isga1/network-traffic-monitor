@@ -465,7 +465,7 @@ class Database:
             finally:
                 connection.set_progress_handler(None, 0)
 
-    def initialize(self):
+    def initialize(self, *, new_schema=14):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         from .storage_capacity import install_accounting, migration_baseline
 
@@ -484,10 +484,23 @@ class Database:
             self.compact = version == COMPACT_VERSION
             if version > COMPACT_VERSION:
                 raise RuntimeError("unsupported newer database schema")
-            if self.compact:
+            new_compact = (new_schema == COMPACT_VERSION and version == 0 and not connection.execute(
+                "SELECT 1 FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+            ).fetchone())
+            if self.compact or new_compact:
                 start = SCHEMA.index("CREATE TABLE IF NOT EXISTS packets (")
                 end = SCHEMA.index("CREATE TABLE IF NOT EXISTS capture_jobs (", start)
-                connection.executescript(SCHEMA[:start] + SCHEMA[end:])
+                base = SCHEMA[:start] + SCHEMA[end:]
+                if new_compact:
+                    from .compact import create
+                    connection.executescript("BEGIN IMMEDIATE;\n" + base)
+                    create(connection)
+                    connection.execute(f"PRAGMA user_version={COMPACT_VERSION}")
+                    connection.commit()
+                    self.compact = True
+                    version = COMPACT_VERSION
+                else:
+                    connection.executescript(base)
             else:
                 connection.executescript(SCHEMA)
             columns = {
@@ -553,9 +566,10 @@ class Database:
                 "nodes": {
                     "transport": "TEXT NOT NULL DEFAULT 'http'",
                     "agent_version": "TEXT",
+                    "agent_build": "TEXT",
                     "installation_status": "TEXT",
                 },
-                "enrollment_tokens": {"transport": "TEXT NOT NULL DEFAULT 'http'"},
+                "enrollment_tokens": {"transport": "TEXT NOT NULL DEFAULT 'http'", "local_only": "INTEGER NOT NULL DEFAULT 0"},
                 "monitor_jobs": {
                     "recovery_policy": "TEXT NOT NULL DEFAULT '{}'",
                     "resume_attempts": "INTEGER NOT NULL DEFAULT 0",

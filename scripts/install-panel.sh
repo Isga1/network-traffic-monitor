@@ -7,10 +7,14 @@ role=panel
 bound=
 repo=https://github.com/Isga1/network-traffic-monitor/releases
 action= version= package= digest= host= port= panel= password= token= enrollment= ca= pin= amd64= arm64=
-yes= skip= purge=
+yes= skip= purge= panel_set= mirror= geoip= confirm= keep= backup_id= stage=arguments
+trap 'echo "Installation failed during $stage" >&2' ERR
 die() { echo "$*" >&2; exit 1; }
 while (($#)); do
   case "$1" in
+    --version|--package|--sha256|--host|--port|--panel|--download-source|--backup-id|--keep|--password-file|--enrollment|--enrollment-file|--ca-file|--pin|--amd64-sha256|--arm64-sha256)
+      (($# >= 2)) || die "Missing value for $1"
+      ;;&
     --version) version=${2#v}; shift 2;;
     --package) package=$2; shift 2;;
     --sha256) digest=$2; shift 2;;
@@ -18,7 +22,16 @@ while (($#)); do
     --arm64-sha256) arm64=$2; shift 2;;
     --host) host=$2; shift 2;;
     --port) port=$2; shift 2;;
-    --panel) panel=${2%/}; shift 2;;
+    --panel) panel=${2%/}; panel_set=1; shift 2;;
+    --clear-panel) panel=; panel_set=1; shift;;
+    --download-source) mirror=${2%/}; shift 2;;
+    --help|-h)
+      echo 'Usage: install-panel.sh [--install|--upgrade|--repair|--configure|--password|--deps|--status|--recover|--uninstall]'
+      echo 'Options: --yes --skip-deps --host IP --port PORT --panel HTTPS_ORIGIN --clear-panel --password-file FILE'
+      echo 'Downloads: --version VERSION [--download-source HTTPS_RELEASE_BASE --sha256 TRUSTED_HASH] or --package FILE --sha256 TRUSTED_HASH'
+      echo 'Maintenance: --migrate --confirm, --backups, --prune --backup-id ID --confirm, --restore --backup-id ID --confirm'
+      echo 'Uninstall retains configuration, data and backups unless --purge-data is specified for configuration and data.'
+      exit 0;;
     --password-file) password=$2; shift 2;;
     --enrollment) token=$2; shift 2;;
     --enrollment-file) enrollment=$2; shift 2;;
@@ -26,12 +39,23 @@ while (($#)); do
     --pin) pin=$2; shift 2;;
     --yes) yes=1; shift;;
     --skip-deps) skip=1; shift;;
+    --geoip) geoip=1; shift;;
     --purge-data) purge=1; shift;;
-    --install|--upgrade|--repair|--configure|--password|--deps|--status|--recover|--uninstall)
+    --confirm) confirm=1; shift;;
+    --backup-id) backup_id=$2; shift 2;;
+    --keep) keep=$2; shift 2;;
+    --install|--upgrade|--repair|--configure|--password|--deps|--status|--recover|--uninstall|--backups|--prune|--restore|--migrate)
       [[ -z $action ]] || die 'Specify one action'; action=${1#--}; shift;;
     *) die "Unknown option: $1";;
   esac
 done
+if [[ -n $mirror ]]; then
+  [[ $role == panel && -n $version && $mirror == https://* && $digest =~ ^[A-Fa-f0-9]{64}$ ]] ||
+    die 'A mirror requires explicit --version and a trusted --sha256'
+  repo=$mirror
+fi
+interactive=
+if ( : </dev/tty ) 2>/dev/null; then interactive=1; fi
 [[ $EUID == 0 ]] || die 'Run with sudo or as root'
 name=monitor-$role
 bin=/usr/local/bin/$name
@@ -79,34 +103,47 @@ fi
 status() {
   echo "$name current=${current:-absent} latest=${newest:-unknown} platform=$ID/$arch"
   systemctl --no-pager show "$name" -p ActiveState -p MainPID -p UnitFileState -p Result || true
+  if [[ -x $bin ]]; then "$bin" --build-info || true; fi
   for tool in tshark dumpcap; do command -v "$tool" || echo "$tool unavailable"; done
   [[ ! -e $backup/binary-pending.json ]] || echo 'Recovery required'
 }
 ask() {
   [[ -n $yes ]] && return 0
+  [[ $interactive ]] || return 1
   local answer
   read -r -p "$1 [y/N] " answer </dev/tty || return 1
   [[ $answer == [Yy] || $answer == yes ]]
 }
 if [[ -n $current ]]; then
   newest=$bound
-  if [[ $role == panel && -z $package && ( -z $action || $action == status || $action == upgrade ) ]]; then
+  if [[ $role == panel && -z $package && ( -z $action || $action == upgrade ) ]]; then
     newest=$(latest || echo unavailable)
   fi
   status
   if [[ -z $action && -z $version && -z $package && -z $yes ]]; then
-    echo '1 Upgrade  2 Specified version  3 Repair  4 Configure  5 Password  6 Dependencies  7 Status  8 Recover  9 Uninstall'
+    [[ $interactive ]] || die "Specify an action or --yes when no terminal is available"
+    echo '1 Upgrade  2 Specified version  3 Repair  4 Configure  5 Password  6 Dependencies  7 Status  8 Recover  9 Uninstall  10 Backups  11 Migrate database'
     read -r -p 'Action: ' choice </dev/tty
     case $choice in
       1) action=upgrade;;
       2) read -r -p 'Version: ' version </dev/tty; version=${version#v}; action=install;;
       3) action=repair;; 4) action=configure;; 5) action=password;; 6) action=deps;;
+      10) action=backups;; 11) ask 'Stop capture and migrate to schema v15?' || exit 0; action=migrate; confirm=1;;
       7) exit 0;; 8) action=recover;; 9) ask 'Uninstall and retain data?' || exit 0; action=uninstall;;
       *) exit 2;;
     esac
   fi
 fi
 if [[ $action == status ]]; then [[ -n $current ]] || status; exit 0; fi
+if [[ $action == backups || $action == prune || $action == restore || $action == migrate ]]; then
+  [[ -x $bin ]] || die 'Requires an installed OneFile executable'
+  admin=(--manage "$action")
+  [[ -z $backup_id ]] || admin+=(--backup-id "$backup_id")
+  [[ -z $keep ]] || admin+=(--keep "$keep")
+  [[ -z $confirm ]] || admin+=(--confirm)
+  "$bin" "${admin[@]}"
+  exit 0
+fi
 if [[ $action == recover ]]; then
   [[ -x $bin ]] || die 'Run the verified candidate executable --manage recover'
   "$bin" --manage recover
@@ -144,16 +181,17 @@ deps() {
 }
 if [[ $action == deps ]]; then deps; exit 0; fi
 if [[ $action == configure || $action == password ]]; then
-  [[ $role == panel && -x $bin ]] || die 'Requires an installed Panel binary'
-  package=$bin; digest=$(sha256sum "$bin" | cut -d' ' -f1)
+  [[ -x $bin && ( $role == panel || $action == configure ) ]] || die 'Requires an installed binary'
+  package=$bin
 fi
 if [[ $action == repair && -z $version ]]; then version=$current; fi
+stage=download
 if [[ -z $package ]]; then
   if [[ $role == panel ]]; then
     version=${version:-${newest:-$(latest)}} || die 'Cannot resolve the latest stable release'
     [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die 'Invalid version'
     base="$repo/download/v$version"
-    "${curl_cmd[@]}" "$base/$name-linux-$arch.sha256" -o "$work/sha256"
+    "${curl_cmd[@]}" "$base/$name-linux-$arch.sha256" -o "$work/sha256" || die "Cannot retrieve SHA-256 for release v$version ($arch)"
     read -r expected _ < "$work/sha256"
     [[ -z $digest || ${digest,,} == ${expected,,} ]] || die 'Release checksum differs from supplied SHA-256'
     digest=$expected
@@ -163,6 +201,7 @@ if [[ -z $package ]]; then
     base="$panel/api/v1/releases/$bound"
     version=$bound
     digest=$selected
+    if [[ $panel == http://* ]]; then curl_cmd+=(--noproxy "*"); fi
     if [[ -n $pin ]]; then
       [[ $pin =~ ^sha256//[A-Za-z0-9+/]{43}=$ ]] || die 'Invalid certificate pin'
       ca=$work/ca.pem
@@ -172,27 +211,38 @@ if [[ -z $package ]]; then
     if [[ -n $ca ]]; then curl_cmd+=(--cacert "$ca"); fi
   fi
   package="$work/$name"
-  "${curl_cmd[@]}" "$base/$name-linux-$arch" -o "$package"
+  "${curl_cmd[@]}" "$base/$name-linux-$arch" -o "$package" || die "Cannot download $name v$version ($arch)"
 fi
-[[ $digest =~ ^[a-fA-F0-9]{64}$ && $(sha256sum "$package" | cut -d' ' -f1) == ${digest,,} ]] || die 'SHA-256 mismatch'
-install -m 0700 "$package" "$work/verified"
-candidate=$work/verified
-[[ $(sha256sum "$candidate" | cut -d' ' -f1) == ${digest,,} ]] || die 'File changed'
+if [[ $action == configure || $action == password ]]; then
+  candidate=$bin
+else
+  [[ $digest =~ ^[a-fA-F0-9]{64}$ && $(sha256sum "$package" | cut -d' ' -f1) == ${digest,,} ]] || die 'SHA-256 mismatch'
+  install -m 0700 "$package" "$work/verified"
+  candidate=$work/verified
+  [[ $(sha256sum "$candidate" | cut -d' ' -f1) == ${digest,,} ]] || die 'File changed'
+fi
 label=$("$candidate" --version)
 [[ $label =~ ^$name\ ([0-9]+\.[0-9]+\.[0-9]+)$ ]] || die 'Wrong executable role'
 target=${BASH_REMATCH[1]}
 [[ -z $version || $version == "$target" ]] || die 'Version mismatch'
 [[ -z $bound || $bound == "$target" ]] || die 'Panel/Agent version mismatch'
-if [[ $role == panel && ( ! -e $cfg/panel.env || $action == configure ) && -z $yes ]]; then
+if [[ $role == panel && ( ! -e $cfg/panel.env || $action == configure ) && -z $yes && $interactive ]]; then
   if [[ -z $host ]]; then read -r -p 'Listen address [127.0.0.1]: ' host </dev/tty; fi
   if [[ -z $port ]]; then read -r -p 'Listen port [8765]: ' port </dev/tty; fi
-  if [[ -z $panel ]]; then read -r -p 'Public HTTPS origin: ' panel </dev/tty; fi
+  if [[ -z $panel_set ]]; then
+    previous_origin=$(sed -n 's/^PANEL_PUBLIC_URL=//p' "$cfg/panel.env" 2>/dev/null || true)
+    read -r -p "Public HTTPS origin [${previous_origin:-disabled}] (blank to retain, - to clear): " panel </dev/tty
+    if [[ $panel == - ]]; then panel=; panel_set=1; elif [[ -n $panel ]]; then panel_set=1; fi
+  fi
 fi
 if [[ $role == panel && ( ! -e $cfg/panel.env || $action == password ) && -z $password ]]; then
-  [[ -z $yes ]] || die 'Supply --password-file'
-  read -rs -p 'Administrator password (12+ characters): ' pw </dev/tty; echo
-  read -rs -p 'Confirm password: ' confirm </dev/tty; echo
-  [[ $pw == "$confirm" ]] || die 'Passwords do not match'
+  [[ -z $yes && $interactive ]] || die 'Supply --password-file'
+  while :; do
+    read -rs -p 'Administrator password (12+ characters): ' pw </dev/tty; echo
+    read -rs -p 'Confirm password: ' confirm </dev/tty; echo
+    if [[ $pw == "$confirm" && ${#pw} -ge 12 && ${#pw} -le 1024 ]]; then break; fi
+    echo 'Passwords must match and contain 12–1024 characters.' >&2
+  done
   password=$work/password
   printf '%s' "$pw" > "$password"; unset pw confirm
 fi
@@ -200,6 +250,25 @@ if [[ -n $token ]]; then
   enrollment=$work/enroll
   printf '%s' "$token" > "$enrollment"; unset token
 fi
+if [[ $action == configure || $action == password ]]; then
+  stage=configure
+  light=(--manage configure)
+  [[ -z $host ]] || light+=(--host "$host")
+  [[ -z $port ]] || light+=(--port "$port")
+  [[ -z $password ]] || light+=(--password-file "$password")
+  [[ -z $panel && -z $panel_set ]] || light+=(--panel "$panel")
+  [[ -z $ca ]] || light+=(--ca-file "$ca")
+  "$bin" "${light[@]}"
+  status
+  exit 0
+fi
+if [[ $role == agent && -n $enrollment ]]; then
+  stage=enrollment-preflight
+  preflight=(--manage preflight --panel "$panel")
+  [[ -z $ca ]] || preflight+=(--ca-file "$ca")
+  "$candidate" "${preflight[@]}"
+fi
+stage=dependencies
 deps
 id "$name" >/dev/null 2>&1 || useradd --system --user-group --home-dir "$data" --shell /usr/sbin/nologin "$name"
 [[ $(id -u "$name") != 0 && $(id -g "$name") != 0 ]] || die 'Dedicated non-root account required'
@@ -238,11 +307,20 @@ if [[ $role == agent ]]; then
   tool=$(command -v dumpcap)
   getent group wireshark >/dev/null || groupadd --system wireshark
   usermod -aG wireshark "$name"
-  chown root:wireshark "$tool"; chmod 0750 "$tool"; setcap cap_net_raw,cap_net_admin=eip "$tool"
   probe=$(runuser -u "$name" -- mktemp "$data/captures/.probe.XXXXXXXX")
-  systemd-run --quiet --wait --pipe --collect -p "User=$name" -p "Group=$name" -p SupplementaryGroups=wireshark \
-    -p 'CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN' "$tool" -q -i lo -a duration:1 -f 'udp and port 9' -w "$probe" || die 'dumpcap permission probe failed'
-  runuser -u "$name" -- tshark -n -r "$probe" -T fields -e frame.number >/dev/null || die 'TShark cannot read service files'
+  probe_dumpcap() {
+    systemd-run --quiet --wait --pipe --collect -p "User=$name" -p "Group=$name" -p SupplementaryGroups=wireshark \
+      -p 'CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN' "$tool" -q -i lo -a duration:1 -f 'udp and port 9' -w "$probe"
+  }
+  if ! probe_dumpcap; then
+    existing_caps=$(getcap "$tool")
+    owner=$(stat -c '%U:%G:%a' "$tool")
+    [[ -z $existing_caps && ( $owner == root:root:755 || $owner == root:wireshark:750 || $owner == root:wireshark:754 ) ]] ||
+      die 'Existing dumpcap permission or capabilities require review'
+    chown root:wireshark "$tool"; chmod 0750 "$tool"; setcap cap_net_raw,cap_net_admin=eip "$tool"
+    probe_dumpcap || die 'dumpcap permission probe failed'
+  fi
+  runuser -u "$name" -- env HOME="$data" XDG_CONFIG_HOME="$data/.config" tshark -n -r "$probe" -T fields -e frame.number >/dev/null || die 'TShark cannot read service files'
   rm -f -- "$probe"
   sed -i '/^\[Service\]/a SupplementaryGroups=wireshark\nCapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN' "$work/service"
 else
@@ -254,9 +332,12 @@ args=(--manage install --unit "$work/service")
 [[ -z $port ]] || args+=(--port "$port")
 [[ -z $password ]] || args+=(--password-file "$password")
 [[ -z $enrollment ]] || args+=(--enrollment-file "$enrollment")
-[[ -z $panel ]] || args+=(--panel "$panel")
+[[ -z $panel && -z $panel_set ]] || args+=(--panel "$panel")
 [[ -z $ca ]] || args+=(--ca-file "$ca")
+printf 'Deployment %s %s %s/%s\n' "$name" "$target" "$ID" "$arch"
+stage=switch-and-readiness
 "$candidate" "${args[@]}"
+current_install=$current
 current=$target
 status
 if [[ $role == panel ]]; then
@@ -264,4 +345,11 @@ if [[ $role == panel ]]; then
   port=$(sed -n 's/^MONITOR_PORT=//p' "$cfg/panel.env")
   [[ $host != *:* ]] || host="[$host]"
   echo "Panel: http://${host:-127.0.0.1}:${port:-8765}"
+  echo "Generate a local or remote Agent command in Panel → 节点管理."
+  if [[ $geoip || ( ! $current_install && ! $yes ) ]] && { [[ $geoip ]] || ask 'Download optional DB-IP Lite databases (CC BY 4.0)?'; }; then
+    for kind in country asn; do
+      runuser -u "$name" -- env MONITOR_DATA_DIR="$data" "$bin" --geoip "$kind" ||
+        echo "Optional DB-IP $kind update failed. Retry from Panel runtime settings." >&2
+    done
+  fi
 fi

@@ -35,6 +35,8 @@ WORKDIR /build
 COPY --from=inputs / .
 COPY --from=x86 /build/dist/monitor-agent-linux-amd64 agents/
 COPY --from=arm /build/dist/monitor-agent-linux-arm64 agents/
+COPY --from=x86 /build/dist/agent-build-amd64.json agents/
+COPY --from=arm /build/dist/agent-build-arm64.json agents/
 COPY --from=frontend /build/dist frontend/dist
 RUN sh build.sh && /venv/bin/python scripts/build-onefile.py panel --resources agents
 FROM scratch AS verified

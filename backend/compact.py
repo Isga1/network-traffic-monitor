@@ -104,7 +104,7 @@ def migrate_copy(c, *, change_counter=None):
         c.execute("DROP INDEX packets_flow_capture")
         create(c)
         c.execute("INSERT INTO packet_keys(uuid) SELECT DISTINCT capture_id FROM old_packets ORDER BY capture_id")
-        c.execute("UPDATE packet_keys SET high_water=(SELECT max(kid) FROM packet_keys) WHERE kid=0")
+        c.execute("UPDATE packet_keys SET high_water=(SELECT coalesce(max(kid),0) FROM packet_keys) WHERE kid=0")
         add_codes(c, "old_packets", quota)
         values = ",".join(map(encode, FIELDS))
         c.execute(f"""INSERT INTO packet_data SELECT k.kid,{values} FROM old_packets p NOT INDEXED

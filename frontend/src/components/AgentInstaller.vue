@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref } from "vue";
 import { request, date, type NodeInfo } from "../api";
 defineProps<{ nodes: NodeInfo[] }>();
 const emit = defineEmits<{ changed: [] }>();
+const placement = ref<"local" | "remote">("remote");
+const enrollmentId = ref("");
 const name = ref(""),
   command = ref(""),
   expires = ref(""),
@@ -12,29 +14,54 @@ const name = ref(""),
   node = ref("");
 const release = ref<{
   version: string;
-  update_command: string;
-  uninstall_command: string;
+  update_command: string | null;
+  uninstall_command: string | null;
+  local_update_command: string | null;
+  local_available: boolean;
+  remote_available: boolean;
 } | null>(null);
+const updateCommand = computed(() => placement.value === "local" ? release.value?.local_update_command : release.value?.update_command);
 let timer: ReturnType<typeof setInterval> | undefined;
 async function create() {
   busy.value = true;
   error.value = "";
   command.value = "";
   try {
-    const data = await request<{ install_command: string; expires_at: string }>(
+    const data = await request<{ install_command: string; expires_at: string; enrollment_id: string }>(
       "/enrollments",
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: name.value, transport: "wss" }),
+        body: JSON.stringify({ name: name.value, transport: "wss", local: placement.value === "local" }),
       },
     );
+    enrollmentId.value = data.enrollment_id;
     command.value = data.install_command;
     expires.value = data.expires_at;
   } catch (e) {
     error.value = e instanceof Error ? e.message : "生成失败";
   } finally {
     busy.value = false;
+  }
+}
+async function registration(revoke = false) {
+  if (revoke && !window.confirm("撤销该凭据，并清理关联的从未连接节点？")) return;
+  try {
+    error.value = "";
+    const path = "/enrollments/" + enrollmentId.value;
+    if (revoke) {
+      await request(path, { method: "DELETE" });
+      notice.value = "凭据已撤销";
+      command.value = enrollmentId.value = "";
+      emit("changed");
+    } else {
+      const result = await request<{ state: string }>(path);
+      const states: Record<string, string> = { pending: "尚未兑换", expired: "已过期", enrolled: "已登记，尚未连接",
+        connected: "已建立连接", online: "已完成首次上线", removed: "关联节点已删除" };
+      notice.value = states[result.state] || "请查看节点列表";
+    }
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : "无法核实注册";
   }
 }
 async function copy(text: string) {
@@ -64,6 +91,7 @@ async function rotate() {
 onMounted(async () => {
   try {
     release.value = await request("/agent-release");
+    if (release.value?.local_available && !release.value.remote_available) placement.value = "local";
   } catch (e) {
     error.value = e instanceof Error ? e.message : "发行版尚未配置";
   }
@@ -86,7 +114,14 @@ onUnmounted(() => {
     </div>
     <p v-if="error" class="notice error" role="alert">{{ error }}</p>
     <p v-if="notice" class="notice success" role="status">{{ notice }}</p>
+    <p v-if="release && !release.remote_available && !release.local_available" class="muted">请配置公网 HTTPS 地址，或使用支持回环监听的原生 Panel。</p>
     <form class="iteration-form" @submit.prevent="create">
+      <label>Agent 位置
+        <select v-model="placement">
+          <option value="local" :disabled="!!release && !release.local_available">Panel 同一主机</option>
+          <option value="remote" :disabled="!!release && !release.remote_available">远程主机</option>
+        </select>
+      </label>
       <label
         >新安装节点名称<input
           v-model="name"
@@ -96,7 +131,7 @@ onUnmounted(() => {
           placeholder="例如：应用服务器"
       /></label>
       <div class="iteration-form-actions">
-        <button class="button primary small" :disabled="busy">
+        <button class="button primary small" :disabled="busy || (!!release && !(placement === 'local' ? release.local_available : release.remote_available))">
           生成一键安装命令</button
         ><span class="muted">一次性注册凭据 10 分钟内有效。</span>
       </div>
@@ -115,6 +150,10 @@ onUnmounted(() => {
         系统将下载并校验版本包，自动登记后上线。无需开放 Agent
         入站端口；安装失败时可查看终端结果及 journalctl -u monitor-agent。
       </p>
+    </div>
+    <div v-if="enrollmentId" class="iteration-toolbar">
+      <button type="button" @click="registration()">核实本次注册</button>
+      <button type="button" @click="registration(true)">撤销凭据或清理未连接节点</button>
     </div>
     <div class="table-scroll">
       <table aria-label="Agent 安装结果">
@@ -141,7 +180,7 @@ onUnmounted(() => {
                       : "待核实"
               }}
             </td>
-            <td>{{ item.agent_version || "—" }}</td>
+            <td>{{ item.agent_version || "—" }} <small v-if="item.agent_build" :title="item.agent_build">{{ item.agent_build.slice(0, 10) }}</small></td>
           </tr>
         </tbody>
       </table>
@@ -149,18 +188,18 @@ onUnmounted(() => {
     <details v-if="release" class="iteration-events">
       <summary>更新与卸载</summary>
       <p>版本更新保留本机数据与独立凭据；同版本重复执行会核实并跳过。</p>
-      <textarea
+      <textarea v-if="updateCommand"
         readonly
-        :value="release.update_command"
+        :value="updateCommand"
         aria-label="Agent 更新命令"
         rows="5"
         spellcheck="false"
-      /><button class="button small" @click="copy(release.update_command)">
+      /><button v-if="updateCommand" class="button small" @click="copy(updateCommand)">
         复制更新命令
       </button>
       <p>卸载并保留采集数据：</p>
-      <code>{{ release.uninstall_command }}</code
-      ><button class="text-button" @click="copy(release.uninstall_command)">
+      <code v-if="release.uninstall_command">{{ release.uninstall_command }}</code
+      ><button v-if="release.uninstall_command" class="text-button" @click="copy(release.uninstall_command)">
         复制卸载命令
       </button>
       <p class="muted">
