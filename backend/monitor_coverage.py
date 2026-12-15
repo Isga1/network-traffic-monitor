@@ -384,7 +384,7 @@ def traffic_window(
                     SELECT id FROM monitor_segments WHERE monitor_id=? AND coverage_start IS NULL
                         AND start_time<? AND end_time>=?
                 )
-                SELECT s.coverage_start,s.coverage_end,s.coverage_source,s.start_time,s.end_time,s.status,s.capture_run_id,
+                SELECT s.coverage_start,s.coverage_end,s.coverage_source,s.start_time,s.end_time,s.status,s.capture_run_id,s.analysis_mode,
                        (m.segment_id IS NOT NULL AND s.closed_at>=?) AS retained
                 FROM candidates x JOIN monitor_segments s ON s.id=x.id
                 LEFT JOIN monitor_statistics m ON m.segment_id=s.id AND m.interval_seconds=?
@@ -410,6 +410,7 @@ def traffic_points(rows, runs, segments, low, high, interval, direction, limit, 
     run_map = {r["id"]: r for r in runs}
     evidence = {"good": [], "pending": [], "expired": [], "unavailable": []}
     legacy_buckets = set()
+    mode_ranges = {}
     for s in segments:
         a = s["coverage_start"]
         b = s["coverage_end"]
@@ -458,6 +459,10 @@ def traffic_points(rows, runs, segments, low, high, interval, direction, limit, 
         else:
             kind = "unavailable"
         evidence[kind].append((a, b))
+        if kind == "good":
+            mode = (s["analysis_mode"] if "analysis_mode" in s.keys() else None) or "detail"
+            mode_ranges.setdefault(mode, []).append((a, b))
+    mode_ranges = {mode: merge_ranges(ranges) for mode, ranges in mode_ranges.items()}
     evidence = {k: merge_ranges(v) for k, v in evidence.items()}
     good = evidence["good"]
     good_starts = [a for a, _ in good]
@@ -503,9 +508,11 @@ def traffic_points(rows, runs, segments, low, high, interval, direction, limit, 
             if bucket in legacy_buckets and packets:
                 state, reason = "observed_partial", "legacy_coverage_unknown"
                 item = {"packet_count": packets, "byte_count": size}
+        sources = [mode for mode, bounds in mode_ranges.items() if intersects(bounds, a, b)]
         items.append(
             {
                 **item,
+                "capture_modes": sources,
                 "bucket_start": utc(bucket),
                 "state": state,
                 "reason": reason,

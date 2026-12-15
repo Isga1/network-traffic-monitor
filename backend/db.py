@@ -215,6 +215,14 @@ CREATE TABLE IF NOT EXISTS monitor_segments (
     packet_count INTEGER NOT NULL DEFAULT 0, byte_count INTEGER NOT NULL DEFAULT 0,
     start_time REAL, end_time REAL, error TEXT, UNIQUE(monitor_id,sequence), UNIQUE(monitor_id,source_path)
 );
+CREATE TABLE IF NOT EXISTS monitor_summary_samples (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    segment_id TEXT NOT NULL UNIQUE REFERENCES monitor_segments(id) ON DELETE CASCADE,
+    monitor_id TEXT NOT NULL REFERENCES monitor_jobs(id) ON DELETE CASCADE,
+    recorded_at REAL NOT NULL,
+    payload TEXT NOT NULL CHECK(length(CAST(payload AS BLOB))<=16384)
+);
+CREATE INDEX IF NOT EXISTS monitor_summary_recent ON monitor_summary_samples(monitor_id,id DESC);
 CREATE TABLE IF NOT EXISTS monitor_buckets (
     segment_id TEXT NOT NULL REFERENCES monitor_segments(id) ON DELETE CASCADE,
     monitor_id TEXT NOT NULL REFERENCES monitor_jobs(id) ON DELETE CASCADE,
@@ -579,12 +587,17 @@ class Database:
                     "recovery_blocker": "TEXT",
                     "recovery_metadata_target": "INTEGER",
                     "epoch_started_at": "REAL",
+                    "adaptive_summary": "INTEGER NOT NULL DEFAULT 0",
+                    "analysis_mode": "TEXT NOT NULL DEFAULT 'detail'",
+                    "analysis_reason": "TEXT",
                     "data_version": "INTEGER NOT NULL DEFAULT 0",
                     "lost_segments": "INTEGER NOT NULL DEFAULT 0",
                     "failed_segments": "INTEGER NOT NULL DEFAULT 0",
                     "queue_pauses": "INTEGER NOT NULL DEFAULT 0",
                 },
                 "monitor_segments": {
+                    "analysis_mode": "TEXT",
+                    "analysis_reason": "TEXT",
                     "capture_run_id": "TEXT REFERENCES monitor_capture_runs(id)",
                     "coverage_start": "REAL",
                     "coverage_end": "REAL",
@@ -609,6 +622,9 @@ class Database:
                 connection.execute(
                     "INSERT OR IGNORE INTO monitor_statistics SELECT DISTINCT segment_id,interval_seconds FROM monitor_buckets"
                 )
+            connection.execute("""CREATE INDEX IF NOT EXISTS monitor_adaptive_coverage
+                                  ON monitor_segments(monitor_id,COALESCE(coverage_start,start_time,closed_at))
+                                  WHERE analysis_mode IN ('summary','lite') AND status='completed'""")
             connection.executescript(STORAGE_INDEXES)
             connection.execute("""
                 CREATE TRIGGER IF NOT EXISTS captures_packet_index_changed

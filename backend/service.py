@@ -1,5 +1,6 @@
 import logging
 import json
+import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -12,6 +13,7 @@ from .packet_index import PacketStage
 from .alerts import evaluate_capture
 from .insights import save_insights, ensure_saved_insights
 from .compact import delete_packets
+from .sqlite_writer import busy
 from .storage_capacity import CalibrationRequired, MetadataPressure, confirm_publication, metadata_write
 
 logger = logging.getLogger(__name__)
@@ -134,7 +136,7 @@ class ImportService:
             if attempt or not storage or not storage.wait_for_metadata(pressure.growth, phases):
                 raise pressure
 
-    def analyze_saved(self, capture_id: str, raw_path: str, local_ips: list[str], phases=None):
+    def analyze_saved(self, capture_id: str, raw_path: str, local_ips: list[str], phases=None, *, mode="detail"):
         from .monitor import publish_segment
         from .detection import protect_new_capture
         from .pcap import interface_statistics
@@ -144,8 +146,9 @@ class ImportService:
         detector = getattr(self.database, "detector", None)
         if phases is None:
             phases = {}
+        summarized = mode in ("summary", "lite")
         try:
-            with self.database.connect() as connection:
+            with self.database.connect(write_timeout=.25 if summarized else None) as connection:
                 changed = connection.execute(
                     "UPDATE captures SET status='analyzing' WHERE id=? AND status IN ('queued','analyzing')",
                     (capture_id,),
@@ -153,6 +156,10 @@ class ImportService:
                 if not changed:
                     return
                 connection.execute("UPDATE monitor_segments SET status='analyzing' WHERE capture_id=?", (capture_id,))
+
+            if summarized:
+                from .monitor_summary import summarize_segment
+                return summarize_segment(self, capture_id, raw_path, local_ips, phases, mode)
 
             def progress(count: int):
                 with self.database.connect() as connection:
@@ -239,6 +246,9 @@ class ImportService:
                     detector.wake.set()
                 return analysis.total_packets, analysis.total_bytes
         except Exception as error:
+            if summarized and isinstance(error, sqlite3.OperationalError) and busy(error):
+                # Replay the ledger-owned source after the writer is available.
+                raise
             if isinstance(error, AnalysisError):
                 code, message = error.code, str(error)
             else:

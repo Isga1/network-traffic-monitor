@@ -17,7 +17,9 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, Query
 from pydantic import BaseModel, ConfigDict, Field
 
+from .adaptive_capture import AdaptiveCapture, SUMMARY_MODES
 from .capture import CaptureService, capture_interfaces
+from .interface_counters import InterfaceCounters
 from .http_utils import APIError, normalize_ip, utc
 from .monitor_coverage import CoverageBusy, CoverageRecorder, traffic_window
 from .sqlite_writer import busy
@@ -37,6 +39,7 @@ class StartMonitor(BaseModel):
     source_label: str = Field(default="", max_length=120)
     recover_on_restart: bool = False
     recover_on_pressure: bool = False
+    adaptive_summary: bool = False
 
 
 def publish_segment(connection, capture_id):
@@ -112,6 +115,9 @@ def monitor_job_summary(row):
         "provisional": row["status"] in ACTIVE,
         "tool_statistics": json.loads(row["tool_statistics"]) if row["tool_statistics"] else None,
         "recovery_policy": json.loads(row["recovery_policy"]),
+        "adaptive_summary": bool(row["adaptive_summary"]),
+        "analysis_mode": row["analysis_mode"],
+        "analysis_reason": row["analysis_reason"],
         "recovery_blocker": row["recovery_blocker"],
         "recovery_metadata_target": row["recovery_metadata_target"],
         "metadata_required_bytes": row["metadata_required_bytes"],
@@ -134,6 +140,8 @@ class MonitorService:
         self.recovery_busy = False
         self.closing = False
         self.process_factory = subprocess.Popen
+        self.interface_counters = InterfaceCounters(settings.capture_interfaces)
+        self.interface_counters.thread.start()
         (settings.data_dir / "rings").mkdir(exist_ok=True)
 
     def get(self, job_id):
@@ -172,6 +180,8 @@ class MonitorService:
         return {
             **self.job_summary(row),
             "pending_segments": pending,
+            "interface_traffic": self.interface_counters.describe(row["interface"]),
+            "adaptive": control.status() if (control := self.controls.get(row["id"], {}).get("adaptive")) else None,
             "performance": performance,
             "recovery_reclaim": self.storage.recovery_reclaim_status(row["id"])
                 if row["pause_reason"] == "metadata_pressure" else None,
@@ -190,7 +200,7 @@ class MonitorService:
     def create(self, body):
         params = body.model_dump(mode="json")
         params.pop("request_id")
-        for key in ("recover_on_restart", "recover_on_pressure"):
+        for key in ("recover_on_restart", "recover_on_pressure", "adaptive_summary"):
             if not params[key]:
                 params.pop(key)
         if params["local_ips"] is not None:
@@ -221,7 +231,7 @@ class MonitorService:
                 if params["local_ips"] is not None
                 else interfaces[body.interface]["addresses"]
             )
-            self.storage.require_metadata_baseline()
+            mode, reason = self._admission_mode(body.adaptive_summary)
             job_id = str(uuid4())
             with self.database.connect() as connection:
                 connection.execute("BEGIN IMMEDIATE")
@@ -240,7 +250,7 @@ class MonitorService:
                     ),
                 )
                 connection.execute(
-                    "UPDATE monitor_jobs SET recovery_policy=? WHERE id=?",
+                    "UPDATE monitor_jobs SET recovery_policy=?,adaptive_summary=?,analysis_mode=?,analysis_reason=? WHERE id=?",
                     (
                         json.dumps(
                             {
@@ -248,7 +258,7 @@ class MonitorService:
                                 "on_pressure": body.recover_on_pressure,
                             }
                         ),
-                        job_id,
+                        int(body.adaptive_summary), mode, reason, job_id,
                     ),
                 )
             self._launch(job_id)
@@ -267,14 +277,38 @@ class MonitorService:
         ):
             raise APIError(409, "CAPTURE_BUSY", "节点已有采集任务，请先停止该任务")
 
+    def _admission_mode(self, adaptive, mode="detail", reason=None):
+        if mode in SUMMARY_MODES:
+            return mode, reason
+        try:
+            self.storage.require_metadata_baseline()
+        except APIError as error:
+            if not adaptive or error.code not in ("METADATA_QUOTA_EXCEEDED", "METADATA_UNPROVEN", "METADATA_CALIBRATING"):
+                raise
+            return "summary", "metadata_pressure"
+        return mode, reason
+
+    def _adaptive_state(self, row):
+        if not row["adaptive_summary"]:
+            return None
+        mode, reason = row["analysis_mode"], row["analysis_reason"]
+        if reason == "healthy_probe":
+            mode, reason = "summary", "interrupted_probe"
+        return AdaptiveCapture(self.settings.monitor_queue_size + 1, self.settings.monitor_segment_seconds, mode, reason)
+
     def _launch(self, job_id):
         control = {
             "stop": threading.Event(),
             "reason": None,
             "done": threading.Event(),
             "pool": threading.BoundedSemaphore(self.settings.monitor_queue_size + 1),
+            "adaptive": self._adaptive_state(self.get(job_id)),
         }
         with self.lock:
+            previous = self.controls.get(job_id, {}).get("adaptive")
+            if previous and control["adaptive"]:
+                previous.new_epoch()
+                control["adaptive"] = previous
             self.controls = {key: value for key, value in self.controls.items()
                              if not value["done"].is_set() or value.get("retry_at") or value.get("finalization_failed")}
             self.controls[job_id] = control
@@ -304,16 +338,17 @@ class MonitorService:
                 if not self.storage.has_capacity():
                     self.storage.request_maintenance()
                     raise APIError(507, "STORAGE_PRESSURE", "存储条件尚未恢复")
-                self.storage.require_metadata_baseline()
+                mode, reason = self._admission_mode(
+                    row["adaptive_summary"], row["analysis_mode"], row["analysis_reason"])
                 with self.database.connect() as connection:
                     connection.execute("BEGIN IMMEDIATE")
                     self._check_slot(connection, job_id)
                     if not connection.execute(
                         """UPDATE monitor_jobs SET status='queued',pause_reason=NULL,error_code=NULL,
                         error_message=NULL,stopped_at=NULL,tool_statistics=NULL,metadata_required_bytes=0,
-                        recovery_blocker=NULL,recovery_metadata_target=NULL
+                        recovery_blocker=NULL,recovery_metadata_target=NULL,analysis_mode=?,analysis_reason=?
                         WHERE id=? AND status=? AND pause_reason IS ? AND recovery_policy=?""",
-                        (job_id, row["status"], row["pause_reason"], row["recovery_policy"]),
+                        (mode, reason, job_id, row["status"], row["pause_reason"], row["recovery_policy"]),
                     ).rowcount:
                         raise APIError(409, "CAPTURE_BUSY", "恢复条件已变化")
                 self.storage.reset_recovery_reclaim(job_id)
@@ -436,13 +471,25 @@ class MonitorService:
 
         def analyze():
             started = time.monotonic()
-            with self.database.connect() as connection:
-                capture = connection.execute(
-                    "SELECT monitor_id,raw_path,local_ips,segment_index FROM captures WHERE id=?", (capture_id,)
-                ).fetchone()
+            adaptive = control.get("adaptive")
+            with self.database.connect(write_timeout=.25 if adaptive else None) as connection:
+                capture = connection.execute("""
+                    SELECT c.monitor_id,c.raw_path,c.local_ips,c.segment_index,s.analysis_mode,s.analysis_reason
+                    FROM captures c JOIN monitor_segments s ON s.capture_id=c.id WHERE c.id=?
+                """, (capture_id,)).fetchone()
+                mode = capture["analysis_mode"] or "detail"
+                reason = capture["analysis_reason"]
+                if adaptive and not capture["analysis_mode"]:
+                    pending = connection.execute(f"SELECT COUNT(*) FROM monitor_segments WHERE monitor_id=? AND {PENDING_SEGMENTS}",
+                                                 (capture["monitor_id"],)).fetchone()[0]
+                    mode, reason = adaptive.choose(started, pending, started - queued_at)
+                    connection.execute("UPDATE monitor_segments SET analysis_mode=?,analysis_reason=? WHERE capture_id=?",
+                                       (mode, reason, capture_id))
+                    self._save_adaptive(connection, capture["monitor_id"], adaptive.status())
             phases = {"receive": receive, "queued": started - queued_at}
+            kwargs = {"mode": mode} if mode in SUMMARY_MODES else {}
             result = self.imports.analyze_saved(
-                capture_id, capture["raw_path"], json.loads(capture["local_ips"]), phases
+                capture_id, capture["raw_path"], json.loads(capture["local_ips"]), phases, **kwargs
             )
             diagnostic = None
             with self.database.connect() as connection:
@@ -466,13 +513,45 @@ class MonitorService:
                             (owner,),
                         ).fetchone()[0],
                     }
-            if status["status"] == "completed":
-                self.storage.schedule(capture_id)
+                if adaptive:
+                    pending = connection.execute(f"SELECT COUNT(*) FROM monitor_segments WHERE monitor_id=? AND {PENDING_SEGMENTS}",
+                                                 (capture["monitor_id"],)).fetchone()[0]
+            ok = status["status"] == "completed"
+            error_code = status["error_code"]
+            metadata_error = error_code in ("METADATA_QUOTA_EXCEEDED", "METADATA_CALIBRATION_REQUIRED")
+            recoverable = adaptive and ((mode == "detail" and metadata_error)
+                                        or (mode == "summary" and error_code == "ANALYSIS_TIMEOUT"))
+            if adaptive:
+                now = time.monotonic()
+                if now >= control.get("resource_check_at", 0):
+                    # Reserve room for a detailed trial. This is advisory, the
+                    # existing hard checks still run on actual publication.
+                    disk = self.storage.disk()
+                    healthy = (disk["free_ratio"] >= .18 and disk["free_bytes"] >= int(1.25 * 1024**3)
+                               and self.storage.has_capacity(self.settings.monitor_segment_bytes))
+                    if healthy and (mode in SUMMARY_MODES or adaptive.status()["probing"]):
+                        limit = self.storage.recovery_metadata_target(self.storage.policy().metadata_quota_bytes,
+                                                                      "metadata_pressure", 0)
+                        healthy = limit > 0 and self.storage.recovery_metadata_fits(limit)
+                    control.update(resource_check_at=now + 5, resources_healthy=healthy)
+                healthy = control["resources_healthy"]
+                adaptive.finished(time.monotonic(), pending, time.monotonic() - started + receive, phases, ok,
+                                  healthy_resources=healthy)
+                if recoverable:
+                    adaptive.pressure("metadata_pressure" if metadata_error else "decode_throughput", severe=True)
+                    self.storage.request_maintenance()
+                state = adaptive.status()
+                if (state["mode"], state["reason"]) != (mode, reason):
+                    with self.database.connect(write_timeout=.25) as connection:
+                        self._save_adaptive(connection, capture["monitor_id"], state)
+            if ok:
+                self.storage.schedule(capture_id, "delete_summary" if mode in SUMMARY_MODES else "compress")
                 self.storage.request_maintenance()
-            elif status["status"] == "failed":
-                control["reason"] = control["reason"] or (
-                    "metadata_pressure" if status["error_code"] in ("METADATA_QUOTA_EXCEEDED", "METADATA_CALIBRATION_REQUIRED") else "analysis_failed"
-                )
+            elif status["status"] == "failed" and not recoverable:
+                reason = ("metadata_pressure" if metadata_error else
+                          "disk_watermark" if error_code == "SUMMARY_DISK_WATERMARK" else
+                          "queue_pressure" if adaptive and error_code == "ANALYSIS_TIMEOUT" else "analysis_failed")
+                control["reason"] = control["reason"] or reason
                 control["stop"].set()
             if result is not None:
                 self.storage.performance.segment(capture["monitor_id"], phases, *result,
@@ -481,9 +560,14 @@ class MonitorService:
         def finished(future):
             try:
                 future.result()
-            except Exception:
-                logger.exception("Segment worker interrupted: %s", capture_id)
-                control["reason"] = control["reason"] or "segment_failed"
+            except Exception as error:
+                if (adaptive := control.get("adaptive")) and isinstance(error, sqlite3.OperationalError) and busy(error):
+                    adaptive.pressure("database_pressure")
+                    control["reason"] = control["reason"] or "coverage_write_busy"
+                    control["replay_needed"] = True
+                else:
+                    logger.exception("Segment worker interrupted: %s", capture_id)
+                    control["reason"] = control["reason"] or "segment_failed"
                 control["stop"].set()
             finally:
                 if pool := control.get("pool"):
@@ -492,6 +576,13 @@ class MonitorService:
         future = self.imports.executor.submit(analyze)
         future.add_done_callback(finished)
         return future
+
+    @staticmethod
+    def _save_adaptive(connection, job_id, state):
+        mode, reason = state["mode"], state["reason"]
+        connection.execute("""UPDATE monitor_jobs SET analysis_mode=?,analysis_reason=?
+                              WHERE id=? AND (analysis_mode!=? OR analysis_reason IS NOT ?)""",
+                           (mode, reason, job_id, mode, reason))
 
     def _settle_ring(self, job_id, root):
         # The writer is gone. Its reservation now covers only files still in the ring.
@@ -534,6 +625,8 @@ class MonitorService:
             control["finalization_failed"] = True
             self.storage.performance.count("capture", "finalization_failed")
         finally:
+            if control.pop("replay_needed", False) and not control.get("finalization_failed") and not self.closing:
+                control["retry_at"] = time.monotonic() + 2
             control["done"].set()
 
     def _capture(self, job_id, control):
@@ -642,7 +735,11 @@ class MonitorService:
                                 continue
                             if self.closing or control["stop"].is_set():
                                 continue
+                            if adaptive := control.get("adaptive"):
+                                adaptive.arrival(time.monotonic())
                             if not pool.acquire(blocking=False):
+                                if adaptive:
+                                    adaptive.pressure("queue_pressure")
                                 control["reason"] = control["reason"] or "queue_pressure"
                                 control["stop"].set()
                                 continue
@@ -674,10 +771,15 @@ class MonitorService:
                             self.storage.request_maintenance()
                             control["reason"] = control["reason"] or "disk_watermark"
                             control["stop"].set()
-                        elif self.storage.usage()["accounted_bytes"] > self.settings.raw_quota_bytes:
-                            self.storage.request_maintenance()
-                            control["reason"] = control["reason"] or "storage_pressure"
-                            control["stop"].set()
+                        else:
+                            accounted = self.storage.usage()["accounted_bytes"]
+                            quota = self.settings.raw_quota_bytes
+                            if accounted > quota:
+                                self.storage.request_maintenance()
+                                control["reason"] = control["reason"] or "storage_pressure"
+                                control["stop"].set()
+                            elif accounted + self.settings.monitor_segment_bytes > quota and (adaptive := control.get("adaptive")):
+                                adaptive.pressure("storage_pressure")
                 statistics["stop_requested_at"] = utc(capture_stopped_at)
                 self._stopping(job_id, control, root, statistics)
                 reader.join()
@@ -735,6 +837,9 @@ class MonitorService:
                 if not self.closing:
                     for path in sorted(root.glob("*.pcapng")):
                         pool.acquire()
+                        if control.get("replay_needed"):
+                            pool.release()
+                            break
                         self._receive(job_id, path, reservation, control, draining=True)
                 if not any(root.glob("*.pcapng")):
                     self.storage.release(reservation)
@@ -754,7 +859,7 @@ class MonitorService:
                             self.event(job_id, "segment_missing", f"{lost} 个环形分段未能接收", time.time())
             except Exception:
                 logger.exception("Could not drain ring: %s", job_id)
-                control["reason"] = "segment_failed"
+                control["reason"] = control["reason"] or "segment_failed"
             for _ in range(self.settings.monitor_queue_size + 1):
                 pool.acquire()
             reason = control["reason"] or "process_exit"
@@ -763,12 +868,17 @@ class MonitorService:
                 if reason == "user_stop"
                 else "interrupted" if reason == "service_restart" else "paused"
             )
+            adaptive = control.get("adaptive")
+            if adaptive and reason in ("storage_pressure", "disk_watermark", "coverage_write_busy"):
+                adaptive.pressure(reason)
             drained_at = time.time()
             if "exited_at" in control:
                 statistics["drained_at"] = utc(drained_at)
                 statistics["drain_ms"] = round(max(0, drained_at - control["exited_at"]) * 1000, 3)
             with self.database.connect() as connection:
                 connection.execute("BEGIN IMMEDIATE")
+                if adaptive:
+                    self._save_adaptive(connection, job_id, adaptive.status())
                 if recorder:
                     run = connection.execute("SELECT started_at,ended_at FROM monitor_capture_runs WHERE id=?",
                                              (recorder.run_id,)).fetchone()
@@ -807,7 +917,7 @@ class MonitorService:
         """Replay persisted transfer intents and drain the stopped writer's ring."""
         with self.database.connect() as connection:
             jobs = connection.execute("""
-                SELECT id FROM monitor_jobs j WHERE status IN ('interrupted','paused')
+                SELECT j.* FROM monitor_jobs j WHERE status IN ('interrupted','paused')
                 OR EXISTS(SELECT 1 FROM monitor_segments s WHERE s.monitor_id=j.id
                           AND s.status IN ('queued','transferring','analyzing'))
             """).fetchall()
@@ -815,7 +925,8 @@ class MonitorService:
             job_id = job["id"]
             root = self.settings.data_dir / "rings" / job_id
             reservation = self._settle_ring(job_id, root)
-            control = {"reason": None, "stop": threading.Event(), "done": threading.Event()}
+            control = {"reason": None, "stop": threading.Event(), "done": threading.Event(),
+                       "adaptive": self._adaptive_state(job)}
             with self.lock:
                 self.controls[job_id] = control
             self.executor.submit(self._replay, job_id, root, reservation, control)
@@ -824,11 +935,14 @@ class MonitorService:
         try:
             with self.database.connect() as connection:
                 segments = connection.execute("""
-                    SELECT s.id,s.capture_id,s.source_path,c.raw_path FROM monitor_segments s
+                    SELECT s.id,s.capture_id,s.source_path,s.analysis_mode,c.raw_path FROM monitor_segments s
                     JOIN captures c ON c.id=s.capture_id WHERE s.monitor_id=?
                     AND s.status IN ('queued','transferring','analyzing') ORDER BY s.sequence
                 """, (job_id,)).fetchall()
-            if segments or any(root.glob("*.pcapng")):
+            queued_files = segments or any(root.glob("*.pcapng"))
+            adaptive = control.get("adaptive")
+            if queued_files and not (adaptive and adaptive.status()["mode"] in SUMMARY_MODES
+                                     and all(segment["analysis_mode"] != "detail" for segment in segments)):
                 try:
                     self.storage.require_metadata_baseline(replay=True)
                 except APIError as error:
@@ -893,6 +1007,7 @@ class MonitorService:
             for control in self.controls.values():
                 control["reason"] = control["reason"] or "service_restart"
                 control["stop"].set()
+        self.interface_counters.close()
         self.executor.shutdown(wait=True)
 
     def _drained(self, job_id):
@@ -990,6 +1105,10 @@ class MonitorService:
                 blocker = "disk_watermark"
             elif usage["accounted_bytes"] + budget > quota.raw_quota_bytes:
                 blocker = "raw_budget"
+            elif job["analysis_mode"] in SUMMARY_MODES:
+                # Summary publication never allocates L2 rows. Keep the raw quota
+                # and disk safety checks above for every capture mode.
+                target = None
             elif target <= 0:
                 blocker = "metadata_demand_exceeds_quota"
             elif not self.storage.recovery_metadata_fits(target):
@@ -1024,7 +1143,22 @@ class MonitorService:
 
 
 def create_monitor_router(app):
-    router = APIRouter(prefix="/api/v1/monitor/jobs", tags=["持续监控"])
+    root = APIRouter(prefix="/api/v1/monitor", tags=["持续监控"])
+    router = APIRouter(prefix="/jobs")
+
+    @root.get("/interface-traffic")
+    async def counters(
+        interface: str = Query(min_length=1, max_length=512),
+        interval_seconds: int = Query(5),
+        limit: int = Query(300, ge=1, le=1440),
+        start: str | None = None, end: str | None = None,
+    ):
+        from .detection import seconds
+
+        low, high = seconds(start), seconds(end)
+        if interval_seconds not in (5, 60) or (low is not None and high is not None and low >= high):
+            raise APIError(422, "INVALID_PARAMETER", "粒度或时间范围无效")
+        return service().interface_counters.window(interface, start=low, end=high, interval=interval_seconds, limit=limit)
 
     def service():
         return app.state.monitor
@@ -1110,6 +1244,21 @@ def create_monitor_router(app):
             "offset": offset,
         }
 
+    @router.get("/{job_id}/summary-samples")
+    def summary_samples(job_id: UUID, limit: int = Query(6, ge=1, le=20)):
+        service().get(job_id)
+        with app.state.database.read() as c:
+            rows = c.execute("""SELECT s.sequence,s.analysis_mode,s.analysis_reason,s.coverage_start,s.coverage_end,
+                                     s.start_time,s.end_time,m.payload
+                                FROM monitor_summary_samples m JOIN monitor_segments s ON s.id=m.segment_id
+                                WHERE m.monitor_id=? ORDER BY m.id DESC LIMIT ?""", (str(job_id), limit)).fetchall()
+        return {"items": [{
+            "sequence": row["sequence"], "mode": row["analysis_mode"], "reason": row["analysis_reason"],
+            "coverage_start": utc(row["coverage_start"]), "coverage_end": utc(row["coverage_end"]),
+            "first_packet_at": utc(row["start_time"]), "last_packet_at": utc(row["end_time"]),
+            **json.loads(row["payload"]),
+        } for row in rows], "semantics": "bounded_admitted_keys_per_segment"}
+
     @router.get("/{job_id}/traffic")
     def traffic(
         job_id: UUID,
@@ -1131,4 +1280,5 @@ def create_monitor_router(app):
             "processed_bytes": row["processed_bytes"],
         }
 
-    return router
+    root.include_router(router)
+    return root

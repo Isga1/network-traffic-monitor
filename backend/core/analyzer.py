@@ -21,6 +21,9 @@ FIELDS = (
 )
 
 
+SUMMARY_FIELDS = tuple(name for name in FIELDS if not name.startswith("_ws.col."))
+
+
 class AnalysisError(Exception):
     def __init__(self, code: str, message: str):
         self.code = code
@@ -148,13 +151,15 @@ def capture_input(path, command):
 
 def analyze_capture(path: Path, executable: str, local_ips: set[str], timeout: float = 300,
                     progress: Callable[[int], None] | None = None,
-                    packet_sink: Callable[[PacketRecord], None] | None = None, *, only_frame: int | None = None) -> Analysis:
+                    packet_sink: Callable[[PacketRecord], None] | None = None, *, only_frame: int | None = None,
+                    aggregate_only: bool = False, fields_only: bool = False) -> Analysis:
     command = [executable, "-n", "-r", str(path), "-T", "fields", "-E", "occurrence=l",
                "-E", "quote=d", "-o", "ip.defragment:FALSE", "-o", "ipv6.defragment:FALSE",
                "-o", "tcp.desegment_tcp_streams:FALSE"]
     if only_frame is not None:
         command.extend(["-c", str(only_frame), "-Y", f"frame.number == {only_frame}"])
-    for name in FIELDS:
+    fields = SUMMARY_FIELDS if fields_only else FIELDS
+    for name in fields:
         command.extend(["-e", name])
     result = Analysis()
     timed_out = threading.Event()
@@ -179,9 +184,9 @@ def analyze_capture(path: Path, executable: str, local_ips: set[str], timeout: f
         try:
             assert process.stdout is not None
             for values in csv.reader(process.stdout, delimiter="\t", quotechar='"'):
-                if len(values) != len(FIELDS):
+                if len(values) != len(fields):
                     raise AnalysisError("INVALID_FRAME", "TShark 返回了不完整的帧信息")
-                frame = dict(zip(FIELDS, values))
+                frame = dict(zip(fields, values))
                 precise_time = Decimal(frame["frame.time_epoch"])
                 timestamp, length = float(precise_time), int(frame["frame.len"])
                 if not math.isfinite(timestamp) or length < 0:
@@ -202,9 +207,9 @@ def analyze_capture(path: Path, executable: str, local_ips: set[str], timeout: f
                     packet_id=int(frame["frame.number"]), time_seconds=second,
                     time_nanoseconds=int((precise_time - second) * 1_000_000_000),
                     frame_length=length, captured_length=int(frame["frame.cap_len"]),
-                    source=frame["_ws.col.Source"], destination=frame["_ws.col.Destination"],
-                    protocol=frame["_ws.col.Protocol"] or "UNKNOWN", protocols=frame["frame.protocols"],
-                    info=frame["_ws.col.Info"][:4096],
+                    source=frame.get("_ws.col.Source", ""), destination=frame.get("_ws.col.Destination", ""),
+                    protocol=frame.get("_ws.col.Protocol") or "UNKNOWN", protocols=frame["frame.protocols"],
+                    info=frame.get("_ws.col.Info", "")[:4096],
                     tcp_flags=int(frame['tcp.flags'],0) if frame['tcp.flags'] else None,
                 )
                 # Keep endpoints from the same, innermost IP layer for tunneled packets.
@@ -235,26 +240,29 @@ def analyze_capture(path: Path, executable: str, local_ips: set[str], timeout: f
                         packet_sink(packet)
                     continue
                 packet.source_port, packet.destination_port = int(source_port), int(destination_port)
-                source = (str(ipaddress.ip_address(source_ip)), int(source_port))
-                destination = (str(ipaddress.ip_address(destination_ip)), int(destination_port))
-                a, b = sorted((source, destination), key=endpoint_key)
-                key = (transport.upper(), a, b)
-                flow = result.flows.get(key)
-                if flow is None:
-                    flow = result.flows[key] = Flow(transport.upper(), a, b, timestamp, timestamp)
-                    flow.index = len(result.flows)
-                packet.flow_index = flow.index
-                flow.start_time, flow.end_time = min(flow.start_time, timestamp), max(flow.end_time, timestamp)
-                if source == a:
-                    flow.a_to_b_packets += 1
-                    flow.a_to_b_bytes += length
-                else:
-                    flow.b_to_a_packets += 1
-                    flow.b_to_a_bytes += length
-                if transport == "tcp" and frame["tcp.flags.syn"].lower() in ("1", "true") and frame["tcp.flags.ack"].lower() in ("0", "false"):
-                    flow.initiators.add(source)
-                direction = packet_direction(source[0], destination[0], local_ips)
-                bucket = result.buckets.setdefault((second, direction), [0, 0])
+                if not aggregate_only:
+                    source = (str(ipaddress.ip_address(source_ip)), int(source_port))
+                    destination = (str(ipaddress.ip_address(destination_ip)), int(destination_port))
+                    a, b = sorted((source, destination), key=endpoint_key)
+                    key = (transport.upper(), a, b)
+                    flow = result.flows.get(key)
+                    if flow is None:
+                        flow = result.flows[key] = Flow(transport.upper(), a, b, timestamp, timestamp)
+                        flow.index = len(result.flows)
+                    packet.flow_index = flow.index
+                    flow.start_time, flow.end_time = min(flow.start_time, timestamp), max(flow.end_time, timestamp)
+                    if source == a:
+                        flow.a_to_b_packets += 1
+                        flow.a_to_b_bytes += length
+                    else:
+                        flow.b_to_a_packets += 1
+                        flow.b_to_a_bytes += length
+                    if transport == "tcp" and frame["tcp.flags.syn"].lower() in ("1", "true") and frame["tcp.flags.ack"].lower() in ("0", "false"):
+                        flow.initiators.add(source)
+                key = (second, packet.direction)
+                if aggregate_only and len(result.buckets) >= 120 and key not in result.buckets:
+                    raise AnalysisError("SUMMARY_BUCKET_LIMIT", "分段时间跨度异常，无法保存有界摘要")
+                bucket = result.buckets.setdefault(key, [0, 0])
                 bucket[0] += 1
                 bucket[1] += length
                 result.analyzed_packets += 1

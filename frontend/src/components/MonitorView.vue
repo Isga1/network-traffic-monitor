@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref } from "vue";
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import {
   request,
+  query,
+  querySignal,
   APIError,
   bytes,
   date,
@@ -10,6 +12,7 @@ import {
   type TrafficPoint,
 } from "../api";
 import LiveTrafficChart from "./LiveTrafficChart.vue";
+import TrafficChart from "./TrafficChart.vue";
 function capacityCount(counters: Record<string, number>, suffix: string) {
   return Object.entries(counters).reduce((total, [key, value]) =>
     key.endsWith("." + suffix) ? total + value : total, 0);
@@ -36,6 +39,10 @@ interface Timing {
 }
 interface Job {
   data_version?: number;
+  adaptive_summary?: boolean;
+  analysis_mode?: string;
+  analysis_reason?: string | null;
+  adaptive?: { probing: boolean; retry_seconds: number; observed_arrival_seconds: number; latest_processing_seconds: number | null } | null;
   lost_segments?: number;
   failed_segments?: number;
   queue_pauses?: number;
@@ -101,6 +108,10 @@ interface Job {
   }[];
 }
 interface Segment {
+  analysis_mode?: string;
+  analysis_reason?: string | null;
+  coverage_start?: number | null;
+  coverage_end?: number | null;
   id: string;
   sequence: number;
   capture_id: string | null;
@@ -122,6 +133,63 @@ const options = ref<CaptureOptions | null>(null),
   manualRefresh = ref(false),
   metric = ref<"packets" | "bytes">("packets"),
   interval = ref(1);
+const counterInterface = ref(""), counterGrain = ref(5), counterError = ref("");
+const counterPage = ref<{
+  items: TrafficPoint[]; interval_seconds: number; coverage_start: string | null; coverage_end: string | null;
+  available: boolean; reason: string | null;
+}>();
+let counterTimer: ReturnType<typeof setInterval> | undefined;
+let counterRequest: AbortController | undefined;
+async function refreshCounters() {
+  if (!counterInterface.value || !options.value?.adaptive_summary || counterRequest || disposed) return;
+  const active = counterRequest = new AbortController();
+  try {
+    const result = await request<NonNullable<typeof counterPage.value>>(
+      props.apiPrefix + "/monitor/interface-traffic" + query({
+        interface: counterInterface.value, interval_seconds: counterGrain.value, limit: 300,
+      }), { signal: querySignal(active.signal) });
+    if (!active.signal.aborted) {
+      counterPage.value = result;
+      counterError.value = "";
+    }
+  } catch (reason) {
+    if (!active.signal.aborted) counterError.value = reason instanceof Error ? reason.message : "网卡计数读取失败";
+  } finally {
+    if (counterRequest === active) counterRequest = undefined;
+  }
+}
+watch([counterInterface, counterGrain], () => {
+  counterRequest?.abort();
+  counterRequest = undefined;
+  counterPage.value = undefined;
+  void refreshCounters();
+});
+type SummarySample = {
+  sequence: number; mode: string; reason?: string; coverage_start: string | null; coverage_end: string | null;
+  counts: Record<string, Record<string, [number, number]>>;
+  overflow: Record<string, [number, number]>; partial: boolean;
+};
+const summarySamples = ref<SummarySample[]>([]), sampleError = ref("");
+const summaryOpen = ref(false);
+const modes: Record<string, string> = { detail: "详细采集", summary: "完整解析摘要", lite: "精简字段摘要" };
+const dimensions: Record<string, string> = { source_ip: "源 IP", destination_ip: "目标 IP",
+  source_port: "源端口", destination_port: "目标端口", protocol: "协议", tcp_flags: "TCP Flags" };
+const adaptiveReasons: Record<string, string> = {
+  decode_throughput: "解码吞吐不足", database_pressure: "数据库写入压力", metadata_pressure: "L2 容量压力",
+  queue_backlog: "队列持续积压", healthy_probe: "试探性恢复", probe_overload: "详细采集试探失败",
+  interrupted_probe: "服务重启中断试探",
+};
+async function loadSamples() {
+  const id = selected.value;
+  if (!id || !summaryOpen.value) return;
+  sampleError.value = "";
+  try {
+    const result = await request<{items: SummarySample[]}>(props.apiPrefix + "/monitor/jobs/" + id + "/summary-samples");
+    if (!disposed && selected.value === id) summarySamples.value = result.items;
+  } catch (reason) {
+    if (!disposed && selected.value === id) sampleError.value = reason instanceof Error ? reason.message : "摘要读取失败";
+  }
+}
 const form = reactive({
   interface: "",
   profile: "all",
@@ -129,6 +197,7 @@ const form = reactive({
   source_label: "",
   recover_on_restart: false,
   recover_on_pressure: false,
+  adaptive_summary: true,
 });
 const active = computed(() =>
   jobs.value.some((j) =>
@@ -243,9 +312,11 @@ async function start() {
   busy.value = true;
   error.value = "";
   try {
+    const { adaptive_summary, ...settings } = form;
     attempt ||= {
       request_id: crypto.randomUUID(),
-      ...form,
+      ...settings,
+      ...(options.value?.adaptive_summary ? { adaptive_summary } : {}),
       local_ips: form.local_ips.split(/[,，\s]+/).filter(Boolean),
     };
     const data = await request<Job>(props.apiPrefix + "/monitor/jobs", {
@@ -287,7 +358,9 @@ async function choose() {
   job.value = null;
   segments.value = [];
   points.value = [];
+  summarySamples.value = [];
   await refresh();
+  await loadSamples();
 }
 async function setRecovery(key: "on_restart" | "on_pressure", value: boolean) {
   if (!job.value) return;
@@ -316,6 +389,8 @@ onMounted(async () => {
       props.apiPrefix + "/capture/interfaces",
     );
     form.interface = options.value.items[0]?.name || "";
+    counterInterface.value = form.interface;
+    if (options.value.adaptive_summary) counterTimer = setInterval(() => void refreshCounters(), 5000);
     form.profile = options.value.profiles[0]?.name || "all";
     form.local_ips = options.value.items[0]?.addresses.join(", ") || "";
   } catch (e) {
@@ -327,6 +402,8 @@ onMounted(async () => {
 onUnmounted(() => {
   disposed = true;
   clearInterval(timer);
+  clearInterval(counterTimer);
+  counterRequest?.abort();
 });
 </script>
 <template>
@@ -404,6 +481,9 @@ onUnmounted(() => {
             :disabled="active"
           />压力解除后自动恢复</label
         >
+        <label v-if="options.adaptive_summary">
+          <input v-model="form.adaptive_summary" type="checkbox" :disabled="active" />压力下自动切换摘要
+        </label>
         <button
           class="button primary"
           :disabled="busy || active || !form.interface"
@@ -414,6 +494,23 @@ onUnmounted(() => {
         >
       </div>
     </form>
+    <section v-if="options?.adaptive_summary && counterInterface" class="iteration-events" aria-label="网卡流量">
+      <h3>网卡流量 · 独立计数器</h3>
+      <div class="iteration-toolbar">
+        <label>网卡<select v-model="counterInterface" aria-label="流量计数网卡">
+          <option v-for="item in options.items" :key="item.name" :value="item.name">{{ item.description }}</option>
+        </select></label>
+        <label>粒度<select v-model.number="counterGrain">
+          <option :value="5">约 5 秒</option><option :value="60">约 1 分钟</option>
+        </select></label>
+        <span v-if="counterPage?.coverage_start">{{ date(counterPage.coverage_start) }} 至 {{ date(counterPage.coverage_end) }}</span>
+      </div>
+      <p class="muted">网卡 RX＋TX 包含所有流量，采集预设和 IP 方向筛选不适用于这条曲线。计数重置或缺测的区间断线。</p>
+      <p v-if="counterError" class="notice error">{{ counterError }}</p>
+      <TrafficChart v-else-if="counterPage?.items.length" :points="counterPage.items" :metric="metric"
+        :interval-seconds="counterPage.interval_seconds" respect-gaps />
+      <p v-else class="muted">{{ counterPage?.reason === "unsupported_platform" ? "此节点系统暂不提供网卡计数器。" : "等待两个有效的网卡计数样本。" }}</p>
+    </section>
     <label v-if="jobs.length" class="iteration-job-picker"
       >监控任务<select
         v-model="selected"
@@ -427,6 +524,16 @@ onUnmounted(() => {
       </select></label
     >
     <template v-if="job">
+      <p v-if="job.adaptive_summary" class="notice">
+        {{ modes[job.analysis_mode || 'detail'] }}
+        <template v-if="job.analysis_reason"> · {{ adaptiveReasons[job.analysis_reason] || reasons[job.analysis_reason] || job.analysis_reason }}</template>
+        <template v-if="job.adaptive?.latest_processing_seconds != null">
+          · 实测分段到达间隔 {{ job.adaptive.observed_arrival_seconds }} 秒 · 最近处理 {{ job.adaptive.latest_processing_seconds.toFixed(2) }} 秒
+        </template>
+        <template v-if="job.adaptive?.retry_seconds"> · {{ job.adaptive.retry_seconds }} 秒后允许再次试探</template>
+        <template v-if="job.analysis_mode !== 'detail'"> · 摘要继续执行包速率和字节速率阈值规则。依赖逐包顺序和会话证据的异常规则在摘要区间不可评估。</template>
+        <template v-if="job.status === 'paused'"> · 当前抓包暂停，基础趋势可查看独立网卡计数。</template>
+      </p>
       <div class="iteration-toolbar" aria-label="自动恢复策略">
         <label
           ><input
@@ -673,22 +780,49 @@ onUnmounted(() => {
                       ? "正在采集"
                       : segment.status
                 }}
+                <small v-if="segment.analysis_mode && segment.analysis_mode !== 'detail'">
+                  {{ modes[segment.analysis_mode] }} · {{ adaptiveReasons[segment.analysis_reason || ""] || reasons[segment.analysis_reason || ""] }}
+                  <template v-if="segment.coverage_start && segment.coverage_end">
+                    {{ date(new Date(segment.coverage_start * 1000).toISOString()) }} —
+                    {{ date(new Date(segment.coverage_end * 1000).toISOString()) }}
+                  </template>
+                </small>
               </td>
               <td>{{ segment.packet_count }}</td>
               <td>{{ bytes(segment.byte_count) }}</td>
               <td>
                 <button
-                  v-if="segment.capture_id && segment.status === 'completed'"
+                  v-if="segment.capture_id && segment.status === 'completed' && (!segment.analysis_mode || segment.analysis_mode === 'detail')"
                   class="text-button"
                   @click="emit('openCapture', segment.capture_id)"
                 >
                   查看分段分析</button
-                ><span v-else>{{ segment.error || "结果不可用" }}</span>
+                ><span v-else>{{ segment.error || (segment.analysis_mode && segment.analysis_mode !== "detail" ? "仅保留摘要" : "结果不可用") }}</span>
               </td>
             </tr>
           </tbody>
         </table>
       </div>
+      <details v-if="job.adaptive_summary" class="iteration-events"
+        @toggle="summaryOpen = ($event.target as HTMLDetailsElement).open; loadSamples()">
+        <summary>最近保留的分段摘要</summary>
+        <button v-if="summaryOpen" class="button small" @click="loadSamples">刷新摘要</button>
+        <p v-if="sampleError" class="notice error">{{ sampleError }}</p>
+        <p v-else-if="summaryOpen && !summarySamples.length" class="muted">暂无分段摘要。</p>
+        <details v-for="sample in summarySamples" :key="sample.sequence">
+          <summary>分段 {{ sample.sequence }} · {{ modes[sample.mode] }} · {{ date(sample.coverage_start) }} 至 {{ date(sample.coverage_end) }}</summary>
+          <p v-if="sample.partial" class="muted">高基数键的一部分已合并到每项的“其他”；展示项按本分段保留的键统计。</p>
+          <div v-for="(keys, name) in sample.counts" :key="name">
+            <strong>{{ dimensions[name] || name }}</strong>
+            <ul>
+              <li v-for="[key, value] in Object.entries(keys).sort((a, b) => b[1][0] - a[1][0]).slice(0, 8)" :key="key">
+                {{ key }} · {{ value[0] }} 包 / {{ bytes(value[1]) }}
+              </li>
+              <li v-if="sample.overflow[name]?.[0]">其他 · {{ sample.overflow[name]?.[0] }} 包 / {{ bytes(sample.overflow[name]?.[1] || 0) }}</li>
+            </ul>
+          </div>
+        </details>
+      </details>
       <h3>采集中断与缺口</h3>
       <ul class="iteration-events">
         <li v-for="event in job.events" :key="event.id">

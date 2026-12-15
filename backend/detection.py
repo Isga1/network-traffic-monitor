@@ -93,6 +93,32 @@ def windows(connection, kind, identifier, start, end):
     )
 
 
+def adaptive_detection_coverage(connection, kind, identifier, low, high):
+    if kind != "monitor":
+        return None
+    clauses = ["monitor_id=?", "analysis_mode IN ('summary','lite')", "status='completed'"]
+    args = [identifier]
+    if low is not None:
+        clauses.append("COALESCE(coverage_end,end_time,closed_at)>?")
+        args.append(low)
+    if high is not None:
+        clauses.append("COALESCE(coverage_start,start_time,closed_at)<?")
+        args.append(high)
+    if connection.execute("SELECT 1 FROM monitor_segments WHERE " + " AND ".join(clauses) + " LIMIT 1", args).fetchone():
+        return {"status": "not_evaluable_on_summary_ranges", "reason": "packet_order_and_flow_evidence_unavailable"}
+    clauses = ["monitor_id=?", "kind='gap'"]
+    args = [identifier]
+    if low is not None:
+        clauses.append("(ended_at IS NULL OR ended_at>?)")
+        args.append(low)
+    if high is not None:
+        clauses.append("started_at<?")
+        args.append(high)
+    if connection.execute("SELECT 1 FROM monitor_events WHERE " + " AND ".join(clauses) + " LIMIT 1", args).fetchone():
+        return {"status": "not_evaluable_on_capture_gaps", "reason": "capture_coverage_missing"}
+    return None
+
+
 def protect_new_capture(connection, capture_id, hours):
     capture = connection.execute("""
         SELECT monitor_id,start_time,end_time,created_at FROM captures WHERE id=?
@@ -159,6 +185,9 @@ def evaluate(database, kind, identifier, start=None, end=None, automatic=False):
         else:
             _, low, high, ready = scope_info(c, identifier, kind)
             if not ready:
+                capability = adaptive_detection_coverage(c, kind, identifier, start, end)
+                if capability:
+                    return {"changed_windows": 0, "limited": False, "evaluation_coverage": capability}
                 raise APIError(410, "DETECTION_METADATA_UNAVAILABLE", "异常检测需要当前范围的逐包元数据")
         if low is None or high is None:
             return {"changed_windows": 0, "limited": False}
@@ -178,6 +207,7 @@ def evaluate(database, kind, identifier, start=None, end=None, automatic=False):
         lower = min(item[1] for item in ranges) - HANDSHAKE_SECONDS
         upper = max(item[2] for item in ranges) + HANDSHAKE_SECONDS
         coverage = windows(c, kind, identifier, lower, upper)
+        capability = adaptive_detection_coverage(c, kind, identifier, lower, upper)
         high = max([high, *(right for _, right in coverage)])
         rows = c.execute(f"""
             SELECT source_ip,destination_ip,source_port,destination_port,transport_protocol,tcp_flags,
@@ -226,7 +256,7 @@ def evaluate(database, kind, identifier, start=None, end=None, automatic=False):
                     SELECT id FROM detection_events ORDER BY first_seen_at DESC,id LIMIT -1 OFFSET ?
                 )
             """, (MAX_EVENTS,))
-    return {"changed_windows": changed, "limited": limited}
+    return {"changed_windows": changed, "limited": limited, "evaluation_coverage": capability}
 
 
 class Detector:
@@ -379,7 +409,9 @@ def create_detection_router(app):
                 })
             runtime = dict(c.execute("SELECT skipped,failed FROM detection_runtime WHERE id=1").fetchone())
             runtime["pending"] = c.execute("SELECT COUNT(*) FROM detection_queue").fetchone()[0]
-        return {"items": items, "total": total, "limit": limit, "offset": offset, "runtime": runtime}
+            capability = adaptive_detection_coverage(c, kind, identifier, low, high)
+        return {"items": items, "total": total, "limit": limit, "offset": offset, "runtime": runtime,
+                "evaluation_coverage": capability}
 
     @router.get("/captures/{capture_id}/events")
     def capture_events(capture_id: UUID, start: str | None = None, end: str | None = None,

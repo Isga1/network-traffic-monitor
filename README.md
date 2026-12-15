@@ -6,6 +6,8 @@
 
 **OneFile 安装与运维** 使用 GitHub Release 下载 Panel／Agent 可执行文件。原生安装、更新和 `monitorctl` 管理分别提供入口，支持 IPv4／IPv6、低端口和中英文交互。见[安装、更新与管理](document/onefile-installation.md)。
 
+**持续采集过载保护** 支持切换到有界摘要，并在详细采集暂停时通过独立 Linux 网卡计数维持基础趋势。见[模式、覆盖和恢复策略](document/adaptive-capture.md)。
+
 **0.9.1** 修复迁移和重启后持续写入导致容量扫描反复失效的问题。L2 账本支持增量追赶，L2 分项和 L3 独立更新并保留最近一次成功统计。参见[容量校准、版本差异和验收](document/p241-capacity.md)。
 
 0.8.1 新增 Debian ARM64 的实机验收、DNF 和 Alpine OpenRC 安装路径。各系统的实测架构、安装前置条件和限制见[多系统兼容性记录](document/p23-platforms.md)。

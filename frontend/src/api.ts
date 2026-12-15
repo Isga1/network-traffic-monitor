@@ -130,6 +130,7 @@ export interface AnalysisCoverage {
   totals_available?: boolean;
   totals_from_aggregates?: boolean;
   aggregate_resolutions?: number[];
+  capture_modes?: Record<string, number>;
   layers: Record<string, number>;
   partial_metadata: boolean;
   retention_version?: string;
@@ -180,6 +181,10 @@ export interface Flow {
   direction: Direction;
 }
 export interface TrafficPoint {
+  source?: "interface_counters";
+  capture_modes?: string[];
+  coverage_end?: string;
+  duration_seconds?: number;
   bucket_start: string;
   packet_count: number | null;
   byte_count: number | null;
@@ -364,6 +369,7 @@ export interface CaptureInterface {
   loopback: boolean;
 }
 export interface CaptureOptions {
+  adaptive_summary?: boolean;
   items: CaptureInterface[];
   profiles: { name: string; filter: string }[];
   limits: { duration_seconds: number; max_bytes: number };

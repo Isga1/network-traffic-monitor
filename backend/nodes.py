@@ -481,6 +481,10 @@ def create_node_router(app):
     async def storage_maintenance_status(node_id: UUID, task_id: UUID, request: Request):
         return await relay(node_id, request, f"/storage/maintenance/{task_id}")
 
+    @router.get("/{node_id}/monitor/interface-traffic")
+    async def monitor_counters(node_id: UUID, request: Request):
+        return await relay(node_id, request, "/monitor/interface-traffic")
+
     @router.get("/{node_id}/monitor/jobs")
     async def monitors(node_id: UUID, request: Request):
         return await relay(node_id, request, "/monitor/jobs")
@@ -497,7 +501,7 @@ def create_node_router(app):
     async def monitor_resource(
         node_id: UUID, job_id: UUID, resource: str, request: Request
     ):
-        if resource not in ("traffic", "segments"):
+        if resource not in ("traffic", "segments", "summary-samples"):
             raise APIError(404, "NOT_FOUND", "未知监控资源")
         return await relay(node_id, request, f"/monitor/jobs/{job_id}/{resource}")
 

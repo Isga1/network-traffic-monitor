@@ -24,7 +24,7 @@ def create_capture_router(app):
     @router.get("/interfaces")
     def interfaces():
         settings = app.state.settings
-        return {"items": capture_interfaces(settings),
+        return {"items": capture_interfaces(settings), "adaptive_summary": True,
                 "profiles": [{"name": name, "filter": bpf} for name, bpf in settings.capture_profiles.items()],
                 "limits": {"duration_seconds": settings.capture_max_seconds, "max_bytes": settings.capture_max_bytes}}
 

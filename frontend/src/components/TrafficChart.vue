@@ -20,7 +20,7 @@ const unit = computed(() =>
     ? "min"
     : props.intervalSeconds === 3600
       ? "h"
-      : "s",
+      : props.intervalSeconds === 5 ? "5 s" : "s",
 );
 const hoveredBucket = ref<string | null>(null);
 const hovered = computed(() => {
@@ -473,11 +473,14 @@ function keyboard(event: KeyboardEvent) {
       <span>{{ date(active.bucket_start) }}</span><span v-if="active.state">{{
         stateLabels[active.state]
       }}</span
-      ><template
+      ><span v-if="active.source === 'interface_counters'">网卡计数 · {{ active.duration_seconds?.toFixed(1) }} 秒</span>
+      <span v-else-if="active.capture_modes?.some(mode => mode !== 'detail')">
+        {{ active.capture_modes.length > 1 ? "含摘要采集" : active.capture_modes[0] === "lite" ? "精简字段摘要" : "完整解析摘要" }}
+      </span><template
         v-if="active.packet_count !== null && active.byte_count !== null"
-        ><strong>{{ bytes(active.byte_count) }} / {{ unit }}</strong
+        ><strong>{{ bytes(active.byte_count) }} / {{ active.source ? "采样区间" : unit }}</strong
         ><span
-          >{{ number(active.packet_count) }} 包 / {{ unit }}</span
+          >{{ number(active.packet_count) }} 包 / {{ active.source ? "采样区间" : unit }}</span
         ></template
       ><strong v-else>完整统计不可用</strong>
       <span

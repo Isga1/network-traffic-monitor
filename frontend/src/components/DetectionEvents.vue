@@ -8,7 +8,8 @@ import PageControls from "./PageControls.vue";
 
 const props = defineProps<{ root: string; scope: TimeRange; tick: number; revision: number }>();
 const emit = defineEmits<{ evidence: [event: DetectionEvent]; rules: [] }>();
-type EventPage = Page<DetectionEvent> & { runtime: { pending: number; skipped: number; failed: number } };
+type EvaluationCoverage = { status: string; reason: string };
+type EventPage = Page<DetectionEvent> & { evaluation_coverage?: EvaluationCoverage | null; runtime: { pending: number; skipped: number; failed: number } };
 const page = ref<EventPage>(), busy = ref(false), error = ref(""), notice = ref("");
 const size = usePageSize("events", 20);
 let generation = 0;
@@ -44,11 +45,11 @@ async function evaluate() {
   busy.value = true;
   notice.value = "";
   try {
-    const result = await request<{ changed_windows: number; limited: boolean }>(props.root + "/events/evaluate", {
+    const result = await request<{ changed_windows: number; limited: boolean; evaluation_coverage?: EvaluationCoverage }>(props.root + "/events/evaluate", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ start: props.scope.start || null, end: props.scope.end || null }),
     });
-    notice.value = `更新 ${number(result.changed_windows)} 个命中窗口${result.limited ? "，达到单次评估上限" : ""}`;
+    notice.value = `更新 ${number(result.changed_windows)} 个命中窗口${result.limited ? "，达到单次评估上限" : ""}${result.evaluation_coverage ? "，部分范围不可评估" : ""}`;
     await load();
   } catch (reason) {
     error.value = message(reason);
@@ -78,6 +79,9 @@ watch(() => [props.tick, props.revision], ([, revision], [, old]) => {
     <p v-if="page?.runtime.pending || page?.runtime.skipped || page?.runtime.failed" class="notice">
       节点检测队列待处理 {{ page.runtime.pending }} · 压力跳过 {{ page.runtime.skipped }} · 执行失败 {{ page.runtime.failed }}
     </p>
+    <p v-if="page?.evaluation_coverage" class="notice warning">
+      选区内部分时段缺少逐包顺序与会话证据，现有异常检测规则在这些时段不可评估。
+    </p>
     <template v-if="page">
       <div class="table-scroll"><table aria-label="异常事件">
         <thead><tr><th>事件 / 状态</th><th>关联端点</th><th>命中窗口</th><th>峰值 / 阈值</th><th>证据</th></tr></thead>
@@ -93,7 +97,7 @@ watch(() => [props.tick, props.revision], ([, revision], [, old]) => {
           </td>
         </tr></tbody>
       </table></div>
-      <p v-if="!page.items.length" class="empty">选区内暂无保存的异常事件。</p>
+      <p v-if="!page.items.length" class="empty">{{ page.evaluation_coverage ? "已评估范围内暂无保存的异常事件。" : "选区内暂无保存的异常事件。" }}</p>
       <div class="table-footer"><span>共 {{ page.total }} 个事件</span>
         <PageControls label="事件" :page="page" :size="size" :busy="busy"
           @page="load($event)" @size="size = $event; load()" /></div>

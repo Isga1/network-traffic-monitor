@@ -48,7 +48,7 @@ class MonitorScope:
                     args.append(epoch(boundary))
             self.segments = c.execute(
                 """SELECT s.id,s.sequence,s.capture_id,s.coverage_start,s.coverage_end,s.start_time,s.end_time,
-                    s.coverage_source, s.closed_at,c.completed_at,
+                    s.coverage_source,s.analysis_mode,s.analysis_reason,s.closed_at,c.completed_at,
                     (c.raw_path IS NULL AND EXISTS(SELECT 1 FROM storage_events e
                          WHERE e.reason='missing_file' AND e.capture_id=c.id)) AS raw_missing,
                     s.packet_count,s.byte_count,c.raw_path,c.raw_layer,c.metadata_available,c.packet_index_status,
@@ -88,6 +88,7 @@ class MonitorScope:
 
     def _coverage(self, detail):
         layers = Counter()
+        modes = Counter()
         resolutions = set()
         unavailable, unavailable_count, expired = [], 0, {}
         first = last = None
@@ -96,6 +97,8 @@ class MonitorScope:
         for segment in segments:
             layer = segment["raw_layer"] if segment["raw_path"] else "none"
             layers[layer] += 1
+            mode = segment["analysis_mode"] or "detail"
+            modes[mode] += 1
             grains = tuple(map(int, segment["grains"].split(","))) if segment["grains"] else ()
             resolutions.update(grains)
             missing_metadata = not metadata_ready(segment)
@@ -115,7 +118,9 @@ class MonitorScope:
                     if detail and len(unavailable) < 2000:
                         unavailable.append({
                             "start": utc(low), "end": utc(high), "kind": kind,
-                            "reason": "result_deleted" if not segment["capture_id"] else "retention_or_cleanup",
+                            "reason": "result_deleted" if not segment["capture_id"] else
+                                      "adaptive_summary" if mode != "detail" and kind in ("raw", "metadata")
+                                      else "retention_or_cleanup",
                         })
         low, high = epoch(self.low), epoch(self.high)
         event_where = "monitor_id=? AND kind='gap'"
@@ -134,6 +139,7 @@ class MonitorScope:
         self.expired, self.first, self.last = expired, first, last
         return {
             "layers": dict(layers),
+            "capture_modes": dict(modes),
             "aggregate_resolutions": sorted(resolutions),
             "totals_available": not incomplete,
             "totals_from_aggregates": any(source is not None for source in expired.values()),

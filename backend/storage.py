@@ -1286,7 +1286,16 @@ class StorageManager:
 
         def run():
             try:
-                self.convert(capture_id, kind)
+                if kind == "delete_summary":
+                    with self.database.read() as connection:
+                        operation = connection.execute(
+                            "SELECT id FROM storage_operations WHERE capture_id=? AND reason='summary_only' AND state='pending'",
+                            (capture_id,),
+                        ).fetchone()
+                    if operation:
+                        self._execute(operation[0])
+                else:
+                    self.convert(capture_id, kind)
             finally:
                 with self.inflight_lock:
                     self.inflight.discard(capture_id)
@@ -1878,6 +1887,9 @@ class StorageManager:
         with self.database.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             policy = self.policy(connection)
+            connection.execute("DELETE FROM monitor_summary_samples WHERE id IN ("
+                               "SELECT id FROM monitor_summary_samples WHERE recorded_at<? ORDER BY id LIMIT 256)",
+                               (now - min(policy.seconds_days, 1) * 86400,))
             alerts = connection.execute(
                 "SELECT id,capture_id FROM alerts WHERE created_at<? ORDER BY created_at,id LIMIT 256",
                 (now - policy.hours_days * 86400,),
