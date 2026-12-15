@@ -37,8 +37,15 @@ jobs:
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" | jq -e --arg repo "$GITHUB_REPOSITORY" '
               .event=="workflow_dispatch" and .head_branch=="main" and .head_repository.full_name==$repo and .path==".github/workflows/docker.yml"'
           fi
-          gh run download "$RUN" -n onefile-agent-ubuntu-22.04 -D agents
-          gh run download "$RUN" -n onefile-panel-ubuntu-22.04 -D dist
+          download_native_artifact() {
+            for attempt in 1 2 3; do
+              if gh run download "$RUN" -n "$1" -D "$2"; then return 0; fi
+              sleep "$((attempt * 3))"
+            done
+            return 1
+          }
+          download_native_artifact onefile-agent-ubuntu-22.04 agents
+          download_native_artifact onefile-panel-ubuntu-22.04 dist
       - name: Build v0.8.0 from its original sources
         working-directory: previous
         run: |

@@ -80,7 +80,7 @@ esac
 command -v flock >/dev/null || die 'Install util-linux (flock)'
 exec 8>"/run/lock/$name-install.lock"
 flock -n 8 || die 'Another deployment is running'
-for p in "$bin" "$cfg" "$data" "$backup" "$unit" "$cfg/credentials" "$cfg/binary-version" "$data/captures"; do
+for p in "$bin" "$cfg" "$data" "$backup" "$unit" "$cfg/credentials" "$cfg/binary-version" "$cfg/binary-build" "$data/captures"; do
   [[ ! -L $p ]] || die "Unexpected symlink: $p"
 done
 work=$(mktemp -d /var/tmp/monitor-install.XXXXXXXX)
@@ -103,7 +103,7 @@ fi
 status() {
   echo "$name current=${current:-absent} latest=${newest:-unknown} platform=$ID/$arch"
   systemctl --no-pager show "$name" -p ActiveState -p MainPID -p UnitFileState -p Result || true
-  if [[ -x $bin ]]; then "$bin" --build-info || true; fi
+  if [[ -r $cfg/binary-build ]]; then printf 'Build %s\n' "$(cat "$cfg/binary-build")"; fi
   for tool in tshark dumpcap; do command -v "$tool" || echo "$tool unavailable"; done
   [[ ! -e $backup/binary-pending.json ]] || echo 'Recovery required'
 }

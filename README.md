@@ -2,6 +2,8 @@
 
 **P2.2.8** 已部署到测试节点，C 阶段实负载表现待观测。系统支持离线分析、持续采集、跨分段分析、WSS 主动连接、分层存储和字段与字节联动。Vue 3 + TypeScript 提供中文面板，Python + FastAPI 调用 dumpcap / TShark，各实例独立保存 SQLite 与原包。P2.4 已发布单文件版 **0.9.1**（[安装、迁移与验收](document/p24-delivery.md)），保留 P2.3 源码包（[原生安装与回滚说明](document/p23-delivery.md)），默认 SQLite schema **v14**。
 
+**0.9.2 候选构建** 增加原生 Panel 回环安装、注册诊断、GeoIP 数据维护、独立的配置与数据备份操作。新建 OneFile 数据库使用 v15，现有库沿用其原结构。详见 [P2.4.2 安装与验收](document/p242-delivery.md)。
+
 **0.9.1** 修复迁移和重启后持续写入导致容量扫描反复失效的问题。L2 账本支持增量追赶，L2 分项和 L3 独立更新并保留最近一次成功统计。参见[容量校准、版本差异和验收](document/p241-capacity.md)。
 
 0.8.1 新增 Debian ARM64 的实机验收、DNF 和 Alpine OpenRC 安装路径。各系统的实测架构、安装前置条件和限制见[多系统兼容性记录](document/p23-platforms.md)。

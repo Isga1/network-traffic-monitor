@@ -22,7 +22,7 @@ import uuid
 from contextlib import closing
 from pathlib import Path
 
-from backend import VERSION
+from backend import BUILD_ID, VERSION
 from scripts.deployment import Deployment, atomic, checked_database, clone, validate_tree
 
 
@@ -191,6 +191,9 @@ class BinaryDeployment(Deployment):
             raise DeploymentError("Recover the interrupted deployment first")
         if not self.binary.is_file() or not self.unit.is_file() or not self.env.is_file():
             raise DeploymentError("This command requires an installed OneFile service")
+        for folder in (self.config, self.data):
+            if folder.stat().st_dev != self.backups.stat().st_dev or os.path.ismount(folder):
+                raise DeploymentError("Recovery requires renameable configuration and data on the backup filesystem")
         status = self.system("show", "-p", "ActiveState", "--value", self.name)
         if status not in ("inactive", "active", "failed"):
             raise DeploymentError("Service is transitioning")
@@ -511,6 +514,7 @@ class BinaryDeployment(Deployment):
         atomic(self.env, "\n".join(lines) + "\n")
         self.env.chmod(0o600)
         atomic(self.config / "binary-version", VERSION + "\n")
+        atomic(self.config / "binary-build", BUILD_ID + "\n")
 
     def install(self, opts):
         if self.pending.exists() or self.legacy_pending.exists():
@@ -566,7 +570,8 @@ class BinaryDeployment(Deployment):
                 self.verify_link()
             with closing(sqlite3.connect((self.data / "monitor.sqlite3").as_uri() + "?mode=ro", uri=True)) as db:
                 old_schema = int((dest / "schema").read_text()) if (dest / "schema").exists() else 0
-                if db.execute("PRAGMA user_version").fetchone()[0] != (max(14, old_schema) if old_schema else 15):
+                expected_schema = max(14, old_schema) if old_schema else 15
+                if db.execute("PRAGMA user_version").fetchone()[0] != expected_schema:
                     raise ValueError("Unexpected schema after deployment")
             if current and status == "inactive" and (dest / "service").exists():
                 self.system("stop", self.name)
@@ -595,6 +600,10 @@ def manage(role):
     opts = parser.parse_args(sys.argv[2:])
     if opts.keep < 1:
         parser.error("--keep must be at least 1")
+    if opts.action == "preflight" and not opts.panel:
+        parser.error("--panel is required for enrollment preflight")
+    if opts.action == "install" and opts.unit is None:
+        parser.error("--unit is required for installation")
     if opts.action == "validate":
         if opts.host:
             ipaddress.ip_address(opts.host)

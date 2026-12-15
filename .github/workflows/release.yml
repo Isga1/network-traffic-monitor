@@ -66,5 +66,12 @@ jobs:
           sha256sum -c SHA256SUMS
           sha256sum -c monitor-*-linux-*.sha256
           cp ../source/scripts/install-panel.sh .
-          sha256sum install-panel.sh monitor-*-linux-????? >> SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes ./*.tar.gz ./*.sha256 ./*.sh ./monitor-*-linux-????? SHA256SUMS
+          for cpu in amd64 arm64; do
+            jq -e --arg version "$GITHUB_REF_NAME" --arg commit "$GITHUB_SHA" --arg cpu "$cpu" '
+              ("v" + .version) == $version and .build == $commit and .architecture == $cpu and .role == "agent"
+            ' "agent-build-$cpu.json"
+            test "$(jq -r .sha256 "agent-build-$cpu.json")" = "$(cut -d' ' -f1 "monitor-agent-linux-$cpu.sha256")"
+          done
+          jq -s --arg revision "$GITHUB_SHA" '{panel_revision:$revision, agents:.}' agent-build-*.json > BUILD-MANIFEST.json
+          sha256sum install-panel.sh monitor-*-linux-????? BUILD-MANIFEST.json >> SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes ./*.tar.gz ./*.sha256 ./*.sh ./monitor-*-linux-????? BUILD-MANIFEST.json SHA256SUMS

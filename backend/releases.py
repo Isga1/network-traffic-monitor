@@ -2,6 +2,7 @@
 
 from functools import lru_cache
 import hashlib
+import ipaddress
 import json
 import shlex
 from pathlib import Path
@@ -24,7 +25,11 @@ FILES = (
 
 
 def binary_release(root):
-    return _binary_info(root, tuple((root / f).stat().st_mtime_ns for f in (*BINARIES.values(), FILES[0])))
+    files = [root / f for f in (*BINARIES.values(), FILES[0])]
+    manifest = root / "build-manifest.json"
+    if manifest.is_file():
+        files.append(manifest)
+    return _binary_info(root, tuple(path.stat().st_mtime_ns for path in files))
 
 
 @lru_cache(maxsize=4)
@@ -69,8 +74,20 @@ def release_info(settings):
     }
 
 
+def remote_origin(settings):
+    target = urlsplit(settings.panel_public_url)
+    if target.scheme != "https" or not target.hostname or target.hostname.rstrip(".") == "localhost":
+        return None
+    try:
+        if ipaddress.ip_address(target.hostname).is_loopback:
+            return None
+    except ValueError:
+        pass
+    return settings.panel_public_url
+
+
 def install_command(settings, info, enrollment=None, *, uninstall=False, local=False):
-    url = settings.panel_local_url if local else settings.panel_public_url
+    url = settings.panel_local_url if local else remote_origin(settings)
     if local and (not url or info.get("format") != "onefile"):
         raise APIError(422, "LOCAL_PANEL_UNAVAILABLE", "本机命令需要支持回环部署的原生 Panel")
     if not url:
@@ -147,7 +164,7 @@ def create_release_router(app):
     def release():
         info = release_info(settings)
         local = bool(settings.panel_local_url and info.get("format") == "onefile")
-        remote = bool(settings.panel_public_url)
+        remote = bool(remote_origin(settings))
         return {
             **info, "local_available": local, "remote_available": remote,
             "update_command": install_command(settings, info) if remote else None,
