@@ -155,3 +155,31 @@ def test_enrollment_diagnostics_do_not_read_credential_bearing_response(monkeypa
         deploy.exchange("https://panel.example.org", None, "example-one-time-credential")
     assert "CF-Ray aabbccddeeff1234-LAX" in str(caught.value)
     assert "sensitive" not in str(caught.value) and "credential" not in str(caught.value)
+
+
+@pytest.mark.parametrize("kind,expected", [
+    ("dns", "DNS resolution failed"),
+    ("tls", "TLS validation failed"),
+    ("tcp", "TCP connection"),
+    ("timeout", "timed out"),
+])
+def test_enrollment_network_diagnostics_are_sanitized(monkeypatch, kind, expected):
+    import socket
+    import ssl
+    from urllib.error import URLError
+    from scripts import binary_deploy as deploy
+    errors = {"dns": socket.gaierror("private failure detail"),
+              "tls": ssl.SSLCertVerificationError("private failure detail"),
+              "tcp": ConnectionRefusedError("private failure detail"),
+              "timeout": TimeoutError("private failure detail")}
+
+    class Failing:
+        def open(self, request, timeout):
+            assert request.full_url.endswith("/api/v1/enrollments/exchange")
+            assert request.data == b"{}"
+            raise URLError(errors[kind])
+
+    monkeypatch.setattr(deploy.urllib.request, "build_opener", lambda *a: Failing())
+    with pytest.raises(deploy.DeploymentError, match=expected) as error:
+        deploy.exchange("https://panel.example.org", None)
+    assert "private failure detail" not in str(error.value)
