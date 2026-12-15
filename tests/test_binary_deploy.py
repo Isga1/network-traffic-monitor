@@ -183,3 +183,27 @@ def test_enrollment_network_diagnostics_are_sanitized(monkeypatch, kind, expecte
     with pytest.raises(deploy.DeploymentError, match=expected) as error:
         deploy.exchange("https://panel.example.org", None)
     assert "private failure detail" not in str(error.value)
+
+
+def test_backup_prune_keeps_latest_per_kind_and_pending_transaction(tmp_path):
+    from scripts.binary_deploy import BinaryDeployment, DeploymentError
+
+    deployment = BinaryDeployment("agent", tmp_path)
+    deployment.backups.mkdir(parents=True)
+    old, recent, config = ["a" * 32, "b" * 32, "c" * 32]
+    for index, (identifier, kind) in enumerate(((old, "deployment"), (recent, "deployment"), (config, "configuration"))):
+        entry = deployment.backups / identifier
+        entry.mkdir()
+        (entry / "result").write_text('{"kind":"' + kind + '","current":"0.9.2"}')
+        os.utime(entry, (10000 + index, 10000 + index))
+    opts = SimpleNamespace(confirm=True, backup_id=recent, keep=1)
+    with pytest.raises(DeploymentError, match="protected"):
+        deployment.prune_backups(opts)
+    deployment.pending.write_text("{}")
+    opts.backup_id = old
+    with pytest.raises(DeploymentError, match="pending"):
+        deployment.prune_backups(opts)
+    deployment.pending.unlink()
+    opts.backup_id = None
+    deployment.prune_backups(opts)
+    assert {entry["id"] for entry in deployment.backup_list()} == {recent, config}
