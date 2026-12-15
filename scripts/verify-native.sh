@@ -149,7 +149,7 @@ if [[ ${4:-} == --onefile ]]; then
   kill -KILL "$child"
   wait "$parent" || true
   test -f /var/lib/monitor-agent-backups/binary-pending.json
-  bash "$W/bootstrap" --recover
+  monitorctl --role agent recover
   test ! -f /var/lib/monitor-agent-backups/binary-pending.json
   verify_connection
   python3 "$checker" "$W" verify
