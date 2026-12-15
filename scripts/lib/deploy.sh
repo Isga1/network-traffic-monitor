@@ -284,25 +284,34 @@ if [[ -L $control_dir || -L $control_bin ]] ||
   die "A different installation owns $control_bin or $control_dir"
 fi
 [[ ! -L $control_dir/lib ]] || die "Unexpected symlink: $control_dir/lib"
-install -d -o root -g root -m 0755 "$control_dir" "$control_dir/lib"
+control_files=(install.sh lib/terminal.sh lib/deploy.sh monitorctl)
+if [[ $here == "$control_dir" ]]; then
+  [[ -x $control_bin ]] || die "Missing $control_bin. Run update.sh from the tagged source."
+else
+  for file in "${control_files[@]}"; do
+    [[ -f $here/$file ]] || die "Missing deployment source: $file"
+  done
+  install -d -o root -g root -m 0755 "$control_dir" "$control_dir/lib"
+fi
 register_monitorctl() (
   # Serialize registration when Panel and Agent deploy on the same host.
   exec 9>/run/lock/monitorctl-install.lock
   flock 9
-  local_temp=
-  trap '[[ ! $local_temp ]] || rm -f -- "$local_temp"' EXIT
-  for file in install.sh lib/terminal.sh lib/deploy.sh monitorctl; do
-    destination=$control_dir/$file
-    mode=0644
-    if [[ $file == monitorctl ]]; then destination=$control_bin; mode=0755; fi
-    local_temp=$(mktemp "${destination}.XXXXXXXX")
-    install -o root -g root -m "$mode" "$here/$file" "$local_temp"
-    mv -fT -- "$local_temp" "$destination"
+  if [[ $here != "$control_dir" ]]; then
     local_temp=
-  done
+    trap '[[ ! $local_temp ]] || rm -f -- "$local_temp"' EXIT
+    for file in "${control_files[@]}"; do
+      destination=$control_dir/$file
+      mode=0644
+      if [[ $file == monitorctl ]]; then destination=$control_bin; mode=0755; fi
+      local_temp=$(mktemp "${destination}.XXXXXXXX")
+      install -o root -g root -m "$mode" "$here/$file" "$local_temp"
+      mv -fT -- "$local_temp" "$destination"
+      local_temp=
+    done
+  fi
   [[ ! $lang ]] || save_language
 )
-
 stage=dependencies
 deps
 id "$name" >/dev/null 2>&1 || useradd --system --user-group --home-dir "$data" --shell /usr/sbin/nologin "$name"
