@@ -184,7 +184,7 @@ class ImportService:
                     stage_time += time.monotonic() - started
 
                 started = time.monotonic()
-                features = for_capture(self.database, self.settings, capture_id)
+                features = for_capture(self.database, capture_id)
                 analysis = analyze_capture(
                     raw_file, self.settings.tshark_path, ips, self.settings.analysis_timeout_seconds,
                     progress if "receive" not in phases else None, packet_sink=append, feature_sink=features.observe,

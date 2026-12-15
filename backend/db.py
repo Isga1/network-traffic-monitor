@@ -269,6 +269,10 @@ CREATE TABLE IF NOT EXISTS detection_rules (
     revision INTEGER NOT NULL, updated_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS detection_rules_enabled ON detection_rules(id) WHERE enabled=1;
+CREATE TABLE IF NOT EXISTS detection_capture_runs (
+    run_id TEXT PRIMARY KEY REFERENCES monitor_capture_runs(id) ON DELETE CASCADE,
+    unfiltered INTEGER NOT NULL CHECK(unfiltered IN (0,1))
+);
 CREATE TABLE IF NOT EXISTS detection_features (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     capture_id TEXT NOT NULL UNIQUE REFERENCES captures(id) ON DELETE CASCADE,

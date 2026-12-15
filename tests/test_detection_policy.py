@@ -3,8 +3,9 @@ import time
 import zlib
 from uuid import uuid4
 
-from backend.detection_features import store_features
+from backend.detection_features import for_capture, store_features
 from backend.http_utils import utc
+from backend.monitor_coverage import CoverageRecorder
 
 
 def capsule(rows, missing=()):
@@ -188,3 +189,19 @@ def test_rate_recovery_uses_trigger_baseline(client):
     event, = client.get(root).json()["items"]
     assert event["observation"]["baseline"] == 10
     assert event["recovered_at"] == utc(base+90)
+
+
+def test_timeout_eligibility_uses_original_capture_run(client, tmp_path):
+    db = client.app.state.database
+    root = monitor(db, 100, [(0, 20, {}, ())])
+    job_id = root.split("/")[-2]
+    with db.read() as c:
+        capture_id = c.execute("SELECT capture_id FROM monitor_segments WHERE monitor_id=?", (job_id,)).fetchone()[0]
+    assert not for_capture(db, capture_id).confirm_timeouts
+
+    for unfiltered in (False, True):
+        run_id = str(uuid4())
+        CoverageRecorder(db, job_id, tmp_path, "fixture", run_id, 100, unfiltered=unfiltered)
+        with db.connect() as c:
+            c.execute("UPDATE monitor_segments SET capture_run_id=? WHERE capture_id=?", (run_id, capture_id))
+        assert for_capture(db, capture_id).confirm_timeouts is unfiltered

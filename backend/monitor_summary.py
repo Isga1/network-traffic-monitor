@@ -53,7 +53,7 @@ def summarize_segment(service, capture_id, raw_path, local_ips, phases, mode):
 
     settings, db = service.settings, service.database
     sketch = SegmentSketch()
-    features = for_capture(db, settings, capture_id, http=mode != "lite")
+    features = for_capture(db, capture_id, http=mode != "lite")
     started = time.monotonic()
     with db.file_lease(capture_id):
         result = analyze_capture(settings.data_dir / raw_path, settings.tshark_path, set(local_ips),

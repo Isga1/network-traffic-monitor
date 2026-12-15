@@ -752,7 +752,7 @@ class MonitorService:
                     **options,
                 )
                 recorder = CoverageRecorder(
-                    self.database, job_id, root, prefix, str(run_id), launched_at
+                    self.database, job_id, root, prefix, str(run_id), launched_at, unfiltered=not bpf
                 )
                 recorder.poll()
                 with self.database.connect() as connection:

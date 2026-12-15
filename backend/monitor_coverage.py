@@ -58,7 +58,7 @@ class CoverageBusy(RuntimeError):
 class CoverageRecorder:
     """One record per file, never per idle second; independent of parser latency."""
 
-    def __init__(self, database, monitor_id, root, prefix, run_id, launched_at):
+    def __init__(self, database, monitor_id, root, prefix, run_id, launched_at, *, unfiltered=None):
         self.db, self.monitor_id, self.root = database, monitor_id, root
         self.prefix, self.run_id, self.launched_at = prefix, run_id, launched_at
         self.lock = threading.RLock()
@@ -77,6 +77,8 @@ class CoverageRecorder:
                 "INSERT INTO monitor_capture_runs VALUES (?,?,NULL,NULL,?,'running')",
                 (run_id, monitor_id, launched_at),
             )
+            if unfiltered is not None:
+                c.execute("INSERT INTO detection_capture_runs VALUES (?,?)", (run_id, unfiltered))
 
     def poll(self, *, heartbeat=True):
         with self.lock:

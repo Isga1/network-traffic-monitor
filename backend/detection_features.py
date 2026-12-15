@@ -136,13 +136,17 @@ class Features:
         raise ValueError("Detection feature header exceeded its budget")
 
 
-def for_capture(database, settings, capture_id, *, http=True):
+def for_capture(database, capture_id, *, http=True):
     with database.read() as connection:
-        row = connection.execute("""SELECT j.profile FROM captures c JOIN monitor_jobs j ON j.id=c.monitor_id
-                                    WHERE c.id=?""", (capture_id,)).fetchone()
-    # Silence is evidence of a timeout only when the capture profile records
-    # both sides. Preserve this launch setting alongside the feature capsule.
-    return Features(http=http, confirm_timeouts=bool(row and settings.capture_profiles.get(row[0]) == ""))
+        row = connection.execute("""
+            SELECT r.unfiltered FROM captures c
+            JOIN monitor_segments s ON s.monitor_id=c.monitor_id AND s.sequence=c.segment_index AND s.capture_id=c.id
+            JOIN detection_capture_runs r ON r.run_id=s.capture_run_id
+            WHERE c.id=?
+        """, (capture_id,)).fetchone()
+    # Preserve the filter actually used by dumpcap, including segments
+    # decoded after a restart with different profile settings.
+    return Features(http=http, confirm_timeouts=bool(row and row[0] == 1))
 
 
 def store_features(connection, capture_id, payload):
