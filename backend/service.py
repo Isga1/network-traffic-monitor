@@ -102,6 +102,8 @@ class ImportService:
                 phases["lock_wait"] = phases.get("lock_wait", 0) + acquired - requested
                 pressure = None
                 try:
+                    if storage:
+                        storage.performance.count("publication", "attempts")
                     policy = storage.policy(connection) if storage else None
                     with metadata_write(connection, policy.metadata_quota_bytes if policy else None, phases) as allocation:
                         started = time.monotonic()
@@ -115,7 +117,7 @@ class ImportService:
                             flow_ids.append((flow_index, cursor.lastrowid))
                         stage.publish(connection, capture_id, flow_ids)
                         phases["insert"] = phases.get("insert", 0) + time.monotonic() - started
-                    yield connection, policy, allocation, attempt
+                    yield connection, policy, allocation
                     return
                 except MetadataPressure as error:
                     pressure = error
@@ -199,7 +201,7 @@ class ImportService:
                 raw_size = raw_file.stat().st_size
                 phases["prepare"] = time.monotonic() - started
                 with self._publication(stage, capture_id, flow_rows, phases, storage) as publication:
-                    connection, policy, allocation, retry = publication
+                    connection, policy, allocation = publication
                     started = time.monotonic()
                     connection.executemany(
                         "INSERT INTO traffic_buckets VALUES (?,?,?,?,?)",
@@ -232,7 +234,7 @@ class ImportService:
                 if storage:
                     storage.performance.count("publication", "commits")
                     if run_id and allocation.growth is not None:
-                        storage.observe_growth(run_id, allocation.growth, retry)
+                        storage.observe_growth(run_id, allocation.growth)
                 if detector:
                     detector.wake.set()
                 return analysis.total_packets, analysis.total_bytes

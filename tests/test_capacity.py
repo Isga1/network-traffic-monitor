@@ -374,7 +374,7 @@ def test_post_meter_trigger_cannot_bypass_quota(settings):
         store.close()
 
 
-def test_watermark_requires_proven_pressure_and_an_active_run(settings):
+def test_watermark_starts_before_first_rejection_and_requires_an_active_run(settings):
     db, storage = fixture_store(settings)
     try:
         now = time.time()
@@ -392,15 +392,10 @@ def test_watermark_requires_proven_pressure_and_an_active_run(settings):
         with db.connect() as c:
             policy = storage.policy(c).model_copy(update={"metadata_quota_bytes": used})
             c.execute("UPDATE storage_policy SET configuration=? WHERE id=1", (policy.model_dump_json(),))
-        storage.observe_growth("run", 16384, False)
-        storage.expire_metadata()
-        with db.read() as c:
-            assert ledger_bytes(c) == used
-            assert not c.execute("SELECT 1 FROM storage_events WHERE reason='metadata_watermark'").fetchone()
-        storage.observe_growth("run", 16384, True)
+        storage.observe_growth("run", 16384)
         with db.read() as c:
             run, target = storage._watermark(c, used, used)
-            assert run == "run" and used - used // 128 <= target < used
+            assert run == "run" and used - used // 3 <= target < used
         with db.file_lease("0"):
             storage.expire_metadata()
         with db.read() as c:
@@ -415,7 +410,7 @@ def test_watermark_requires_proven_pressure_and_an_active_run(settings):
             c.execute("UPDATE monitor_jobs SET status='paused'")
             assert storage._watermark(c, used, used) == (None, used)
             c.execute("UPDATE monitor_jobs SET status='running'")
-            storage.observe_growth("other", 16384, False)
+            storage.observe_growth("other", 16384)
             assert storage._watermark(c, used, used) == (None, used)
     finally:
         storage.close()
@@ -680,5 +675,58 @@ def test_capacity_audit_resolves_compressed_path_inside_lease(settings, monkeypa
         result = verify(db, settings, "job", marker, 1)
         assert target.exists() and not db.raw_readers
         assert result["files"] == 1 and result["missing_files"] == result["missing"] == 0
+    finally:
+        store.close()
+
+
+def test_soft_quota_returns_borrowed_flow_space_only_under_pressure(settings):
+    from backend.storage_capacity import CapacitySample
+
+    db, store = fixture_store(settings)
+    try:
+        if not store.dbstat_available:
+            pytest.skip("Requires dbstat")
+        with db.connect() as c:
+            insert_packet(c, "packets", 1024 * 1024)
+            new_capture(c, "flows")
+            c.execute("UPDATE captures SET packet_index_status='unavailable' WHERE id='flows'")
+            c.execute("""WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<800)
+                INSERT INTO flows(capture_id,protocol,a_ip,a_port,b_ip,b_port,start_time,end_time,
+                                  a_to_b_packets,a_to_b_bytes,b_to_a_packets,b_to_a_bytes,direction)
+                SELECT 'flows','UDP','10.0.0.1',i,'10.0.0.2',53,1,2,1,60,0,0,'unknown' FROM seq""")
+        total = store._balance("test")
+        with db.read() as c:
+            flow = table_bytes(c, ("flows",))
+            token = version(accounting(c))
+        store.capacity_layers["l2"].sample = CapacitySample(total, time.time(), 0, token, True, flow_bytes=flow)
+        with db.connect() as c:
+            policy = store.policy(c).model_copy(update={"metadata_quota_bytes": total, "flow_soft_quota_percent": 5})
+            c.execute("UPDATE storage_policy SET configuration=?", (policy.model_dump_json(),))
+        store.expire_metadata()
+        with db.read() as c:
+            assert c.execute("SELECT COUNT(*) FROM flows").fetchone()[0] == 800
+        assert store.expire_metadata(flow // 2)
+        with db.read() as c:
+            assert c.execute("SELECT COUNT(*) FROM flows").fetchone()[0] == 0
+            assert c.execute("SELECT COUNT(*) FROM packets").fetchone()[0] == 1
+            assert ledger_bytes(c) == table_bytes(c)
+    finally:
+        store.close()
+
+
+def test_retained_windows_deduplicate_overlaps_and_exclude_gaps(settings):
+    db, store = fixture_store(settings)
+    try:
+        with db.connect() as c:
+            for cid, lo, hi in (("a", 100, 120), ("b", 110, 125), ("c", 140, 150)):
+                insert_packet(c, cid, 8192)
+                c.execute("UPDATE captures SET start_time=?,end_time=? WHERE id=?", (lo, hi, cid))
+        store.status()
+        store.capacity_task.result(timeout=10)
+        window = store.status()["usage"]["retained_windows"]
+        assert window["packets"]["indexed_seconds"] == 35
+        assert window["flows"]["indexed_seconds"] == 35
+        if store.dbstat_available:
+            assert window["packets"]["estimated_seconds"] > 0
     finally:
         store.close()

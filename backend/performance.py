@@ -63,6 +63,21 @@ class Performance:
             "over_period": sum(value > self.segment_seconds for value in values),
         }
 
+    def reclamation(self):
+        with self.lock:
+            released = self.counters.get("reclaim.released_bytes", 0)
+            elapsed = self.counters.get("reclaim.elapsed_seconds", 0)
+            retries = self.counters.get("publication.rolled_back", 0)
+            attempts = self.counters.get("publication.attempts", 0)
+            return {
+                "batches": self.counters.get("reclaim.batches", 0),
+                "released_bytes": released,
+                "bytes_per_second": released / elapsed if elapsed else None,
+                "delete_ms": self.distribution(self.samples.get("capacity_reclaim_delete", ())),
+                "rollbacks": retries, "attempts": attempts,
+                "rollback_ratio": retries / attempts if attempts else None,
+            }
+
     def summary(self, job_id=None):
         with self.lock:
             counters = dict(self.counters)

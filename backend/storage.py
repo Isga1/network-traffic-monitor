@@ -38,6 +38,7 @@ class StoragePolicy(BaseModel):
     truncate_bytes: int = Field(default=256, ge=64, le=2048)
     flow_days: int | None = Field(default=None, ge=1, le=365)
     metadata_days: int = Field(default=30, ge=1, le=90)
+    flow_soft_quota_percent: int = Field(default=25, ge=5, le=95)
     metadata_quota_bytes: int = Field(default=512 * MIB, ge=MIB, le=2 * GIB)
     seconds_days: int = Field(default=7, ge=1, le=30)
     minutes_days: int = Field(default=30, ge=1, le=90)
@@ -149,14 +150,15 @@ class StorageManager:
         self.calibration_failures = 0
         self.scan_lock = threading.Lock()
         self.growth_run = None
-        self.recent_growth = deque(maxlen=8)
+        self.recent_growth = deque(maxlen=64)
         self.growth_at = 0
-        self.quota_reached = False
+        self.watermark_active = False
         self.retirement_lock = threading.Lock()
         self.capacity_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="storage-capacity")
         self.capacity_task = None
         self.capacity_layers = {"l2": LayerRefresh(), "l3": LayerRefresh()}
         self.capacity_generation = 0
+        self.flow_reclaimed_since_sample = 0
         self.capacity_attempt = None
         self.next_reconcile = 0
         self.performance = Performance(settings.monitor_segment_seconds)
@@ -560,17 +562,14 @@ class StorageManager:
                 self.performance.count("reclaim", "timed_out")
                 return False
 
-    def observe_growth(self, run_id, growth, retry):
-        # A forecast can trigger background work only after an actual quota
-        # rejection in this run. It never authorizes a publication.
+    def observe_growth(self, run_id, growth):
         with self.metadata_lock:
             if run_id != self.growth_run:
                 self.recent_growth.clear()
-                self.quota_reached = False
+                self.watermark_active = False
                 self.growth_run = run_id
             self.recent_growth.append(max(0, growth))
             self.growth_at = time.monotonic()
-            self.quota_reached |= bool(retry)
 
     @staticmethod
     def _running(connection, run_id):
@@ -579,24 +578,30 @@ class StorageManager:
             WHERE r.id=? AND r.status='running' AND j.status='running'
         """, (run_id,)).fetchone() is not None
 
+    def _growth_estimate(self):
+        # Called under metadata_lock. Use recent growth including zero-growth
+        # segments. The latest sample also covers a sudden increase in traffic.
+        samples = sorted(self.recent_growth)
+        if not samples or time.monotonic() - self.growth_at > 3 * self.settings.monitor_segment_seconds:
+            return 0
+        percentile = samples[(95 * len(samples) - 1) // 100]
+        return (5 * max(percentile, self.recent_growth[-1]) + 3) // 4
+
     def _watermark(self, reader, used, quota):
         with self.metadata_lock:
-            if not self.quota_reached or time.monotonic() - self.growth_at > 2 * self.settings.monitor_segment_seconds:
-                return None, quota
+            headroom = self._growth_estimate()
             run_id = self.growth_run
-            # Forecast one rotation plus 25% variation, at most three
-            # rotations of lead and one more to avoid chasing single pages.
-            estimate = sum(self.recent_growth) * 5 // (4 * len(self.recent_growth))
-        cap = quota // 128
-        if not estimate or used + cap <= quota or not self._running(reader, run_id):
+        if not headroom or not self._running(reader, run_id):
             return None, quota
-        pending = reader.execute("""
-            SELECT status FROM monitor_segments WHERE capture_run_id=?
-            AND status IN ('writing','transferring','queued','analyzing') LIMIT 3
-        """, (run_id,)).fetchall()
-        if not pending or used + len(pending) * estimate <= quota:
-            return None, quota
-        return run_id, quota - min(cap, (len(pending) + 1) * estimate)
+        # Leave room for a segment while the background worker runs and a
+        # second one before it needs to wake again. Limit early retirement.
+        high = quota - min(quota // 4, max(2 * headroom, quota // 100))
+        low = quota - min(quota // 3, max(3 * headroom, quota // 50))
+        with self.metadata_lock:
+            if self.growth_run != run_id:
+                return None, quota
+            self.watermark_active = used >= high or (self.watermark_active and used > low)
+            return (run_id, low) if self.watermark_active else (None, quota)
 
     def check_metadata(self, connection, quota=None):
         if quota is None:
@@ -628,9 +633,19 @@ class StorageManager:
                 exact = bool(row["exact"])
                 spans = {}
                 for key, condition in (("packets", "packet_index_status='ready'"), ("flows", "metadata_available=1")):
-                    span = c.execute(f"""SELECT MIN(start_time),MAX(end_time),COUNT(*) FROM captures
-                        WHERE status='completed' AND {condition}""").fetchone()
-                    spans[key] = [utc(span[0]), utc(span[1]), span[2]]
+                    span = c.execute(f"""
+                        WITH intervals AS (
+                            SELECT start_time AS lo, end_time AS hi FROM captures
+                            WHERE status='completed' AND {condition}
+                        ), ordered AS (
+                            SELECT lo, hi, MAX(hi) OVER (ORDER BY lo,hi
+                                ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS prior_hi
+                            FROM intervals WHERE lo IS NOT NULL AND hi >= lo
+                        )
+                        SELECT MIN(lo),MAX(hi),(SELECT COUNT(*) FROM intervals),
+                            SUM(MAX(0,hi-MAX(lo,COALESCE(prior_hi,lo)))) FROM ordered
+                    """).fetchone()
+                    spans[key] = [utc(span[0]), utc(span[1]), span[2], span[3]]
                 if exact and self.dbstat_available:
                     self.performance.count("page", "flow_scans")
                     flow_bytes = table_bytes(c, ("flows",))
@@ -670,16 +685,20 @@ class StorageManager:
                     refresh.refreshing = False
             else:
                 with self.metadata_lock:
+                    if layer == "l2":
+                        self.flow_reclaimed_since_sample = 0
                     refresh.sample = sample
                     refresh.due = time.monotonic() + self.capacity_ttl if self.capacity_generation == generation else 0
                     refresh.error = None
                     refresh.failures = refresh.retry_at = 0
                     refresh.refreshing = False
 
-    def _capacity_state(self, timing=None):
+    def _capacity_state(self, timing=None, *, reclaim=False):
         with self.database.read() as reader:
             row = accounting(reader)
             token = version(row)
+            if reclaim and (not row["exact"] or (row["balance"] or 0) < self.policy(reader).metadata_quota_bytes * 2 // 3):
+                return
         external = self.database.writer.changed()
         started = time.perf_counter()
         with self.metadata_lock:
@@ -690,6 +709,8 @@ class StorageManager:
             schedule = False
             layers = {}
             for layer, refresh in self.capacity_layers.items():
+                if reclaim and layer == "l3":
+                    continue
                 stale = external or refresh.stale(layer, token)
                 if idle and stale and now >= max(refresh.due, refresh.retry_at):
                     refresh.attempted = time.time()
@@ -707,6 +728,8 @@ class StorageManager:
             if schedule:
                 self.capacity_attempt = time.time()
                 self.capacity_task = self.capacity_executor.submit(self._refresh_capacity, self.capacity_generation)
+            if reclaim:
+                return
             l2 = self.capacity_layers["l2"].sample
             l3 = self.capacity_layers["l3"].sample
             attempt = self.capacity_attempt
@@ -732,7 +755,7 @@ class StorageManager:
 
     def _invalidate_capacity(self):
         with self.metadata_lock:
-            self.quota_reached = False
+            self.watermark_active = False
             for refresh in self.capacity_layers.values():
                 refresh.due = 0
             self.capacity_generation += 1
@@ -755,12 +778,14 @@ class StorageManager:
             aggregate_bytes = l3.used if l3 else None
         return {
             "policy": policy.model_dump(),
+            "reclamation": self.performance.reclamation(),
             "usage": {
                 **usage,
                 "metadata_bytes": metadata_bytes,
                 "flow_bytes": l2.flow_bytes if l2 else None,
                 "packet_bytes": l2.used - l2.flow_bytes if l2 and l2.flow_bytes is not None else None,
                 "retained_spans": l2.spans if l2 else None,
+                "retained_windows": self._retained_windows(l2, policy),
                 "metadata_accounting": "table_pages" if self.dbstat_available else "l2_allocation_upper_bound",
                 "aggregate_bytes": aggregate_bytes,
                 "protected_bytes": assets.pop("protected_bytes"),
@@ -778,6 +803,25 @@ class StorageManager:
             "last_cleanup": utc(self.last_cleanup),
             "last_error": self.last_error,
         }
+
+    @staticmethod
+    def _retained_windows(sample, policy):
+        if not sample or not sample.spans:
+            return None
+        flow_target = policy.metadata_quota_bytes * policy.flow_soft_quota_percent // 100
+        result = {}
+        for name, span in sample.spans.items():
+            covered = span[3] if len(span) > 3 else None
+            estimate = None
+            if covered and sample.flow_bytes is not None:
+                flow = name == "flows"
+                used = sample.flow_bytes if flow else sample.used - sample.flow_bytes
+                budget = flow_target if flow else policy.metadata_quota_bytes - flow_target
+                days = (policy.flow_days or policy.metadata_days) if flow else policy.metadata_days
+                if used > 0:
+                    estimate = min(days * 86400, covered * budget / used)
+            result[name] = {"indexed_seconds": covered, "estimated_seconds": estimate}
+        return result
 
     def _asset_status(self, connection):
         protected_bytes = connection.execute(
@@ -1287,6 +1331,7 @@ class StorageManager:
                 self._delete(asset, "target_retention")
             progress("metadata_retention")
             self.expire_metadata()
+            self._capacity_state(reclaim=True)
             progress("capacity")
             safe = self.reclaim_capacity(reserve_bytes)
             progress("file_operations")
@@ -1380,7 +1425,24 @@ class StorageManager:
             # Due first, then packet indexes. Both budgets may borrow the full
             # remaining shared quota. Never evict flows with a live packet index.
             candidates.sort(key=lambda item: (not item[2], item[1] == "flows", item[0]["expiry_base"]))
-        for capture, layer, expired in candidates[:32]:
+        with self.metadata_lock:
+            sample = self.capacity_layers["l2"].sample
+            flow_bytes = (sample.flow_bytes if sample and sample.version[0] == balance["ddl"]
+                          and time.time() - sample.measured_at <= 2 * self.capacity_ttl else None)
+            if flow_bytes is not None:
+                flow_bytes = max(0, flow_bytes - self.flow_reclaimed_since_sample)
+        flow_target = policy.metadata_quota_bytes * policy.flow_soft_quota_percent // 100
+        if pressure and flow_bytes is not None and flow_bytes > flow_target:
+            # Flow-only captures can release borrowed space without removing
+            # packet indexes. Limit this preference to the sampled excess.
+            preferred = flow_bytes - flow_target
+        else:
+            preferred = 0
+        for _ in range(min(32, len(candidates))):
+            index = 0
+            if pressure and preferred > 0 and not candidates[0][2]:
+                index = next((i for i, item in enumerate(candidates) if item[1] == "flows"), 0)
+            capture, layer, expired = candidates.pop(index)
             if deadline is not None and time.monotonic() >= deadline:
                 return False
             if not expired and not pressure:
@@ -1394,6 +1456,12 @@ class StorageManager:
             if amount is None:
                 continue
             self.performance.record("capacity_reclaim_delete", started)
+            self.performance.count("reclaim", "elapsed_seconds", time.monotonic() - started)
+            if layer == "flows":
+                preferred -= amount
+                with self.metadata_lock:
+                    if self.capacity_layers["l2"].sample is sample:
+                        self.flow_reclaimed_since_sample += amount
             self.performance.count("reclaim", "batches")
             self.performance.count("reclaim", "released_bytes", amount)
             if forecast_run and not expired:

@@ -9,6 +9,7 @@ interface Policy {
   truncate_bytes: number;
   metadata_days: number;
   flow_days?: number | null;
+  flow_soft_quota_percent?: number;
   metadata_quota_bytes: number;
   seconds_days: number;
   minutes_days: number;
@@ -31,6 +32,7 @@ interface Status {
     flow_bytes?: number | null;
     packet_bytes?: number | null;
     retained_spans?: Record<string, [string | null, string | null, number]>;
+    retained_windows?: Record<string, { indexed_seconds: number | null; estimated_seconds: number | null }>;
     metadata_accounting?: string;
     aggregate_bytes: number | null;
     protected_bytes: number;
@@ -39,6 +41,11 @@ interface Status {
   layers: { layer: string; files: number; bytes: number }[];
   disk: { free_bytes: number; free_ratio: number; safe: boolean };
   pending_operations: number;
+  reclamation?: {
+    batches: number; released_bytes: number; bytes_per_second: number | null;
+    delete_ms: { p95_ms: number; max_ms: number } | null;
+    rollbacks: number; attempts: number; rollback_ratio: number | null;
+  };
   capacity?: {
     state: "fresh" | "stale" | "refreshing" | "failed";
     stale: boolean;
@@ -78,6 +85,12 @@ const taskPhases: Record<string, string> = {
   queued: "等待执行", recovery: "恢复文件操作", raw_retention: "检查原包留存",
   metadata_retention: "检查元数据与聚合留存", capacity: "核对配额与磁盘水位", file_operations: "安排文件转换",
 };
+function retentionDuration(seconds: number) {
+  if (seconds >= 86400) return (seconds / 86400).toFixed(1) + " 天";
+  if (seconds >= 3600) return (seconds / 3600).toFixed(1) + " 小时";
+  if (seconds >= 60) return (seconds / 60).toFixed(1) + " 分钟";
+  return Math.round(seconds) + " 秒";
+}
 const capacityBytes = (value: number | null) => value === null ? "待统计" : bytes(value);
 const root = props.apiPrefix + "/storage";
 let timer: ReturnType<typeof setTimeout> | undefined;
@@ -270,9 +283,26 @@ onUnmounted(() => {
             bytes((key === 'packets' ? status.usage.packet_bytes : status.usage.flow_bytes)!) }}
           · {{ span[2] }} 批次
           <template v-if="span[0] && span[1]"> · {{date(span[0])}} 至 {{date(span[1])}}</template>
+          <template v-if="status.usage.retained_windows?.[key]?.indexed_seconds != null">
+            · 可查批次区间合计 {{ retentionDuration(status.usage.retained_windows[key].indexed_seconds!) }}
+          </template>
+          <template v-if="status.usage.retained_windows?.[key]?.estimated_seconds != null">
+            · 按当前数据密度和软配额预计 {{ retentionDuration(status.usage.retained_windows[key].estimated_seconds!) }}
+          </template>
         </span>
-        <span>含相关索引，跨度可能不连续。共享 L2 硬配额，压力下优先回收逐包。</span>
+        <span>跨度可能有缺口。L2 两层共享硬配额，可借用闲置空间。预计时长随流量和数据密度变化。</span>
       </div>
+      <p v-if="status.reclamation" class="muted">
+        节点启动以来 L2 回收 {{ status.reclamation.batches }} 批，释放 {{ bytes(status.reclamation.released_bytes) }}。
+        <template v-if="status.reclamation.delete_ms">
+          删除 P95 {{ status.reclamation.delete_ms.p95_ms }} ms，最长 {{ status.reclamation.delete_ms.max_ms }} ms，
+          回收吞吐量 {{ bytes(status.reclamation.bytes_per_second ?? 0) }}/秒。
+        </template>
+        <template v-if="status.reclamation.rollback_ratio != null">
+          超额回滚 {{ status.reclamation.rollbacks }} / {{ status.reclamation.attempts }} 次写入尝试
+          （{{ (status.reclamation.rollback_ratio * 100).toFixed(1) }}%）。
+        </template>
+      </p>
       <div v-if="status.capacity?.layers" class="muted" role="status">
         <p>
           L2 总量 · {{ status.capacity.metadata_live ? "当前账本" : status.capacity.metadata_at ? "上次统计，仅供参考" : "等待校准" }}
@@ -376,6 +406,10 @@ onUnmounted(() => {
             type="number" :min="form.metadata_days" max="365" aria-label="会话保留天数"
             @input="form.flow_days = Number(($event.target as HTMLInputElement).value) || null"
         /></label>
+        <label v-if="'flow_soft_quota_percent' in form">
+          L2b 会话软配额（%）
+          <input v-model.number="form.flow_soft_quota_percent" type="number" min="5" max="95" required />
+        </label>
         <label
           >元数据配额（MiB）<input
             aria-label="元数据配额 MiB"
