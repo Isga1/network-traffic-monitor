@@ -204,8 +204,8 @@ def test_retention_quota_and_restart_recovery(settings, baseline):
 
 
 def test_async_status_hides_uncommitted_capture(client, baseline, monkeypatch):
-    from backend import service
-    analyze = service.analyze_capture
+    from backend import offline_import
+    analyze = offline_import.analyze_capture
     entered, release = threading.Event(), threading.Event()
 
     def blocked(*args, **kwargs):
@@ -213,7 +213,7 @@ def test_async_status_hides_uncommitted_capture(client, baseline, monkeypatch):
         assert release.wait(10)
         return analyze(*args, **kwargs)
 
-    monkeypatch.setattr(service, "analyze_capture", blocked)
+    monkeypatch.setattr(offline_import, "analyze_capture", blocked)
     try:
         response = client.post("/api/v1/imports", files={"file": (baseline.name, baseline.read_bytes())})
         assert response.status_code == 202

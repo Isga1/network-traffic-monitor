@@ -1,6 +1,7 @@
 <script setup lang="ts">
 declare const __MONITOR_VERSION__: string;
 const appVersion = __MONITOR_VERSION__;
+import { offlineLevel, offlineReason, type OfflineMode } from "./offline-analysis";
 import { localIpReason, unknownDirection } from "./local-addresses";
 import ParticipationNote from "./components/ParticipationNote.vue";
 import {
@@ -519,11 +520,15 @@ interface UploadEntry {
   job: ImportJob | null;
 }
 const uploadEntries = ref<UploadEntry[]>([]);
-const uploadOptions = ref<{ label: string; ips: string[] } | null>(null);
+const uploadOptions = ref<{
+  label: string; ips: string[]; networks: string[]; mode: OfflineMode; reclaim: boolean;
+} | null>(null);
 const uploadReady = computed(() => uploadEntries.value.filter((entry) => !entry.validation && !entry.error && !entry.job));
 const fileInput = ref<HTMLInputElement | null>(null);
 const sourceLabel = ref(""),
   localIps = ref(""),
+  offlineMode = ref<OfflineMode>("auto"),
+  reclaimMetadata = ref(false),
   dragging = ref(false);
 const currentJob = ref<ImportJob | null>(null),
   modal = ref<HTMLElement | null>(null);
@@ -664,7 +669,12 @@ async function loadTraffic(offset = 0, automatic = false) {
   trafficController = new AbortController();
   const { signal } = trafficController;
   const time = chartRange.value || (analysisKind.value === "monitor" ? timeParams() : undefined);
-  const grain = trafficGrainOverride.value ?? (time ? trafficGrain(time) : capture.value?.traffic_resolutions?.[0] || 1);
+  const resolutions = capture.value?.traffic_resolutions;
+  if (analysisKind.value !== "monitor" && resolutions?.length === 0) return;
+  const requestedGrain = trafficGrainOverride.value ?? (time ? trafficGrain(time) : resolutions?.[0] || 1);
+  const grain = analysisKind.value !== "monitor" && resolutions?.length
+    ? resolutions.find((resolution) => resolution >= requestedGrain) ?? resolutions.at(-1) ?? requestedGrain
+    : requestedGrain;
   if (traffic.value?.interval_seconds !== grain) offset = 0;
   if (!automatic) trafficLoading.value = true;
   try {
@@ -938,9 +948,13 @@ async function upload(entries = uploadReady.value) {
   if (!entries.length || uploadBusy.value) return;
   uploadBusy.value = true;
   uploadError.value = "";
+  const addresses = localIps.value.split(/[,，\s]+/).filter(Boolean);
   const options = uploadOptions.value ??= {
     label: sourceLabel.value,
-    ips: localIps.value.split(/[,，\s]+/).filter(Boolean),
+    ips: addresses.filter((address) => !address.includes("/")),
+    networks: addresses.filter((address) => address.includes("/")),
+    mode: offlineMode.value,
+    reclaim: offlineMode.value !== "summary" && reclaimMetadata.value,
   };
   let invalidIpCount = 0;
   try {
@@ -952,6 +966,9 @@ async function upload(entries = uploadReady.value) {
       data.append("request_id", entry.requestId);
       data.append("source_label", options.label);
       options.ips.forEach((ip) => data.append("local_ips", ip));
+      options.networks.forEach((network) => data.append("local_networks", network));
+      data.append("analysis_mode", options.mode);
+      data.append("reclaim_metadata", String(options.reclaim));
       try {
         entry.job = await request<ImportJob>("/imports", {
           method: "POST", body: data, signal: AbortSignal.timeout(180000),
@@ -1466,7 +1483,7 @@ onUnmounted(() => {
                       ? "不可用"
                       : number(capture.analyzed_packet_count)
                   }}
-                  包纳入流统计
+                  {{ capture.offline_analysis ? "包含可识别的 TCP／UDP 端点" : "包纳入流统计" }}
                 </div>
               </article>
               <article class="metric-card">
@@ -1496,10 +1513,10 @@ onUnmounted(() => {
                 </div>
                 <div class="metric-value">
                   {{
-                    shownFlowCount == null ? "—" : capture.analysis_statistics_available === false
+                    (!capture.metadata_available && capture.offline_analysis) ? "不可用" : shownFlowCount == null ? "—" : capture.analysis_statistics_available === false
                       ? "仅保留 " + number(shownFlowCount)
                       : number(shownFlowCount)
-                  }}<small v-if="shownFlowCount != null">组</small>
+                  }}<small v-if="shownFlowCount != null && (capture.metadata_available || !capture.offline_analysis)">组</small>
                 </div>
                 <div class="metric-foot">
                   {{
@@ -1525,10 +1542,24 @@ onUnmounted(() => {
                 </div>
               </article>
             </section>
+            <div v-if="capture.offline_analysis?.published" class="notice" aria-label="分析完整度">
+              <strong>{{ offlineLevel[capture.offline_analysis.published] }}</strong>
+              <span v-if="capture.offline_analysis.reason"> · {{ offlineReason(capture.offline_analysis.reason) }}</span>
+              <div>
+                原包 {{ capture.offline_analysis.retained?.raw || "不可用" }} ·
+                逐包索引 {{ capture.offline_analysis.retained?.packets ? "可用" : "不可用" }} ·
+                会话明细 {{ capture.offline_analysis.retained?.flows ? "可用" : "不可用" }} ·
+                曲线粒度 {{ capture.traffic_resolutions?.length ? capture.traffic_resolutions.join("／") + " 秒" : "不可用" }}
+              </div>
+              <div v-if="!capture.offline_analysis.retained?.packets">
+                聚合统计按原始帧统计。逐包筛选和依赖逐包顺序的异常规则缺少常驻证据。
+              </div>
+              <div v-if="capture.offline_analysis.thresholds === 'unavailable'">当前批次的速率阈值未评估。</div>
+            </div>
             <div class="capture-context">
               <Icon name="info" :size="15" /><span
                 >本机 IP：<strong>{{
-                  capture.local_ips.join("、") || localIpReason(capture.local_ip_status?.reason) || "未指定，方向记为未知"
+                  [...capture.local_ips, ...(capture.local_networks || [])].join("、") || localIpReason(capture.local_ip_status?.reason) || "未指定，方向记为未知"
                 }}</strong
                 ><span class="context-divider">|</span>未纳入统计：{{
                   capture.analysis_statistics_available === false
@@ -1574,7 +1605,7 @@ onUnmounted(() => {
               >
             </p>
             <p
-              v-if="capture.metadata_available === false"
+              v-if="capture.metadata_available === false && !capture.offline_analysis"
               class="notice warning"
             >
               逐包元数据与会话记录已回收；仍在保留期的聚合可继续查询。
@@ -1623,7 +1654,7 @@ onUnmounted(() => {
                 @click="analysisTab = 'alerts'"
               >
                 <Icon name="filter" :size="16" />阈值告警<span>{{
-                  number(capture.alert_count || 0)
+                  capture.offline_analysis?.thresholds === "unavailable" ? "不可评估" : number(capture.alert_count || 0)
                 }}</span>
               </button>
               <button role="tab" :aria-selected="analysisTab === 'events'" :class="{ active: analysisTab === 'events' }"
@@ -2313,6 +2344,10 @@ onUnmounted(() => {
                 <span role="status" :class="{ 'danger-text': entry.validation || entry.error || entry.job?.error }">
                   {{ entry.validation || entry.error || entry.job?.error?.message || (entry.job ? states[entry.job.status] : entry.uploading ? "正在上传…" : "待上传") }}
                   <template v-if="entry.job && entry.job.status !== 'failed'"> · {{ number(entry.job.processed_packets) }} 包</template>
+                  <template v-if="entry.job?.offline_analysis?.published">
+                    · {{ offlineLevel[entry.job.offline_analysis.published] }}
+                    <template v-if="entry.job.offline_analysis.reason"> · {{ offlineReason(entry.job.offline_analysis.reason) }}</template>
+                  </template>
                 </span>
                 <button v-if="!entry.validation && (entry.error || entry.job?.status === 'failed')" type="button" class="text-button"
                   :aria-label="`重试 ${entry.file.name}`" :disabled="uploadBusy" @click="retryUpload(entry)">重试</button>
@@ -2328,15 +2363,29 @@ onUnmounted(() => {
                 placeholder="例如：服务器日常流量"
                 :disabled="uploadBusy || !!uploadOptions" /></label
             ><label class="form-label"
-              >本机 IP<span>可选</span
+              >本机 IP 或本地网段<span>可选</span
               ><input
                 v-model="localIps"
-                placeholder="例如：172.18.19.4，多个 IP 用逗号分隔"
+                placeholder="例如 172.18.19.4、192.0.2.0/24、2001:db8::/64"
                 :disabled="uploadBusy || !!uploadOptions"
             /></label>
             <p class="field-help">
-              用于识别入站、出站方向。未指定或无法判定时，方向记为未知。
+              留空时方向记为未知。多个 IP 或 CIDR 用逗号或空格分隔。
             </p>
+            <label class="form-label">分析模式
+              <select v-model="offlineMode" :disabled="uploadBusy || !!uploadOptions">
+                <option value="auto">自动降级分析</option>
+                <option value="full">完整明细分析</option>
+                <option value="summary">仅摘要分析</option>
+              </select>
+            </label>
+            <p class="field-help" v-if="offlineMode === 'auto'">按容量保留逐包索引与会话、仅会话或聚合。</p>
+            <p class="field-help" v-else-if="offlineMode === 'full'">申请完整逐包和会话明细。明细额度不足时保留聚合并显示原因。</p>
+            <p class="field-help" v-else>保留流量趋势、协议和端点汇总，可按留存原包临时查包。</p>
+            <label v-if="offlineMode !== 'summary'" class="form-label">
+              <span><input v-model="reclaimMetadata" type="checkbox" :disabled="uploadBusy || !!uploadOptions" />
+                允许为本次导入回收其他任务的历史明细（L2）</span>
+            </label>
             <div v-if="uploadError" class="notice error" role="alert">
               {{ uploadError }}
             </div>

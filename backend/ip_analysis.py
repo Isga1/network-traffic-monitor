@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from .analysis_query import run_analysis
 from .http_utils import APIError, utc
+from .local_addresses import capture_local_addresses
 from .ip_book import Trust, annotate_page, exact_ip, trust_filter
 from .packet_api import packet_boundary
 from .query_order import order_sql, sort_echo
@@ -45,15 +46,9 @@ SORT["ip"] = ("ip_key(ip)",)
 
 
 def aggregate_ips(connection, where, values, local_ips, body):
-    if body.view == "remote" and local_ips:
-        local = ",".join("?" for _ in local_ips)
-        projection = f"""
-            SELECT p.*,CASE
-                WHEN source_ip IN ({local}) AND destination_ip NOT IN ({local}) THEN destination_ip
-                WHEN destination_ip IN ({local}) AND source_ip NOT IN ({local}) THEN source_ip
-            END AS ip FROM records p
-        """
-        values = [*values, *(local_ips * 4)]
+    if body.view == "remote":
+        projection = """SELECT p.*,CASE direction WHEN 'outbound' THEN destination_ip
+                                         WHEN 'inbound' THEN source_ip END AS ip FROM records p"""
     elif body.view == "endpoints":
         projection = "SELECT p.*,source_ip AS ip FROM records p UNION ALL SELECT p.*,destination_ip FROM records p WHERE destination_ip IS NOT source_ip"
     else:
@@ -360,7 +355,7 @@ def create_ip_router(app, completed_capture):
                 clauses.append(f"(time_seconds,time_nanoseconds){operator}(?,?)")
                 params.extend(bound)
         with db.read() as c:
-            return result(c, " AND ".join(clauses), params, json.loads(capture["local_ips"]), body)
+            return result(c, " AND ".join(clauses), params, capture_local_addresses(capture), body)
 
     @router.post("/analysis/monitors/{job_id}/ips/query")
     async def monitor_ips(job_id: UUID, body: IPQuery, request: Request):

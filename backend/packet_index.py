@@ -15,12 +15,17 @@ PACKET_VALUES = attrgetter(*PACKET_COLUMNS)
 
 
 class PacketStage:
-    def __init__(self, directory: Path):
+    def __init__(self, directory: Path, *, max_bytes=None):
         handle = tempfile.NamedTemporaryFile(prefix=".packet-index-", suffix=".sqlite", dir=directory, delete=False)
         self.path = Path(handle.name)
         handle.close()
         self.connection = sqlite3.connect(self.path)
         self.connection.execute("PRAGMA journal_mode=OFF")
+        if max_bytes:
+            page_size = self.connection.execute("PRAGMA page_size").fetchone()[0]
+            self.connection.execute(f"PRAGMA max_page_count={max_bytes // page_size}")
+            self.connection.execute("PRAGMA temp_store=FILE")
+            self.connection.execute("PRAGMA cache_size=-4096")
         integer = {"packet_id", "time_seconds", "time_nanoseconds", "frame_length", "captured_length",
                    "source_port", "destination_port", "flow_index", "tcp_flags"}
         self.connection.execute("CREATE TABLE packets (" + ",".join(

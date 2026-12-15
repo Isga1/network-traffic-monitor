@@ -94,6 +94,12 @@ def windows(connection, kind, identifier, start, end):
 
 
 def adaptive_detection_coverage(connection, kind, identifier, low, high):
+    if kind == "capture":
+        row = connection.execute("SELECT import_mode,metadata_available,packet_index_status FROM captures WHERE id=?",
+                                 (identifier,)).fetchone()
+        if row and row["import_mode"] and (not row["metadata_available"] or row["packet_index_status"] != "ready"):
+            return {"status": "not_evaluable_on_capture", "reason": "packet_order_and_flow_evidence_unavailable"}
+        return None
     if kind != "monitor":
         return None
     clauses = ["monitor_id=?", "analysis_mode IN ('summary','lite')", "status='completed'"]

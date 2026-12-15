@@ -83,3 +83,24 @@ test("上传、解析、曲线、筛选、分页、历史和窄屏布局", async
   await expect(page.getByRole("dialog")).toHaveCount(0);
   expect(consoleErrors).toEqual([]);
 });
+
+test("离线摘要显示留存层级并可从原包回源", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "导入抓包文件", exact: true }).click();
+  const modal = page.getByRole("dialog");
+  await modal.locator("input[type=file]").setInputFiles(
+    fileURLToPath(new URL("../../document/testdata/tcp-baseline.pcapng", import.meta.url)),
+  );
+  await modal.getByLabel("本机 IP 或本地网段").fill("172.18.19.0/24");
+  await modal.getByLabel("分析模式").selectOption("summary");
+  await expect(modal.getByRole("checkbox", { name: /允许为本次导入回收/ })).toHaveCount(0);
+  await modal.getByRole("button", { name: "开始导入" }).click();
+  await expect(page.getByLabel("分析完整度")).toContainText("仅摘要", { timeout: 30000 });
+  await expect(page.getByLabel("分析完整度")).toContainText("逐包索引 不可用");
+  await page.getByRole("tab", { name: /数据包浏览/ }).click();
+  await page.getByRole("button", { name: "从原包临时解析" }).click();
+  await expect(page.getByRole("button", { name: "返回常驻索引" })).toBeVisible();
+  await expect(page.locator(".packet-table tbody tr").first()).toBeVisible();
+  await page.getByRole("tab", { name: "异常事件" }).click();
+  await expect(page.getByText("当前批次缺少逐包顺序及会话证据，相关异常规则不可评估。")).toBeVisible();
+});

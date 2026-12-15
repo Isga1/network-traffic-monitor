@@ -320,11 +320,14 @@ onUnmounted(() => {
         分类优先级：DNS → HTTP → QUIC → TLS → TCP → UDP → ICMP → ARP →
         其他／未知。非零“其余远端”补齐未进入 Top N 的已归属流量。
       </p>
-      <p class="insight-help" v-if="!data.local_ips.length">
-        本批次未指定本机 IP，无法确定远端端点；协议分布仍包含全部包。
+      <p v-if="data.dimension_overflow && Object.values(data.dimension_overflow).some(item => item.packet_count)" class="insight-help">
+        维度键达到保留上限，超出项计入「其他／其余」。排行使用已保留的键。
+      </p>
+      <p class="insight-help" v-if="!data.local_ips.length && !data.local_networks?.length">
+        本批次未指定本机 IP 或本地网段，远端端点不可判定。协议分布包含全部报文。
       </p>
       <p class="insight-help" v-else>
-        按本机 IP {{ data.local_ips.join("、") }} 识别远端；{{
+        按本地地址 {{ [...data.local_ips, ...(data.local_networks || [])].join("、") }} 识别远端，{{
           number(data.unassigned_packet_count)
         }}
         包无法确定唯一远端，不列入远端排行。

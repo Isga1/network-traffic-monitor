@@ -107,6 +107,8 @@ watch(layout, () => {
   }
 });
 const replay = ref(false);
+const offlineReplay = computed(() => !props.queryBase && props.capture.source_type === "import"
+  && !!props.capture.offline_analysis && props.capture.packet_index_status !== "ready" && props.capture.raw_available);
 function toggleReplay() {
   replay.value = !replay.value;
   resetSelection();
@@ -522,6 +524,10 @@ async function load(offset = 0, preserve = false) {
   }
   try {
     const time = intersectRanges(props.scopeRange, applied);
+    if (replay.value && offlineReplay.value && (!time.start || !time.end) && props.capture.start_time) {
+      time.start ||= props.capture.start_time;
+      time.end ||= new Date(Date.parse(time.start) + 60_000).toISOString();
+    }
     const sort = sorting.value;
     const result = time.start && time.end && time.start >= time.end
       ? { items: [], total: 0, limit: size.value, offset: 0 }
@@ -705,11 +711,12 @@ watch(
         <Icon name="refresh" :size="15" />刷新
       </button>
     </div>
-    <div v-if="queryBase && (replay || (packets.coverage?.partial_metadata && packets.coverage.retention_version))" class="notice warning">
+    <div v-if="offlineReplay || (queryBase && (replay || (packets.coverage?.partial_metadata && packets.coverage.retention_version)))" class="notice warning">
       <button class="button small" :disabled="busy" @click="toggleReplay">
         {{ replay ? "返回常驻索引" : "从原包临时解析" }}
       </button>
-      <span>最多 4 段、16 MiB、25,000 包。临时结果按保留字节重新解析，截断包的协议、Info 和上下文可能不同。不会写回常驻索引。</span>
+      <span v-if="offlineReplay">可用时间筛选指定最多 5 分钟。未设时间时先读起始 60 秒。每次最多读取 256 MiB 原包并返回 25,000 包的临时索引。</span>
+      <span v-else>最多 4 段、16 MiB、25,000 包。结果基于留存原包，截断会影响协议字段与上下文。</span>
     </div>
     <GeoIpProvenance :datasets="packets.geoip_status" />
     <form class="packet-filters" @submit.prevent="apply()">

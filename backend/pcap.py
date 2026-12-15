@@ -218,7 +218,7 @@ def compress_capture(source: Path, target: Path, max_bytes: int | None = None):
         raise
 
 
-def interface_statistics(path: Path):
+def interface_statistics(path: Path, *, limit=None):
     """Return tool-provided ISB values, leaving unavailable counters as None."""
     interfaces = {}
     with open_capture(path) as stream:
@@ -253,5 +253,7 @@ def interface_statistics(path: Path):
                         {4: "received", 5: "interface_dropped", 7: "os_dropped"}[code]
                     ] = struct.unpack_from(endian + "Q", body, offset)[0]
                 offset += (length + 3) // 4 * 4
-            interfaces[(section, interface)] = row
+            key = (section, interface)
+            if limit is None or key in interfaces or len(interfaces) < limit:
+                interfaces[key] = row
     return list(interfaces.values())

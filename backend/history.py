@@ -12,6 +12,20 @@ from .models import HistoryPage
 from .query_order import HISTORY_SORT, order_sql, sort_echo
 
 
+def offline_analysis(row):
+    if row["import_mode"] is None:
+        return None
+    return {
+        "requested": row["import_mode"], "published": row["analysis_level"], "reason": row["analysis_reason"],
+        "thresholds": row["analysis_threshold_status"],
+        "retained": {
+            "packets": bool(row["metadata_available"] and row["packet_index_status"] == "ready"),
+            "flows": bool(row["metadata_available"]),
+            "raw": (row["raw_layer"] or "L0") if row["raw_path"] else None,
+        } if row["analysis_level"] else None,
+    }
+
+
 def capture_summary(row, removal_mode=None):
     return {
         "capture_id": row["id"],
@@ -21,6 +35,8 @@ def capture_summary(row, removal_mode=None):
         "source_label": row["source_label"],
         "interface": row["interface"],
         "local_ips": json.loads(row["local_ips"]),
+        "local_networks": json.loads(row["local_networks"]),
+        "offline_analysis": offline_analysis(row),
         "local_ip_status": json.loads(row["local_ip_status"]) if row["local_ip_status"] else None,
         "direction_statistics": direction_statistics(row["unknown_packet_count"], row["unknown_byte_count"],
                                                      row["total_packet_count"], row["total_byte_count"]),

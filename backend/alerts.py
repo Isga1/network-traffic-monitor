@@ -93,7 +93,7 @@ def create_alert_router(database, completed_capture):
     @router.get("/captures/{capture_id}/alerts")
     def alerts(capture_id: str, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
                start: str | None = Query(None, max_length=40), end: str | None = Query(None, max_length=40)):
-        completed_capture(capture_id)
+        capture = completed_capture(capture_id)
         first, last = packet_boundary(start), packet_boundary(end)
         if first is not None and last is not None and first >= last:
             raise APIError(422, "INVALID_TIME_RANGE", "开始时间必须早于结束时间")
@@ -117,15 +117,24 @@ def create_alert_router(database, completed_capture):
             for key in ("window_start", "window_end", "created_at"):
                 item[key] = utc(item[key])
             items.append(item)
-        return {"items": items, "total": total, "limit": limit, "offset": offset, "window_applied": bool(first or last)}
+        return {"items": items, "total": total, "limit": limit, "offset": offset, "window_applied": bool(first or last),
+                "evaluation_status": capture["analysis_threshold_status"]}
 
     @router.post("/captures/{capture_id}/alerts/evaluate")
     def reevaluate(capture_id: str):
         capture=completed_capture(capture_id)
+        if capture["analysis_traffic_grain"] != 1:
+            raise APIError(410, "ALERT_RESOLUTION_UNAVAILABLE", "缺少秒级统计，当前批次的速率阈值不可评估")
         if hasattr(database,'storage') and time.time()-(capture['completed_at'] or capture['created_at'])>database.storage.policy().seconds_days*86400:
             raise APIError(410,'TRAFFIC_RESOLUTION_EXPIRED','秒级聚合已回收，无法重新评估秒级阈值')
         with database.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
+            if capture["import_mode"]:
+                windows = connection.execute("SELECT COUNT(*) FROM traffic_buckets WHERE capture_id=?", (capture_id,)).fetchone()[0]
+                rules = connection.execute("SELECT COUNT(*) FROM alert_rules WHERE enabled=1").fetchone()[0]
+                if windows * rules > 8192:
+                    raise APIError(422, "ALERT_EVALUATION_LIMIT", "该批次的待评估阈值窗口超过单次处理预算")
+                connection.execute("UPDATE captures SET analysis_threshold_status='available' WHERE id=?", (capture_id,))
             result=evaluate_capture(connection, capture_id)
             if hasattr(database,'storage'):
                 from .storage import protect_alerts

@@ -80,7 +80,9 @@ watch(() => [props.tick, props.revision], ([, revision], [, old]) => {
       节点检测队列待处理 {{ page.runtime.pending }} · 压力跳过 {{ page.runtime.skipped }} · 执行失败 {{ page.runtime.failed }}
     </p>
     <p v-if="page?.evaluation_coverage" class="notice warning">
-      选区内部分时段缺少逐包顺序与会话证据，现有异常检测规则在这些时段不可评估。
+      {{ page.evaluation_coverage.status === "not_evaluable_on_capture"
+        ? "当前批次缺少逐包顺序及会话证据，相关异常规则不可评估。"
+        : "选区内部分时段缺少逐包顺序与会话证据，相关异常规则在这些时段不可评估。" }}
     </p>
     <template v-if="page">
       <div class="table-scroll"><table aria-label="异常事件">
@@ -97,7 +99,9 @@ watch(() => [props.tick, props.revision], ([, revision], [, old]) => {
           </td>
         </tr></tbody>
       </table></div>
-      <p v-if="!page.items.length" class="empty">{{ page.evaluation_coverage ? "已评估范围内暂无保存的异常事件。" : "选区内暂无保存的异常事件。" }}</p>
+      <p v-if="!page.items.length && page.evaluation_coverage?.status !== 'not_evaluable_on_capture'" class="empty">
+        {{ page.evaluation_coverage ? "已评估范围内暂无保存的异常事件。" : "选区内暂无保存的异常事件。" }}
+      </p>
       <div class="table-footer"><span>共 {{ page.total }} 个事件</span>
         <PageControls label="事件" :page="page" :size="size" :busy="busy"
           @page="load($event)" @size="size = $event; load()" /></div>

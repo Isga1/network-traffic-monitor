@@ -42,12 +42,18 @@ def recover_orphan_files(settings: Settings, database: Database):
 class ImportService:
     def __init__(self, settings: Settings, database: Database):
         self.settings, self.database = settings, database
+        self.offline_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pcap-offline")
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pcap-import")
 
     def submit(self, capture_id: str, raw_path: str, local_ips: list[str]):
         return self.executor.submit(self.analyze_saved, capture_id, raw_path, local_ips)
 
+    def submit_offline(self, capture_id):
+        from .offline_import import run_import
+        return self.offline_executor.submit(run_import, self, capture_id)
+
     def close(self):
+        self.offline_executor.shutdown(wait=True, cancel_futures=True)
         self.executor.shutdown(wait=True)
 
     def backfill_existing(self):

@@ -1,3 +1,4 @@
+import type { OfflineAnalysis } from "./offline-analysis";
 import type { DirectionStatistics, LocalIpStatus } from "./local-addresses";
 export type Direction = "inbound" | "outbound" | "unknown";
 export type Trust = "neutral" | "trusted" | "watch";
@@ -90,6 +91,8 @@ export interface Capture {
   source_type: string;
   source_label: string;
   local_ips: string[];
+  local_networks?: string[];
+  offline_analysis?: OfflineAnalysis | null;
   local_ip_status?: LocalIpStatus | null;
   direction_statistics?: DirectionStatistics | null;
   file_size: number;
@@ -157,6 +160,7 @@ export interface AnalysisCoverage {
 }
 export interface ImportJob {
   import_id: string;
+  offline_analysis?: OfflineAnalysis | null;
   capture_id: string | null;
   filename: string;
   created_at: string;
@@ -272,6 +276,8 @@ export interface CaptureInsights {
   remote_packet_count: number;
   unassigned_packet_count: number;
   local_ips: string[];
+  local_networks?: string[];
+  dimension_overflow?: Record<string, { packet_count: number; byte_count: number }>;
   hierarchy: (InsightCount & {
     path: string;
     parent: string | null;

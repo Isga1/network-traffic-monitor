@@ -76,6 +76,8 @@ class Analysis:
     end_time: float | None = None
     flows: dict = field(default_factory=dict)
     buckets: dict = field(default_factory=dict)
+    flows_complete: bool = True
+    traffic_grain: int = 1
 
 
 @dataclass
@@ -154,13 +156,17 @@ def capture_input(path, command):
 def analyze_capture(path: Path, executable: str, local_ips: set[str], timeout: float = 300,
                     progress: Callable[[int], None] | None = None,
                     packet_sink: Callable[[PacketRecord], None] | None = None, *, only_frame: int | None = None,
-                    aggregate_only: bool = False, fields_only: bool = False) -> Analysis:
+                    aggregate_only: bool = False, fields_only: bool = False,
+                    flow_limit: int | None = None, bucket_limit: int | None = None,
+                    display_filter: str | None = None, background: bool = False) -> Analysis:
     command = [executable, "-n", "-r", str(path), "-T", "fields", "-E", "occurrence=l",
                "-E", "quote=d", "-o", "ip.defragment:FALSE", "-o", "ipv6.defragment:FALSE",
                "-o", "tcp.desegment_tcp_streams:FALSE"]
     if only_frame is not None:
         command.extend(["-c", str(only_frame), "-Y", f"frame.number == {only_frame}"])
     fields = SUMMARY_FIELDS if fields_only else FIELDS
+    if display_filter is not None:
+        command.extend(["-Y", display_filter])
     for name in fields:
         command.extend(["-e", name])
     result = Analysis()
@@ -168,8 +174,14 @@ def analyze_capture(path: Path, executable: str, local_ips: set[str], timeout: f
     # stderr goes to disk to avoid a full pipe deadlocking the streaming reader.
     with tempfile.TemporaryFile() as stderr, capture_input(path, command) as source_stream:
         try:
+            priority = {"creationflags": subprocess.BELOW_NORMAL_PRIORITY_CLASS} if background and os.name == "nt" else {}
             process = subprocess.Popen(command, stdin=source_stream, stdout=subprocess.PIPE, stderr=stderr,
-                                       text=True, encoding="utf-8", errors="replace")
+                                       text=True, encoding="utf-8", errors="replace", **priority)
+            if background and hasattr(os, "setpriority"):
+                try:
+                    os.setpriority(os.PRIO_PROCESS, process.pid, 10)
+                except OSError:
+                    pass
         except OSError as error:
             raise AnalysisError("TSHARK_UNAVAILABLE", f"TShark 无法启动：{error}") from error
 
@@ -245,31 +257,52 @@ def analyze_capture(path: Path, executable: str, local_ips: set[str], timeout: f
                         packet_sink(packet)
                     continue
                 packet.source_port, packet.destination_port = int(source_port), int(destination_port)
-                if not aggregate_only:
+                if not aggregate_only and result.flows_complete:
                     source = (str(ipaddress.ip_address(source_ip)), int(source_port))
                     destination = (str(ipaddress.ip_address(destination_ip)), int(destination_port))
                     a, b = sorted((source, destination), key=endpoint_key)
                     key = (transport.upper(), a, b)
                     flow = result.flows.get(key)
-                    if flow is None:
-                        flow = result.flows[key] = Flow(transport.upper(), a, b, timestamp, timestamp)
-                        flow.index = len(result.flows)
-                    packet.flow_index = flow.index
-                    flow.start_time, flow.end_time = min(flow.start_time, timestamp), max(flow.end_time, timestamp)
-                    if source == a:
-                        flow.a_to_b_packets += 1
-                        flow.a_to_b_bytes += length
+                    if flow is None and flow_limit is not None and len(result.flows) >= flow_limit:
+                        result.flows.clear()
+                        result.flows_complete = False
                     else:
-                        flow.b_to_a_packets += 1
-                        flow.b_to_a_bytes += length
-                    if transport == "tcp" and frame["tcp.flags.syn"].lower() in ("1", "true") and frame["tcp.flags.ack"].lower() in ("0", "false"):
-                        flow.initiators.add(source)
-                key = (second, packet.direction)
-                if aggregate_only and len(result.buckets) >= 120 and key not in result.buckets:
-                    raise AnalysisError("SUMMARY_BUCKET_LIMIT", "分段时间跨度异常，无法保存有界摘要")
-                bucket = result.buckets.setdefault(key, [0, 0])
-                bucket[0] += 1
-                bucket[1] += length
+                        if flow is None:
+                            flow = result.flows[key] = Flow(transport.upper(), a, b, timestamp, timestamp)
+                            flow.index = len(result.flows)
+                        packet.flow_index = flow.index
+                        flow.start_time, flow.end_time = min(flow.start_time, timestamp), max(flow.end_time, timestamp)
+                        if source == a:
+                            flow.a_to_b_packets += 1
+                            flow.a_to_b_bytes += length
+                        else:
+                            flow.b_to_a_packets += 1
+                            flow.b_to_a_bytes += length
+                        if transport == "tcp" and frame["tcp.flags.syn"].lower() in ("1", "true") and frame["tcp.flags.ack"].lower() in ("0", "false"):
+                            flow.initiators.add(source)
+                if bucket_limit is not None:
+                    while result.traffic_grain:
+                        grain = result.traffic_grain
+                        key = (second // grain * grain, packet.direction)
+                        if key in result.buckets or len(result.buckets) < bucket_limit:
+                            break
+                        result.traffic_grain = {1: 60, 60: 3600, 3600: 0}[grain]
+                        coarser = result.traffic_grain
+                        merged = {}
+                        if coarser:
+                            for (stamp, direction), (count, size) in result.buckets.items():
+                                totals = merged.setdefault((stamp // coarser * coarser, direction), [0, 0])
+                                totals[0] += count
+                                totals[1] += size
+                        result.buckets = merged
+                if result.traffic_grain:
+                    grain = result.traffic_grain
+                    key = (second // grain * grain, packet.direction)
+                    if aggregate_only and bucket_limit is None and len(result.buckets) >= 120 and key not in result.buckets:
+                        raise AnalysisError("SUMMARY_BUCKET_LIMIT", "分段时间跨度异常，无法保存有界摘要")
+                    bucket = result.buckets.setdefault(key, [0, 0])
+                    bucket[0] += 1
+                    bucket[1] += length
                 result.analyzed_packets += 1
                 result.analyzed_bytes += length
                 if packet_sink:

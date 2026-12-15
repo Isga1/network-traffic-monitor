@@ -24,7 +24,7 @@
 
 报文列表可以管理自定义着色规则。Panel 支持按本地 DB-IP Lite 数据补充国家／地区、ASN 和组织信息。配置、校验与数据文件更新见 [P2.2.5 交付](document/p225-delivery.md)。
 
-离线导入支持多文件队列和逐项重试。历史批次与报文列表支持跨页选择、导出和逐项结果，报文按协议与 TCP 标志提供默认着色。 [P2.2.4 交付](document/p224-delivery.md)
+离线导入支持多文件队列、容量估算、按层降级及原包回源。可用本机 IP 或 CIDR 判断方向。历史批次与报文列表支持跨页选择、导出和逐项结果，报文按协议与 TCP 标志提供默认着色。 [离线容量与分析模式](document/offline-import-capacity.md) · [P2.2.4 交付](document/p224-delivery.md)
 
 扫描与 TCP 状态规则跨分段形成异常事件，支持证据跳转与有界原包保护。 [P2.2.3 交付](document/p223-delivery.md)
 

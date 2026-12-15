@@ -618,6 +618,15 @@ class Database:
                     "local_ip_status": "TEXT",
                     "unknown_packet_count": "INTEGER",
                     "unknown_byte_count": "INTEGER",
+                    "local_networks": "TEXT NOT NULL DEFAULT '[]'",
+                    "import_mode": "TEXT",
+                    "import_reclaim": "INTEGER NOT NULL DEFAULT 0",
+                    "analysis_level": "TEXT",
+                    "analysis_reason": "TEXT",
+                    "analysis_traffic_grain": "INTEGER NOT NULL DEFAULT 1",
+                    "analysis_threshold_status": "TEXT",
+                    "l2_packet_bytes": "INTEGER",
+                    "l2_flow_bytes": "INTEGER",
                 },
                 "storage_operations": {"snaplen": "INTEGER"},
                 "storage_maintenance_tasks": {"request": "TEXT", "result": "TEXT", "cancel_requested": "INTEGER NOT NULL DEFAULT 0"},
@@ -639,6 +648,10 @@ class Database:
             connection.execute("""CREATE INDEX IF NOT EXISTS monitor_adaptive_coverage
                                   ON monitor_segments(monitor_id,COALESCE(coverage_start,start_time,closed_at))
                                   WHERE analysis_mode IN ('summary','lite') AND status='completed'""")
+            connection.execute("""CREATE INDEX IF NOT EXISTS captures_offline_pressure
+                                  ON captures(COALESCE(completed_at,created_at),id)
+                                  WHERE status='completed' AND metadata_available=1
+                                    AND import_mode IS NOT NULL AND import_reclaim=0""")
             connection.executescript(STORAGE_INDEXES)
             connection.execute("""
                 CREATE TRIGGER IF NOT EXISTS captures_packet_index_changed
@@ -699,6 +712,11 @@ class Database:
             connection.execute(
                 "UPDATE monitor_segments SET coverage_source='unconfirmed' WHERE coverage_end IS NULL AND capture_run_id IN (SELECT id FROM monitor_capture_runs WHERE status='interrupted')"
             )
+            connection.execute("""
+                UPDATE captures SET status='completed',completed_at=strftime('%s','now'),
+                    analysis_reason='publication_interrupted',analysis_threshold_status=COALESCE(analysis_threshold_status,'unavailable')
+                WHERE status='analyzing' AND import_mode IS NOT NULL AND analysis_level IS NOT NULL
+            """)
             connection.execute(
                 "UPDATE captures SET status='failed', error_code='IMPORT_INTERRUPTED', "
                 "error_message='服务重启中断了导入，请重新上传文件' WHERE status IN ('queued','analyzing') AND monitor_id IS NULL"

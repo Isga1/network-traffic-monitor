@@ -1680,16 +1680,24 @@ class StorageManager:
                 ("packets", "packet_index_status!='unavailable'", cutoff),
                 ("flows", "packet_index_status='unavailable'", flow_cutoff),
             ):
-                rows = reader.execute(f"""
-                    SELECT id,COALESCE(completed_at,created_at) AS expiry_base FROM captures
+                query = f"""
+                    SELECT id,COALESCE(completed_at,created_at) AS expiry_base,
+                           (import_mode IS NOT NULL AND import_reclaim=0) AS offline_priority
+                    FROM captures
                     WHERE status='completed' AND metadata_available=1 AND packet_index_status!='indexing'
-                        AND {condition} AND COALESCE(completed_at,created_at)<=?
+                        AND {condition} AND COALESCE(completed_at,created_at)<=? {{priority}}
                     ORDER BY COALESCE(completed_at,created_at),id LIMIT 32
-                """, (now if pressure else threshold,)).fetchall()
-                candidates.extend((r, layer, r["expiry_base"] <= threshold) for r in rows)
-            # Due first, then packet indexes. Both budgets may borrow the full
-            # remaining shared quota. Never evict flows with a live packet index.
-            candidates.sort(key=lambda item: (not item[2], item[1] == "flows", item[0]["expiry_base"]))
+                """
+                rows = reader.execute(query.format(priority=""), (now if pressure else threshold,)).fetchall()
+                preferred_rows = reader.execute(
+                    query.format(priority="AND import_mode IS NOT NULL AND import_reclaim=0"), (now,)
+                ).fetchall() if pressure else ()
+                unique = {r["id"]: r for r in (*rows, *preferred_rows)}
+                candidates.extend((r, layer, r["expiry_base"] <= threshold) for r in unique.values())
+            # Apply due retention first. Under pressure reclaim discretionary
+            # offline indexes before taking unexpired real-time detail.
+            candidates.sort(key=lambda item: (not item[2], pressure and not item[2] and not item[0]["offline_priority"],
+                                              item[1] == "flows", item[0]["expiry_base"]))
         with self.metadata_lock:
             sample = self.capacity_layers["l2"].sample
             flow_bytes = None

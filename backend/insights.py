@@ -41,20 +41,17 @@ def aggregate_packets(connection, capture_id, where='capture_id=?', parameters=N
     stacks = [dict(row) for row in connection.execute(
         f'SELECT protocols,protocol,COUNT(*) AS packet_count,SUM(frame_length) AS byte_count FROM packets WHERE {where} GROUP BY protocols,protocol', parameters)]
     hosts, ports, remote_packets, remote_bytes = [], [], 0, 0
-    if local_ips:
-        placeholders = ','.join('?' for _ in local_ips)
-        # Only packets with exactly one known local endpoint define a remote endpoint.
-        remote_where = f"({where}) AND source_ip IS NOT NULL AND destination_ip IS NOT NULL AND ((source_ip IN ({placeholders})) != (destination_ip IN ({placeholders})))"
-        args = [*parameters, *local_ips, *local_ips]
-        expression = f'CASE WHEN source_ip IN ({placeholders}) THEN destination_ip ELSE source_ip END'
-        hosts = [dict(row) for row in connection.execute(
-            f'SELECT {expression} AS name,COUNT(*) AS packet_count,SUM(frame_length) AS byte_count FROM packets WHERE {remote_where} GROUP BY name', [*local_ips, *args])]
-        port_expression = f'CASE WHEN source_ip IN ({placeholders}) THEN destination_port ELSE source_port END'
-        ports = [dict(row) for row in connection.execute(
-            f"SELECT transport_protocol || '/' || ({port_expression}) AS name,COUNT(*) AS packet_count,SUM(frame_length) AS byte_count "
-            f"FROM packets WHERE {remote_where} AND source_port IS NOT NULL AND destination_port IS NOT NULL GROUP BY name", [*local_ips, *args])]
-        remote_packets = sum(row['packet_count'] for row in hosts)
-        remote_bytes = sum(row['byte_count'] for row in hosts)
+    remote_where = f"({where}) AND direction IN ('inbound','outbound') AND source_ip IS NOT NULL AND destination_ip IS NOT NULL"
+    expression = "CASE direction WHEN 'outbound' THEN destination_ip ELSE source_ip END"
+    hosts = [dict(row) for row in connection.execute(
+        f"SELECT {expression} AS name,COUNT(*) AS packet_count,SUM(frame_length) AS byte_count "
+        f"FROM packets WHERE {remote_where} GROUP BY name", parameters)]
+    port_expression = "CASE direction WHEN 'outbound' THEN destination_port ELSE source_port END"
+    ports = [dict(row) for row in connection.execute(
+        f"SELECT transport_protocol || '/' || ({port_expression}) AS name,COUNT(*) AS packet_count,SUM(frame_length) AS byte_count "
+        f"FROM packets WHERE {remote_where} AND source_port IS NOT NULL AND destination_port IS NOT NULL GROUP BY name", parameters)]
+    remote_packets = sum(row['packet_count'] for row in hosts)
+    remote_bytes = sum(row['byte_count'] for row in hosts)
     return {'capture_id': capture_id, 'total_packet_count': totals['packets'], 'total_byte_count': totals['bytes'],
             'protocol_stacks': stacks, 'remote_hosts': hosts, 'remote_ports': ports,
             'remote_packet_count': remote_packets, 'remote_byte_count': remote_bytes,
@@ -148,17 +145,20 @@ def create_insights_router(database, completed_capture):
                                    'INSIGHTS_UNAVAILABLE', '该历史批次尚无协议分布；需要原包及完整逐包索引才能补建')
                 result = json.loads(saved['summary_json'])
                 result.pop('frame_lengths', None)
+        result['local_networks'] = json.loads(capture['local_networks'])
         column = 'packet_count' if metric == 'packets' else 'byte_count'
         hierarchy = protocol_hierarchy(result['protocol_stacks'])
         top_hosts = sorted(result['remote_hosts'], key=lambda row: (-row[column], row['name']))[:top_n]
         top_ports = sorted(result['remote_ports'], key=lambda row: (-row[column], row['name']))[:top_n]
-        def remainder(rows, top):
-            return {name: sum(row[name] for row in rows) - sum(row[name] for row in top) for name in ('packet_count', 'byte_count')}
+        def remainder(field, top):
+            overflow = result.get("dimension_overflow", {}).get(field, {})
+            return {name: sum(row[name] for row in result[field]) - sum(row[name] for row in top) + overflow.get(name, 0)
+                    for name in ("packet_count", "byte_count")}
         return {**result, 'remote_hosts': top_hosts, 'remote_ports': top_ports,
                 'distribution': exclusive_distribution(result['protocol_stacks']),
                 'classification_order': CATEGORY_ORDER, 'classification_version': 'p20-v1', 'distribution_exclusive': True,
-                'remote_hosts_remainder': remainder(result['remote_hosts'], top_hosts),
-                'remote_ports_remainder': remainder(result['remote_ports'], top_ports),
+                'remote_hosts_remainder': remainder('remote_hosts', top_hosts),
+                'remote_ports_remainder': remainder('remote_ports', top_ports),
                 'hierarchy': hierarchy, 'hierarchy_nonexclusive': True, 'filtered': filtered, 'metric': metric, 'top_n': top_n,
                 'capture_total_packet_count': capture['total_packet_count'], 'capture_total_byte_count': capture['total_byte_count']}
 

@@ -31,16 +31,17 @@ from .models import (
     SortedPage,
     TrafficPage,
 )
-from .http_utils import APIError, IPSide, ip_condition, normalize_ip, time_range, utc
+from .http_utils import APIError, IPSide, normalize_ip, time_range, utc
 from .packet_api import create_packet_router, packet_boundary
 from .flow_queries import flow_page, window_flows
+from .local_addresses import canonical_ips, canonical_networks, capture_ip_condition
 from .ip_book import annotate_page, create_book_router
 from .ip_analysis import create_ip_router
 from .geoip import IPEnricher, create_geoip_router
 from .packet_coloring import create_coloring_router
 from .detection import Detector, create_detection_router
 from .query_order import FLOW_SORT, order_sql, sort_echo
-from .history import capture_summary, create_history_router, history_response
+from .history import capture_summary, create_history_router, history_response, offline_analysis
 from .alerts import create_alert_router
 from .auth import AgentAuthorization, SameOriginWrites
 from .capture import CaptureService, capture_interfaces, dumpcap_health
@@ -101,6 +102,7 @@ def import_summary(row) -> dict:
         "filename": row["filename"],
         "capture_id": row["id"] if row["status"] == "completed" else None,
         "processed_packets": row["processed_packets"],
+        "offline_analysis": offline_analysis(row),
         "created_at": utc(row["created_at"]),
         "error": (
             {"code": row["error_code"], "message": row["error_message"]}
@@ -416,17 +418,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def upload_capture(
         file: UploadFile = File(...),
         local_ips: list[str] = Form(default=[]),
+        local_networks: list[str] = Form(default=[]),
+        analysis_mode: Literal["full", "auto", "summary"] = Form(default="auto"),
+        reclaim_metadata: bool = Form(default=False),
         source_label: str = Form(default="", max_length=120),
         request_id: UUID | None = Form(default=None),
     ):
         try:
             if request_id is None and not app.state.tshark["available"]:
                 raise APIError(503, "TSHARK_UNAVAILABLE", app.state.tshark["message"])
-            ips = sorted(
-                {normalize_ip(value.strip()) for value in local_ips if value.strip()}
-            )
-            if len(ips) > 64:
-                raise APIError(422, "INVALID_IP", "本机 IP 最多支持 64 个")
+            if len(local_ips) > 64 or len(local_networks) > 64:
+                raise APIError(422, "INVALID_IP", "本机 IP 和本地网段各最多支持 64 个")
+            ips = canonical_ips(value.strip() for value in local_ips if value.strip())
+            networks = canonical_networks(value.strip() for value in local_networks if value.strip())
             filename = (file.filename or "").replace("\\", "/").rsplit("/", 1)[-1]
             suffix = Path(filename).suffix.lower()
             if suffix not in (".pcap", ".pcapng"):
@@ -448,7 +452,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             key = str(request_id) if request_id else None
             fingerprint = None
             if key:
-                digest = hashlib.sha256(json.dumps([filename, ips, source_label]).encode())
+                identity = [filename, ips, source_label]
+                if networks or analysis_mode != "auto" or reclaim_metadata:
+                    identity.extend((networks, analysis_mode, reclaim_metadata))
+                digest = hashlib.sha256(json.dumps(identity).encode())
                 while chunk := await file.read(1024**2):
                     digest.update(chunk)
                 fingerprint = digest.hexdigest()
@@ -481,10 +488,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     file.size if file.size is not None else settings.max_upload_bytes
                 )
                 storage = app.state.storage
-                if not storage.has_capacity(reserve_bytes):
-                    await asyncio.to_thread(storage.reclaim_capacity, reserve_bytes)
                 with database.storage_lock:
-                    if not storage.has_capacity(reserve_bytes):
+                    with database.read() as reader:
+                        live = reader.execute("""SELECT 1 FROM monitor_jobs
+                            WHERE status IN ('queued','running','paused','stopping') LIMIT 1""").fetchone()
+                    live_reserve = settings.monitor_segment_bytes if live else 0
+                    if not storage.has_capacity(reserve_bytes + live_reserve):
                         raise APIError(
                             507,
                             "STORAGE_QUOTA_EXCEEDED",
@@ -492,14 +501,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         )
                     with database.connect() as connection:
                         connection.execute(
-                            "INSERT INTO captures (id,import_id,filename,source_label,local_ips,raw_path,file_size,created_at,status) "
-                            "VALUES (?,?,?,?,?,?,?,?,'queued')",
+                            """INSERT INTO captures (id,import_id,filename,source_label,local_ips,local_networks,import_mode,
+                                                      import_reclaim,raw_path,file_size,created_at,status)
+                               VALUES (?,?,?,?,?,?,?,?,?,?,?,'queued')""",
                             (
                                 capture_id,
                                 import_id,
                                 filename,
                                 source_label,
-                                json.dumps(ips),
+                                json.dumps(ips), json.dumps(networks), analysis_mode, int(reclaim_metadata),
                                 raw_path,
                                 reserve_bytes,
                                 time.time(),
@@ -534,7 +544,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                             "DELETE FROM captures WHERE id=?", (capture_id,)
                         )
                     raise
-                app.state.imports.submit(capture_id, raw_path, ips)
+                app.state.imports.submit_offline(capture_id)
             return import_summary(row)
         finally:
             await file.close()
@@ -598,7 +608,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     (60, policy.minutes_days),
                     (3600, policy.hours_days),
                 )
-                if age <= days * 86400
+                if 0 < capture["analysis_traffic_grain"] <= interval and age <= days * 86400
             ],
         }
 
@@ -639,7 +649,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if capture["packet_index_status"] != "ready":
                 raise APIError(410, "FLOW_WINDOW_UNAVAILABLE", "选区会话统计需要逐包索引")
             if ip is not None:
-                clause, args = ip_condition(ip, ip_side, json.loads(capture["local_ips"]))
+                clause, args = capture_ip_condition(ip, ip_side, capture)
                 conditions.append(clause)
                 params.extend(args)
             if port is not None:
@@ -724,6 +734,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         capture = completed_capture(capture_id)
         if interval_seconds not in (1, 60, 3600):
             raise APIError(422, "INVALID_PARAMETER", "粒度仅支持 1、60、3600 秒")
+        if not 0 < capture["analysis_traffic_grain"] <= interval_seconds:
+            raise APIError(410, "TRAFFIC_RESOLUTION_UNAVAILABLE", "所选粒度未生成，请查看此批次可用的聚合粒度")
         policy = app.state.storage.policy()
         days = {
             1: policy.seconds_days,

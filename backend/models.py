@@ -33,6 +33,7 @@ class ImportStatus(BaseModel):
     filename: str
     created_at: str
     processed_packets: int
+    offline_analysis: dict | None = None
     error: ErrorDetail | None = None
 
 
@@ -57,6 +58,8 @@ class CaptureSummary(BaseModel):
     source_label: str
     interface: str | None
     local_ips: list[str]
+    local_networks: list[str] = Field(default_factory=list)
+    offline_analysis: dict | None = None
     local_ip_status: dict | None = None
     direction_statistics: dict | None = None
     file_size: int

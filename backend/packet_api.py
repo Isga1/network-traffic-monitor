@@ -1,5 +1,4 @@
 import calendar
-import json
 import re
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -11,7 +10,8 @@ from .config import Settings
 from .core.analyzer import AnalysisError
 from .core.dissection import PacketDissector
 from .db import Database
-from .http_utils import APIError, IPSide, ip_condition
+from .http_utils import APIError, IPSide
+from .local_addresses import capture_ip_condition
 from .ip_book import annotate_page
 from .models import Direction, PacketDetail, PacketSummary, SortedPage
 from .query_order import PACKET_SORT, order_sql, sort_echo
@@ -56,7 +56,7 @@ def create_packet_router(settings: Settings, database: Database, completed_captu
         capture = completed_capture(capture_id)
         if raw and (capture["raw_path"] is None or not (settings.data_dir / capture["raw_path"]).is_file()):
             raise APIError(410, "RAW_CAPTURE_EXPIRED", "原始抓包已清理或丢失，包查询不可用，流与曲线汇总仍可查询")
-        if replay and raw and capture["monitor_id"]:
+        if replay and raw and (capture["monitor_id"] or capture["source_type"] == "import"):
             return capture
         if not capture['metadata_available']:
             raise APIError(410,'PACKET_METADATA_EXPIRED','逐包元数据已回收，保留的聚合仍可查询')
@@ -86,22 +86,24 @@ def create_packet_router(settings: Settings, database: Database, completed_captu
                      port: int | None = Query(None, ge=0, le=65535),
                      protocol: str | None = Query(None, min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_.-]+$"),
                      direction: Direction | None = None, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
-                     sort: str | None = Query(None, max_length=24), order: str = "asc"):
+                     sort: str | None = Query(None, max_length=24), order: str = "asc", replay: bool = False):
         ordering = order_sql(PACKET_SORT, sort, order, "packet_id", "packet_id")
         start_at, end_at = packet_boundary(start), packet_boundary(end)
         if start_at is not None and end_at is not None and start_at >= end_at:
             raise APIError(422, "INVALID_TIME_RANGE", "start 必须早于 end（end 不包含）")
         with database.file_lease(capture_id):
-            capture=available(capture_id)
+            capture=available(capture_id, raw=replay, replay=replay)
             conditions, parameters = ["capture_id=?"], [capture_id]
             if flow_id is not None:
+                if replay:
+                    raise APIError(422, "REPLAY_FILTER_UNAVAILABLE", "原包回源支持包筛选，会话筛选需要常驻索引")
                 with database.connect() as connection:
                     if not connection.execute("SELECT 1 FROM flows WHERE capture_id=? AND id=?", (capture_id, flow_id)).fetchone():
                         raise APIError(404, "FLOW_NOT_FOUND", "该批次中未找到指定会话")
                 conditions.append("flow_id=?")
                 parameters.append(flow_id)
             if ip is not None:
-                clause, args = ip_condition(ip, ip_side, json.loads(capture["local_ips"]))
+                clause, args = capture_ip_condition(ip, ip_side, capture)
                 conditions.append(clause)
                 parameters.extend(args)
             if port is not None:
@@ -118,6 +120,13 @@ def create_packet_router(settings: Settings, database: Database, completed_captu
                     conditions.append(f"(time_seconds,time_nanoseconds) {comparison} (?,?)")
                     parameters.extend(boundary)
             where = " AND ".join(conditions)
+            if replay and capture["source_type"] == "import":
+                page = database.replay.capture_page(capture, start_at, end_at, where, parameters, ordering, limit, offset)
+                page.update(sort_echo(sort, order))
+                if settings.mode != "panel":
+                    return page
+                with database.read() as connection:
+                    return annotate_page(connection, page, ("source_ip", "destination_ip"), geoip=geoip)
             with database.read() as connection:
                 total = connection.execute(f"SELECT COUNT(*) FROM packets WHERE {where}", parameters).fetchone()[0]
                 rows = connection.execute(f"SELECT * FROM packets WHERE {where} ORDER BY {ordering} LIMIT ? OFFSET ?",
@@ -130,26 +139,26 @@ def create_packet_router(settings: Settings, database: Database, completed_captu
     def get_packet(capture_id: str, packet_id: int = Path(..., ge=1), replay: bool = False):
         with database.file_lease(capture_id):
             capture = available(capture_id, raw=True, replay=replay)
-            row = database.replay.single(capture, packet_id) if replay and capture["monitor_id"] else packet_row(capture_id, packet_id)
+            row = database.replay.single(capture, packet_id) if replay and (capture["monitor_id"] or capture["source_type"] == "import") else packet_row(capture_id, packet_id)
             try:
                 tree = dissector.protocol_tree(settings.data_dir / capture["raw_path"], packet_id)
             except AnalysisError as error:
                 raise query_error(error) from error
-            return {**packet_summary(row,capture,replay=bool(replay and capture["monitor_id"])), "protocol_tree": tree}
+            return {**packet_summary(row,capture,replay=bool(replay and (capture["monitor_id"] or capture["source_type"] == "import"))), "protocol_tree": tree}
 
     @router.get("/{packet_id}/bytes", response_class=Response,
                 responses={200: {"content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}}})
     def get_bytes(capture_id: str, packet_id: int = Path(..., ge=1), replay: bool = False):
         with database.file_lease(capture_id):
             capture = available(capture_id, raw=True, replay=replay)
-            row = database.replay.single(capture, packet_id) if replay and capture["monitor_id"] else packet_row(capture_id, packet_id)
+            row = database.replay.single(capture, packet_id) if replay and (capture["monitor_id"] or capture["source_type"] == "import") else packet_row(capture_id, packet_id)
             try:
                 retained=packet_summary(row,capture)['captured_length']
                 data = dissector.raw_bytes(settings.data_dir / capture["raw_path"], packet_id, retained)
             except AnalysisError as error:
                 raise query_error(error) from error
             return Response(content=data, media_type="application/octet-stream", headers={
-                "X-Packet-Source": ("replay" if replay and capture["monitor_id"] else "index") + "-" + (capture["raw_layer"] or "raw"),
+                "X-Packet-Source": ("replay" if replay and (capture["monitor_id"] or capture["source_type"] == "import") else "index") + "-" + (capture["raw_layer"] or "raw"),
                 "X-Packet-Id": str(packet_id), "X-Frame-Length": str(row["frame_length"]),
                 "X-Captured-Length": str(retained), "Cache-Control": "no-store"})
 
