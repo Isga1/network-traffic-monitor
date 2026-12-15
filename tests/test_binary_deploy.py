@@ -92,3 +92,66 @@ def test_downgrade_rejected_before_stop(monkeypatch, tmp_path):
     monkeypatch.setattr(d, "system", lambda *a: pytest.fail("unexpected service interruption"))
     with pytest.raises(ValueError, match="Downgrade"):
         d.install(None)
+
+
+def test_config_only_failure_restores_auth_without_copying_captures(monkeypatch, tmp_path):
+    from contextlib import closing
+    from types import SimpleNamespace
+    from scripts.binary_deploy import BinaryDeployment
+
+    deployment = BinaryDeployment("panel", tmp_path)
+    for directory in (deployment.config, deployment.data, deployment.backups,
+                      deployment.unit.parent, deployment.binary.parent):
+        directory.mkdir(parents=True, exist_ok=True)
+    deployment.binary.write_text("program")
+    deployment.unit.write_text("unit")
+    deployment.env.write_text("original")
+    raw = deployment.data / "raw.pcapng"
+    raw.write_bytes(b"original-capture")
+    with closing(sqlite3.connect(deployment.database_file)) as db, db:
+        db.execute("CREATE TABLE panel_admin(id INTEGER PRIMARY KEY,password_hash TEXT)")
+        db.execute("INSERT INTO panel_admin VALUES(1,'original-hash')")
+        db.execute("CREATE TABLE panel_sessions(token_hash TEXT PRIMARY KEY,expires_at REAL)")
+        db.execute("INSERT INTO panel_sessions VALUES('original-session',1)")
+    monkeypatch.setattr(deployment, "system", lambda *_: "active")
+    monkeypatch.setattr(deployment, "current_version", lambda: "0.9.2")
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=0))
+    def configure(opts):
+        deployment.env.write_text("changed")
+        with closing(deployment.sqlite()) as db, db:
+            db.execute("UPDATE panel_admin SET password_hash='changed'")
+            db.execute("DELETE FROM panel_sessions")
+    def failed(_):
+        raise RuntimeError("injected readiness failure")
+    monkeypatch.setattr(deployment, "configure", configure)
+    monkeypatch.setattr(deployment, "health", failed)
+    with pytest.raises(RuntimeError, match="injected readiness"):
+        deployment.configure_installed(SimpleNamespace(password_file=tmp_path / "password"))
+    assert raw.read_bytes() == b"original-capture"
+    assert deployment.env.read_text() == "original"
+    assert not deployment.pending.exists()
+    assert not list(deployment.backups.glob("*/data"))
+    with closing(deployment.sqlite(readonly=True)) as db:
+        assert db.execute("SELECT password_hash FROM panel_admin").fetchone()[0] == "original-hash"
+        assert db.execute("SELECT token_hash FROM panel_sessions").fetchone()[0] == "original-session"
+
+
+def test_enrollment_diagnostics_do_not_read_credential_bearing_response(monkeypatch):
+    import io
+    from email.message import Message
+    from urllib.error import HTTPError
+    from scripts import binary_deploy as deploy
+
+    headers = Message()
+    headers["Content-Type"] = "text/html"
+    headers["CF-Ray"] = "aabbccddeeff1234-LAX"
+    class Forbidden:
+        def open(self, request, timeout):
+            assert request.full_url.endswith("/api/v1/enrollments/exchange")
+            raise HTTPError(request.full_url, 403, "Forbidden", headers,
+                            io.BytesIO(b"arbitrary sensitive response bytes"))
+    monkeypatch.setattr(deploy.urllib.request, "build_opener", lambda *a: Forbidden())
+    with pytest.raises(deploy.DeploymentError, match="HTTP 403") as caught:
+        deploy.exchange("https://panel.example.org", None, "example-one-time-credential")
+    assert "CF-Ray aabbccddeeff1234-LAX" in str(caught.value)
+    assert "sensitive" not in str(caught.value) and "credential" not in str(caught.value)

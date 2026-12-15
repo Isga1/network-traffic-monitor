@@ -220,3 +220,19 @@ def test_proof_requires_configured_origin_and_never_returns_agent_token(tmp_path
         assert response == {"proof": identity_proof(token, node, proof["origin"], proof["nonce"])}
         assert token not in str(response)
         assert client.post("/api/v1/enrollments/identity", json={**proof, "origin": "https://other.example.org"}).status_code == 403
+
+
+def test_embedded_manifest_build_identity(tmp_path):
+    import json
+    from backend.releases import BINARIES, release_info
+
+    manifest = {}
+    (tmp_path / "bootstrap-agent.sh").write_bytes(b"bootstrap")
+    for arch, name in BINARIES.items():
+        data = arch.encode()
+        (tmp_path / name).write_bytes(data)
+        manifest[arch] = {"sha256": hashlib.sha256(data).hexdigest(), "build": "a" * 40}
+    (tmp_path / "build-manifest.json").write_text(json.dumps(manifest))
+    info = release_info(Settings(release_dir=tmp_path))
+    assert info["architectures"]["arm64"]["build"] == "a" * 40
+    assert info["sha256"] == manifest["amd64"]["sha256"]

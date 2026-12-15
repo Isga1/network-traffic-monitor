@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import hmac
+import ipaddress
 import secrets
 import json
 import os
@@ -473,7 +474,6 @@ class BinaryDeployment(Deployment):
             if opts.panel is not None:
                 changes["PANEL_PUBLIC_URL"] = origin(opts.panel) if opts.panel else ""
             if opts.host or opts.port is not None or fresh or not any(v.startswith("MONITOR_LOCAL_PANEL_URL=") for v in values):
-                import ipaddress
                 old = dict(line.split("=", 1) for line in values if "=" in line)
                 host = str(ipaddress.ip_address(opts.host or old.get("MONITOR_HOST", "127.0.0.1")))
                 port = opts.port if opts.port is not None else int(old.get("MONITOR_PORT", 8765))
@@ -583,7 +583,7 @@ def manage(role):
         raise SystemExit("Requires the verified executable and root")
     os.umask(0o077)
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["install", "recover", "preflight", "configure", "migrate", "backups", "prune", "restore"])
+    parser.add_argument("action", choices=["install", "recover", "preflight", "validate", "configure", "migrate", "backups", "prune", "restore"])
     for flag in ("unit", "password-file", "enrollment-file", "ca-file"):
         parser.add_argument("--" + flag, type=Path)
     parser.add_argument("--host")
@@ -595,6 +595,18 @@ def manage(role):
     opts = parser.parse_args(sys.argv[2:])
     if opts.keep < 1:
         parser.error("--keep must be at least 1")
+    if opts.action == "validate":
+        if opts.host:
+            ipaddress.ip_address(opts.host)
+        if opts.port is not None and not 1 <= opts.port <= 65535:
+            raise DeploymentError("Port must be in 1–65535")
+        if opts.panel:
+            origin(opts.panel)
+        if opts.password_file:
+            password = private_text(opts.password_file)
+            if not 12 <= len(password) <= 1024 or "\n" in password:
+                raise DeploymentError("Password must be a single line of 12–1024 characters")
+        return
     if opts.action == "preflight":
         exchange(origin(opts.panel), opts.ca_file)
         return

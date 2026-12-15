@@ -121,6 +121,21 @@ if [[ ${4:-} == --onefile ]]; then
   verify_connection
   python3 "$checker" "$W" verify
   python3 "$checker" "$W" rotate
+  # Verify the legacy upgrade and the separate opt-in SQLite conversion.
+  sqlite_schema() {
+    python3 -c 'import sqlite3,sys; print(sqlite3.connect(sys.argv[1]).execute("PRAGMA user_version").fetchone()[0])' /var/lib/monitor-agent/monitor.sqlite3
+  }
+  test "$(sqlite_schema)" = 14
+  /usr/local/bin/monitor-agent --manage migrate --confirm | tee "$W/migration"
+  test "$(sqlite_schema)" = 15
+  verify_connection
+  python3 "$checker" "$W" verify
+  migration_backup=$(awk '/^Backup / {print $2}' "$W/migration")
+  /usr/local/bin/monitor-agent --manage restore --backup-id "${migration_backup##*/}" --confirm
+  test "$(sqlite_schema)" = 14
+  verify_connection
+  python3 "$checker" "$W" verify
+  echo 'Explicit v14-to-v15 migration and matched backup restore passed'
   # Kill the transaction manager after switching to a deliberately blocked unit.
   unit=/etc/systemd/system/monitor-agent.service
   sed '/^ExecStart=/i ExecStartPre=/bin/sleep 50' "$unit" > "$W/blocked"

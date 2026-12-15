@@ -172,7 +172,7 @@ def create_geoip_router(enricher):
     @router.get("/status")
     def status():
         _, status = enricher.batch()
-        return {kind: {**value, "update": updates.get(kind)} for kind, value in status.items()}
+        return {kind: {**value, **({"update": updates[kind]} if kind in updates else {})} for kind, value in status.items()}
 
     async def change(request, kind, remote):
         from datetime import datetime, timezone

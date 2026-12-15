@@ -167,7 +167,7 @@ if [[ $action == uninstall ]]; then
   exit 0
 fi
 deps() {
-  if command -v tshark >/dev/null && { [[ $role == panel ]] || { command -v dumpcap && command -v setcap && command -v ip; }; }; then return; fi
+  if command -v tshark >/dev/null && { [[ $role == panel ]] || { command -v dumpcap && command -v setcap && command -v getcap && command -v ip; }; }; then return; fi
   if [[ -n $skip ]] || ! ask 'Install Wireshark system tools?'; then
     [[ $role == panel ]] || die 'Agent requires TShark, dumpcap, ip and setcap'
     return
@@ -227,12 +227,28 @@ target=${BASH_REMATCH[1]}
 [[ -z $version || $version == "$target" ]] || die 'Version mismatch'
 [[ -z $bound || $bound == "$target" ]] || die 'Panel/Agent version mismatch'
 if [[ $role == panel && ( ! -e $cfg/panel.env || $action == configure ) && -z $yes && $interactive ]]; then
-  if [[ -z $host ]]; then read -r -p 'Listen address [127.0.0.1]: ' host </dev/tty; fi
-  if [[ -z $port ]]; then read -r -p 'Listen port [8765]: ' port </dev/tty; fi
+  if [[ -z $host ]]; then
+    while :; do
+      read -r -p 'Listen address [127.0.0.1]: ' host </dev/tty
+      [[ -z $host ]] || "$candidate" --manage validate --host "$host" || continue
+      break
+    done
+  fi
+  if [[ -z $port ]]; then
+    while :; do
+      read -r -p 'Listen port [8765]: ' port </dev/tty
+      [[ -z $port ]] || "$candidate" --manage validate --port "$port" || continue
+      break
+    done
+  fi
   if [[ -z $panel_set ]]; then
     previous_origin=$(sed -n 's/^PANEL_PUBLIC_URL=//p' "$cfg/panel.env" 2>/dev/null || true)
-    read -r -p "Public HTTPS origin [${previous_origin:-disabled}] (blank to retain, - to clear): " panel </dev/tty
-    if [[ $panel == - ]]; then panel=; panel_set=1; elif [[ -n $panel ]]; then panel_set=1; fi
+    while :; do
+      read -r -p "Public HTTPS origin [${previous_origin:-disabled}] (blank to retain, - to clear): " panel </dev/tty
+      if [[ $panel == - ]]; then panel=; panel_set=1; break; fi
+      if [[ -z $panel ]]; then break; fi
+      if "$candidate" --manage validate --panel "$panel"; then panel_set=1; break; fi
+    done
   fi
 fi
 if [[ $role == panel && ( ! -e $cfg/panel.env || $action == password ) && -z $password ]]; then
@@ -250,6 +266,13 @@ if [[ -n $token ]]; then
   enrollment=$work/enroll
   printf '%s' "$token" > "$enrollment"; unset token
 fi
+stage=configuration-preflight
+validate=(--manage validate)
+[[ -z $host ]] || validate+=(--host "$host")
+[[ -z $port ]] || validate+=(--port "$port")
+[[ -z $password ]] || validate+=(--password-file "$password")
+[[ -z $panel ]] || validate+=(--panel "$panel")
+if [[ ${#validate[@]} -gt 2 ]]; then "$candidate" "${validate[@]}"; fi
 if [[ $action == configure || $action == password ]]; then
   stage=configure
   light=(--manage configure)

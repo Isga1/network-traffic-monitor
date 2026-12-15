@@ -43,7 +43,7 @@ def _binary_info(root, stamps):
                 raise APIError(503, "RELEASE_MISMATCH", "Agent 构建与校验清单不一致")
             packages[cpu]["build"] = item["build"]
     return dict(architectures=packages, version=VERSION, build=BUILD_ID, format="onefile",
-                **packages["amd64"], bootstrap_sha256=hashlib.sha256((root / FILES[0]).read_bytes()).hexdigest())
+                package=packages["amd64"]["package"], sha256=packages["amd64"]["sha256"], bootstrap_sha256=hashlib.sha256((root / FILES[0]).read_bytes()).hexdigest())
 
 
 def release_info(settings):
