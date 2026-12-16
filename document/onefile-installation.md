@@ -61,6 +61,8 @@ sudo monitorctl --role agent uninstall
 
 ## CA 信任与 Cloudflare
 
+两个架构的 OneFile 仍在原生 Ubuntu runner 上构建，打包在 glibc 2.28 的 manylinux 环境中完成，以兼容 Rocky Linux 9 等使用较早 glibc 的部署目标。发布流水线在 Rocky Linux 9 容器中直接验证产物及 CA 选择。 [PyInstaller 的 Linux 兼容说明](https://pyinstaller.org/en/stable/usage.html#making-gnu-linux-apps-forward-compatible) [manylinux 构建基线](https://github.com/pypa/manylinux#manylinux_2_28-almalinux-8-based)
+
 从 0.10.0 起，OneFile HTTPS 客户端读取部署主机的信任库。Rocky Linux、AlmaLinux 和其他 RPM 系发行版使用系统 CA 包，Debian、Ubuntu 和 Alpine 使用各自的常规路径。请在部署机安装 `ca-certificates`。如使用私有 CA，可通过发行版的信任库管理命令安装，也可给 Agent 安装或配置命令提供 `--ca-file`。该参数优先于系统 CA，适用于注册、身份验证和后续 WSS 连接。 [Red Hat 系统信任库文档](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/securing_networks/planning-and-implementing-tls_securing-networks)
 
 当 Panel 浏览器请求收到 Cloudflare 质询，登录页会提供回首页验证的入口。验证后手动重试刚才的操作。使用 SPA 且只在 API 请求上触发质询时，可由站点管理员配置 Cloudflare 支持的浏览器预验证。 [Cloudflare 质询响应](https://developers.cloudflare.com/cloudflare-challenges/challenge-types/challenge-pages/detect-response/) [Cloudflare 浏览器预验证](https://developers.cloudflare.com/cloudflare-challenges/concepts/clearance/)

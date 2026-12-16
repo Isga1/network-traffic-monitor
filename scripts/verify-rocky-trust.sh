@@ -8,9 +8,14 @@ server=
 trap 'if [[ $server ]]; then kill "$server" || true; fi; rm -rf -- "$work"' EXIT
 cd "$work"
 
-test -s /etc/pki/tls/certs/ca-bundle.crt
+echo 'Locate the Rocky system trust bundle'
+if [[ ! -s /etc/pki/tls/certs/ca-bundle.crt && ! -s /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem ]]; then
+  ls -l /etc/pki/tls/certs /etc/pki/ca-trust/extracted/pem
+  exit 1
+fi
+echo 'Start the local TLS fixture'
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
-  -addext 'subjectAltName=IP:127.0.0.1' -keyout key.pem -out ca.pem 2>/dev/null
+  -addext 'subjectAltName=IP:127.0.0.1' -keyout key.pem -out ca.pem >keygen.log 2>&1 || { cat keygen.log; exit 1; }
 python3 - "$version" <<'PY' &
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -47,12 +52,22 @@ for _ in {1..50}; do
 done
 test -f ready
 preflight=("$agent" --manage preflight --panel https://127.0.0.1:18443)
-if "${preflight[@]}" >log 2>&1; then exit 1; fi
-grep -F 'TLS validation failed' log
+expect_failure() {
+  local diagnostic=$1
+  if "${preflight[@]}" >log 2>&1; then
+    echo "Unexpected preflight success. Expected $diagnostic." >&2
+    return 1
+  fi
+  grep -F "$diagnostic" log || { cat log >&2; return 1; }
+}
+echo 'Verify the Agent rejects an untrusted issuer'
+expect_failure 'TLS validation failed'
+echo 'Verify explicit trust'
 "${preflight[@]}" --ca-file "$work/ca.pem"
+echo 'Verify Rocky system trust'
 cp ca.pem /etc/pki/ca-trust/source/anchors/monitor-ci.pem
 update-ca-trust extract
 "${preflight[@]}"
+echo 'Verify challenge diagnostics over trusted TLS'
 touch challenge
-if "${preflight[@]}" >log 2>&1; then exit 1; fi
-grep -F 'Cloudflare challenge (CF-Ray aabbccddeeff1234-SJC)' log
+expect_failure 'Cloudflare challenge (CF-Ray aabbccddeeff1234-SJC)'
