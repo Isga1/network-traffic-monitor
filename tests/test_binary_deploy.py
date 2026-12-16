@@ -207,3 +207,46 @@ def test_backup_prune_keeps_latest_per_kind_and_pending_transaction(tmp_path):
     opts.backup_id = None
     deployment.prune_backups(opts)
     assert {entry["id"] for entry in deployment.backup_list()} == {recent, config}
+
+
+def test_enrollment_identifies_client_and_reports_cloudflare_challenge(monkeypatch):
+    import io
+    from email.message import Message
+    from urllib.error import HTTPError
+    from backend.agent_daemon import link_failure
+    from websockets.datastructures import Headers
+    from websockets.exceptions import InvalidStatus
+    from websockets.http11 import Response
+
+    headers = Message()
+    headers["CF-Mitigated"] = "challenge"
+    headers["CF-Ray"] = "aabbccddeeff1234-SJC"
+
+    class Challenged:
+        def open(self, request, timeout):
+            assert request.get_header("User-agent") == f"NetworkTrafficMonitor/{binary.VERSION} (Agent)"
+            assert request.data == b"{}"
+            raise HTTPError(request.full_url, 403, "Forbidden", headers, io.BytesIO(b"<html>challenge</html>"))
+
+    monkeypatch.setattr(binary.urllib.request, "build_opener", lambda *a: Challenged())
+    with pytest.raises(binary.DeploymentError, match=r"Cloudflare challenge \(CF-Ray aabbccddeeff1234-SJC\)"):
+        binary.exchange("https://panel.example.org", None)
+    response = Response(403, "Forbidden", Headers(headers.items()))
+    assert "Cloudflare challenge (CF-Ray aabbccddeeff1234-SJC)" in link_failure(InvalidStatus(response))
+
+
+def test_tls_prefers_rocky_system_store_and_respects_explicit_ca(tmp_path, monkeypatch):
+    from backend import client_http
+
+    host_ca = tmp_path / "ca-bundle.crt"
+    host_ca.touch()
+    monkeypatch.setattr(client_http, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(client_http, "LINUX_CA_FILES", (tmp_path / "build-host.pem", host_ca))
+    monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+    monkeypatch.delenv("SSL_CERT_DIR", raising=False)
+    monkeypatch.setattr(client_http.ssl, "create_default_context", lambda **kwargs: kwargs)
+    assert client_http.tls_context() == {"cafile": host_ca}
+
+    monkeypatch.setenv("SSL_CERT_FILE", "/administrator/ca.pem")
+    assert client_http.tls_context()["cafile"] == "/administrator/ca.pem"
+    assert client_http.tls_context("/agent/private-ca.pem") == {"cafile": "/agent/private-ca.pem"}

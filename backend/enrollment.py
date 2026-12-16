@@ -195,7 +195,7 @@ def create_enrollment_router(app):
 
     @router.post("/enrollments/identity")
     def panel_identity(body: IdentityBody):
-        valid_origin = body.origin and body.origin in (settings.panel_public_url, settings.panel_local_url)
+        valid_origin = body.origin and body.origin in (settings.panel_public_url, settings.panel_agent_url, settings.panel_local_url)
         with database.read() as c:
             node = c.execute("SELECT token FROM nodes WHERE id=? AND transport='wss'", (str(body.node_id),)).fetchone()
         if not valid_origin or not node:

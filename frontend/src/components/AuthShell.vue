@@ -1,30 +1,43 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from "vue";
 import App from "../App.vue";
+import { APIError, checkCloudflareChallenge } from "../api";
 const ready = ref(false),
   configured = ref(false),
   required = ref(false),
   password = ref(""),
   busy = ref(false),
   error = ref("");
+const challenged = ref(false);
+function showError(reason: unknown, fallback: string) {
+  challenged.value = reason instanceof APIError && reason.code === "CLOUDFLARE_CHALLENGE";
+  error.value = reason instanceof Error ? reason.message : fallback;
+}
+function clearError() {
+  challenged.value = false;
+  error.value = "";
+}
 async function check() {
+  clearError();
   try {
     const response = await fetch("/api/v1/auth/status");
+    checkCloudflareChallenge(response);
     if (!response.ok) throw new Error("无法读取登录状态");
     const status = await response.json();
     configured.value = status.configured;
     if (status.required) {
       const health = await fetch("/api/v1/health");
+      checkCloudflareChallenge(health);
       required.value = health.status === 401 || health.status === 503;
     }
     ready.value = true;
   } catch (e) {
-    error.value = e instanceof Error ? e.message : "无法连接面板";
+    showError(e, "无法连接面板");
   }
 }
 async function login() {
   busy.value = true;
-  error.value = "";
+  clearError();
   try {
     const response = await fetch("/api/v1/auth/login", {
       method: "POST",
@@ -32,11 +45,12 @@ async function login() {
       body: JSON.stringify({ password: password.value }),
     });
     password.value = "";
+    checkCloudflareChallenge(response);
     const body = await response.json();
     if (!response.ok) throw new Error(body.error?.message || "登录失败");
     required.value = false;
   } catch (e) {
-    error.value = e instanceof Error ? e.message : "登录失败";
+    showError(e, "登录失败");
   } finally {
     busy.value = false;
   }
@@ -62,6 +76,7 @@ onUnmounted(() =>
       <h1>流量观测台</h1>
       <p>登录管理工作空间</p>
       <p v-if="error" role="alert" class="notice error">{{ error }}</p>
+      <a v-if="challenged" href="/">打开面板首页进行验证</a>
       <template v-if="required"
         ><label
           >管理员密码<input

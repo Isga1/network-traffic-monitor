@@ -2,7 +2,7 @@
 # Standalone bootstrap. It retrieves its helpers from the same GitHub tag.
 repository=Isga1/network-traffic-monitor
 release_base="https://github.com/$repository/releases"
-github_curl=(curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 12 --max-time 240 --retry 3 --retry-delay 2)
+github_curl=(curl -q --user-agent NetworkTrafficMonitor-Installer -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 12 --max-time 240 --retry 3 --retry-delay 2)
 valid_version() { [[ $1 =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; }
 
 latest_version() {

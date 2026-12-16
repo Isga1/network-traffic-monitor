@@ -295,20 +295,29 @@ export class APIError extends Error {
     super(message);
   }
 }
+export function checkCloudflareChallenge(response: Response) {
+  if (response.headers.get("cf-mitigated")?.trim().toLowerCase() === "challenge") {
+    const ray = response.headers.get("cf-ray");
+    const reference = ray && /^[a-f0-9]{8,40}(?:-[a-z0-9]{2,12})?$/i.test(ray) ? `（CF-Ray ${ray}）` : "";
+    throw new APIError(`Cloudflare 要求浏览器验证${reference}。请打开或刷新面板首页完成验证，再手动重试。`,
+      "CLOUDFLARE_CHALLENGE", response.status);
+  }
+}
 async function checked(response: Response): Promise<Response> {
+  checkCloudflareChallenge(response);
   if (!response.ok) {
-    const body = await response.json();
-    if (response.status === 401 && body.error?.code === "LOGIN_REQUIRED")
+    const body = await response.json().catch(() => null);
+    if (response.status === 401 && body?.error?.code === "LOGIN_REQUIRED")
       window.dispatchEvent(new Event("monitor-login-required"));
-    const detail = body.error?.details
+    const detail = body?.error?.details
       ?.map(
         (item: { field: string; message: string }) =>
           `${item.field}: ${item.message}`,
       )
       .join("；");
     throw new APIError(
-      detail || body.error?.message || `请求失败（${response.status}）`,
-      body.error?.code || "HTTP_ERROR",
+      detail || body?.error?.message || `请求失败（${response.status}）`,
+      body?.error?.code || "HTTP_ERROR",
       response.status,
     );
   }

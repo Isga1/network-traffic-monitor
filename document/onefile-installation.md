@@ -57,3 +57,14 @@ sudo monitorctl --role agent uninstall
 ```
 
 交互终端显示彩色标题和英文或中文菜单。可用 `NO_COLOR=1` 禁用颜色。`monitorctl --lang en|zh` 临时切换，`monitorctl language en|zh` 保存为系统默认。安装或更新时显式提供的 `--lang` 也会保存到 `/etc/monitorctl.lang`。卸载默认保留配置、数据和独立备份。要删除配置和数据，显式运行 `monitorctl --role agent uninstall --purge-data --confirm`。卸载后仍可使用管理命令管理其他已安装角色。
+
+
+## CA 信任与 Cloudflare
+
+从 0.10.0 起，OneFile HTTPS 客户端读取部署主机的信任库。Rocky Linux、AlmaLinux 和其他 RPM 系发行版使用系统 CA 包，Debian、Ubuntu 和 Alpine 使用各自的常规路径。请在部署机安装 `ca-certificates`。如使用私有 CA，可通过发行版的信任库管理命令安装，也可给 Agent 安装或配置命令提供 `--ca-file`。该参数优先于系统 CA，适用于注册、身份验证和后续 WSS 连接。 [Red Hat 系统信任库文档](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/securing_networks/planning-and-implementing-tls_securing-networks)
+
+当 Panel 浏览器请求收到 Cloudflare 质询，登录页会提供回首页验证的入口。验证后手动重试刚才的操作。使用 SPA 且只在 API 请求上触发质询时，可由站点管理员配置 Cloudflare 支持的浏览器预验证。 [Cloudflare 质询响应](https://developers.cloudflare.com/cloudflare-challenges/challenge-types/challenge-pages/detect-response/) [Cloudflare 浏览器预验证](https://developers.cloudflare.com/cloudflare-challenges/concepts/clearance/)
+
+Agent 注册和 WSS 握手发送 `NetworkTrafficMonitor/<版本> (Agent)`，供网关日志识别。收到质询时，安装器和 Agent 日志会显示 Cloudflare 质询及可用的 CF-Ray。Agent 通信应走管理员批准的机器入口。可在 Panel 环境中设置 `PANEL_AGENT_URL=https://agent-monitor.example.com`，使用私网或 VPN 可达的 HTTPS 反代，并在反代上转发注册、身份验证和 WSS 路由。新生成的远程安装命令会使用该地址，浏览器仍使用原来的 Panel 地址。同机 Agent 继续使用回环地址。已安装的 Agent 可以运行 `sudo monitorctl --role agent configure --panel https://agent-monitor.example.com` 切换到新入口。
+
+Cloudflare 免费 Bot Fight Mode 对该站点的 API 客户端也可能发出质询。由持有该站点权限的管理员选择兼容机器流量的产品配置或独立入口。普通 User-Agent 可用于定位请求来源。 [Cloudflare Bot Fight Mode 限制](https://developers.cloudflare.com/bots/get-started/bot-fight-mode/) [Cloudflare Super Bot Fight Mode](https://developers.cloudflare.com/bots/get-started/super-bot-fight-mode/)

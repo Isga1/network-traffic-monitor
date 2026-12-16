@@ -9,8 +9,9 @@ import re
 import tempfile
 import time
 from pathlib import Path
-from urllib.request import build_opener, HTTPRedirectHandler, Request
+from urllib.request import build_opener, HTTPRedirectHandler, HTTPSHandler, Request
 
+from .client_http import tls_context, user_agent
 from .geoip import LocalDataset, MAX_DATASET_BYTES, PRODUCTS
 
 
@@ -21,8 +22,8 @@ class NoRedirect(HTTPRedirectHandler):
 
 def download(url, limit):
     deadline = time.monotonic() + 25
-    opener = build_opener(NoRedirect())
-    with opener.open(Request(url, headers={"User-Agent": "NetworkTrafficMonitor"}), timeout=8) as resp:
+    opener = build_opener(NoRedirect(), HTTPSHandler(context=tls_context()))
+    with opener.open(Request(url, headers={"User-Agent": user_agent("GeoIP")}), timeout=8) as resp:
         data = bytearray()
         while time.monotonic() < deadline:
             chunk = resp.read(min(64 * 1024, limit + 1 - len(data)))

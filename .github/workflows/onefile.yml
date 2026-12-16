@@ -75,6 +75,15 @@ jobs:
             case $(uname -m) in x86_64) arch=amd64;; aarch64) arch=arm64;; esac
             /src/agents/monitor-agent-linux-$arch --version
             /src/dist/monitor-panel-linux-$arch --version'
+      - name: Verify Ubuntu-built Agent trust store on Rocky Linux 9
+        if: matrix.host == 'ubuntu-22.04'
+        run: |
+          docker run --rm -v "$PWD/agents/monitor-agent-linux-amd64:/agent:ro" \
+            -v "$PWD/scripts/verify-rocky-trust.sh:/verify-rocky-trust.sh:ro" \
+            quay.io/rockylinux/rockylinux:9 bash -ec '
+              dnf -qy install ca-certificates openssl python3
+              bash /verify-rocky-trust.sh /agent "$1"
+            ' _ "$(cat VERSION)"
       - name: Run native installer and capture tests
         run: sudo bash scripts/verify-binary.sh --disposable-host
       - name: Service diagnostics

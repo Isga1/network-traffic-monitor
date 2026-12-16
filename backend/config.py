@@ -115,6 +115,9 @@ class Settings:
     panel_public_url: str = field(
         default_factory=lambda: os.getenv("PANEL_PUBLIC_URL", "").rstrip("/")
     )
+    panel_agent_url: str = field(
+        default_factory=lambda: os.getenv("PANEL_AGENT_URL", "").rstrip("/")
+    )
     panel_local_url: str = field(
         default_factory=lambda: os.getenv("MONITOR_LOCAL_PANEL_URL", "").rstrip("/")
     )
@@ -137,26 +140,20 @@ class Settings:
     def __post_init__(self):
         if self.new_db_schema not in (14, 15):
             raise ValueError("MONITOR_NEW_DB_SCHEMA must be 14 or 15")
-        if self.panel_public_url:
-            parts = urlsplit(self.panel_public_url)
+        for name, url in (("PANEL_PUBLIC_URL", self.panel_public_url), ("PANEL_AGENT_URL", self.panel_agent_url)):
+            if not url:
+                continue
+            parts = urlsplit(url)
+            allow_loopback = (
+                name == "PANEL_PUBLIC_URL" and parts.scheme == "http"
+                and parts.hostname in ("127.0.0.1", "localhost", "::1")
+            )
             if (
-                parts.username
-                or parts.password
-                or parts.path
-                or parts.query
-                or parts.fragment
-                or not parts.hostname
-                or (
-                    parts.scheme != "https"
-                    and not (
-                        parts.scheme == "http"
-                        and parts.hostname in ("127.0.0.1", "localhost", "::1")
-                    )
-                )
+                parts.username is not None or parts.path or parts.query or parts.fragment
+                or not parts.hostname or parts.port == 0
+                or (parts.scheme != "https" and not allow_loopback)
             ):
-                raise ValueError(
-                    "PANEL_PUBLIC_URL requires an HTTPS origin (HTTP loopback only)"
-                )
+                raise ValueError(f"{name} requires a valid HTTPS origin")
         if self.panel_local_url:
             local = urlsplit(self.panel_local_url)
             if (local.scheme != "http" or local.hostname not in ("127.0.0.1", "::1")

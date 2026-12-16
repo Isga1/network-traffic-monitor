@@ -15,6 +15,7 @@ from websockets.asyncio.client import connect
 from websockets.exceptions import InvalidStatus
 
 from . import BUILD_ID, VERSION
+from .client_http import challenge_message, tls_context, user_agent
 from .config import Settings
 from .http_utils import APIError
 from .link import RPCPeer, allowed, MAX_BODY
@@ -25,9 +26,11 @@ logger = logging.getLogger(__name__)
 
 def link_failure(error):
     if isinstance(error, InvalidStatus):
-        return f"WebSocket handshake HTTP {error.response.status_code}"
+        return challenge_message(error.response.headers) or f"WebSocket handshake HTTP {error.response.status_code}"
     if isinstance(error, ssl.SSLError):
         return "TLS certificate verification failed"
+    if isinstance(error, FileNotFoundError):
+        return "TLS CA bundle could not be opened"
     if isinstance(error, socket.gaierror):
         return "DNS lookup failed"
     if isinstance(error, TimeoutError):
@@ -60,13 +63,14 @@ async def run_link(app, settings, stop):
                     + settings.agent_node_id
                 )
                 tls = (
-                    ssl.create_default_context(cafile=settings.node_ca_bundle)
+                    tls_context(settings.node_ca_bundle)
                     if address.startswith("wss:")
                     else None
                 )
                 async with connect(
                     address,
                     additional_headers={"Authorization": "Bearer " + token},
+                    user_agent_header=user_agent("Agent"),
                     ssl=tls,
                     proxy=None,
                     max_size=MAX_BODY + 16384,

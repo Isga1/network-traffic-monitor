@@ -22,6 +22,7 @@ from contextlib import closing
 from pathlib import Path
 
 from backend import BUILD_ID, VERSION
+from backend.client_http import challenge_message, tls_context, user_agent
 from backend.listeners import listen_host, listeners
 from scripts.deployment import Deployment, atomic, checked_database, clone, validate_tree
 
@@ -72,17 +73,27 @@ class DeploymentError(RuntimeError):
     pass
 
 
+def panel_post(url, path, payload, ca):
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}), NoRedirect(),
+        urllib.request.HTTPSHandler(context=tls_context(ca)),
+    )
+    request = urllib.request.Request(
+        url + path, data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json", "Accept": "application/json", "User-Agent": user_agent("Agent")},
+    )
+    response = opener.open(request, timeout=12)
+    if challenge := challenge_message(response.headers):
+        response.close()
+        raise DeploymentError(challenge)
+    return response
+
+
 def exchange(url, ca, token=None):
     path = "/api/v1/enrollments/exchange"
     try:
-        opener = urllib.request.build_opener(
-            urllib.request.ProxyHandler({}), NoRedirect(),
-            urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=ca)),
-        )
         payload = {"enrollment_token": token} if token else {}
-        req = urllib.request.Request(url + path, data=json.dumps(payload).encode(),
-                                     headers={"Content-Type": "application/json"})
-        with opener.open(req, timeout=12) as response:
+        with panel_post(url, path, payload, ca) as response:
             if token is None or response.status != 201:
                 raise DeploymentError("Unexpected response during enrollment preflight")
             data = json.loads(response.read(4097))
@@ -92,6 +103,8 @@ def exchange(url, ca, token=None):
             return str(uuid.UUID(data["node_id"])), data["agent_token"]
     except HTTPError as error:
         with error:
+            if challenge := challenge_message(error.headers):
+                raise DeploymentError(f"Enrollment {path}. {challenge}") from None
             ray = error.headers.get("CF-Ray", "")
             ray_id = " CF-Ray " + ray if re.fullmatch("[0-9a-fA-F-]{8,48}[A-Za-z]{0,8}", ray) else ""
             if token is None and error.code == 422 and error.headers.get_content_type() == "application/json":
@@ -174,16 +187,17 @@ class BinaryDeployment(Deployment):
         from backend.enrollment import identity_proof
         expected = identity_proof(row[0], identifier, url, nonce)
         try:
-            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect(),
-                urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=ca)))
-            req = urllib.request.Request(url + "/api/v1/enrollments/identity",
-                data=json.dumps({"node_id": identifier, "origin": url, "nonce": nonce}).encode(),
-                headers={"Content-Type": "application/json"})
-            with opener.open(req, timeout=12) as response:
+            payload = {"node_id": identifier, "origin": url, "nonce": nonce}
+            with panel_post(url, "/api/v1/enrollments/identity", payload, ca) as response:
                 proof = json.loads(response.read(4097))["proof"]
             if not isinstance(proof, str) or not hmac.compare_digest(proof, expected):
                 raise ValueError("Identity proof failed")
-        except Exception:
+        except HTTPError as error:
+            with error:
+                if challenge := challenge_message(error.headers):
+                    raise DeploymentError(challenge) from None
+            raise DeploymentError(f"Target Panel identity check returned HTTP {error.code}. Check its configured origin and credentials.") from None
+        except (OSError, TypeError, KeyError, ValueError):
             raise DeploymentError("Target Panel could not prove the existing node identity. Check its configured origin, TLS and current credentials.") from None
 
     def current_state(self):

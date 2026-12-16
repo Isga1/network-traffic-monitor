@@ -1,7 +1,6 @@
 import asyncio
 import ipaddress
 import json
-import ssl
 import time
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
@@ -12,6 +11,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl
 
 from .http_utils import APIError, utc
+from .client_http import challenge_message, tls_context, user_agent
 from .capture_api import StartCapture
 from .alerts import RuleBody
 from .monitor import StartMonitor
@@ -88,13 +88,9 @@ def node_url(value, settings):
 class NodeGateway:
     def __init__(self, settings, database, links=None):
         self.settings, self.database, self.links = settings, database, links
-        verify = (
-            ssl.create_default_context(cafile=settings.node_ca_bundle)
-            if settings.node_ca_bundle
-            else True
-        )
         self.client = httpx.AsyncClient(
-            verify=verify,
+            verify=tls_context(settings.node_ca_bundle),
+            headers={"User-Agent": user_agent("Panel")},
             trust_env=False,
             follow_redirects=False,
             limits=httpx.Limits(max_connections=16, max_keepalive_connections=8),
@@ -151,6 +147,8 @@ class NodeGateway:
                 timeout=budget,
                 follow_redirects=False,
             ) as response:
+                if challenge_message(response.headers):
+                    raise APIError(502, "NODE_CLOUDFLARE_CHALLENGE", "节点连接收到 Cloudflare 质询，请使用允许 Panel 通信的 HTTPS 节点地址")
                 if response.status_code in (401, 403):
                     raise APIError(
                         502, "NODE_AUTH_FAILED", "节点令牌校验失败，请更新该节点凭据"

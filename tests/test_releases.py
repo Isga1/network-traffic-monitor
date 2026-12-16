@@ -242,3 +242,24 @@ def test_frozen_panel_ignores_legacy_resources(tmp_path, monkeypatch):
     assert release_info(settings)["source"] == "github"
     with TestClient(create_app(settings)) as client:
         assert client.get(f"/api/v1/releases/{VERSION}/bootstrap-agent.sh").status_code == 404
+
+
+def test_agent_endpoint_uses_operator_configured_origin(tmp_path, tshark):
+    from backend.releases import install_command, release_info
+
+    settings = Settings(data_dir=tmp_path, tshark_path=tshark, release_dir=tmp_path, panel_public_url="https://panel.example.test",
+                        panel_agent_url="https://agent.example.test", panel_tls_pin="sha256//" + "A"*43 + "=")
+    command = install_command(settings, release_info(settings), "one-time-token")
+    assert "https://agent.example.test" in command
+    assert "https://panel.example.test" not in command
+    assert "--pin" not in command
+    with TestClient(create_app(settings)) as client:
+        enrollment = client.post("/api/v1/enrollments", json={"transport": "wss", "name": "Private Agent"}).raise_for_status().json()
+        node = client.post("/api/v1/enrollments/exchange", json={
+            "enrollment_token": enrollment["enrollment_token"],
+        }).raise_for_status().json()
+        data = {"node_id": node["node_id"], "nonce": "a" * 64}
+        assert client.post("/api/v1/enrollments/identity", json={**data, "origin": settings.panel_agent_url}).status_code == 200
+        assert client.post("/api/v1/enrollments/identity", json={**data, "origin": "https://other.example.test"}).status_code == 403
+    with pytest.raises(ValueError, match="PANEL_AGENT_URL"):
+        Settings(data_dir=tmp_path, panel_agent_url="https://agent.example.test/api")

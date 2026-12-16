@@ -12,6 +12,7 @@ from fastapi.responses import FileResponse
 
 from . import BUILD_ID, VERSION
 from .http_utils import APIError
+from .client_http import user_agent
 
 PACKAGES = {arch: f"monitor-agent-{VERSION}-linux-{arch}.tar.gz" for arch in ("amd64", "arm64")}
 REPOSITORY = "Isga1/network-traffic-monitor"
@@ -58,7 +59,8 @@ def release_info(settings):
 
 
 def remote_origin(settings):
-    target = urlsplit(settings.panel_public_url)
+    address = settings.panel_agent_url or settings.panel_public_url
+    target = urlsplit(address)
     if target.scheme != "https" or not target.hostname or target.hostname.rstrip(".") == "localhost":
         return None
     try:
@@ -66,7 +68,7 @@ def remote_origin(settings):
             return None
     except ValueError:
         pass
-    return settings.panel_public_url
+    return address
 
 
 def github_command(enrollment=None, *, url=None, pin=None):
@@ -80,7 +82,7 @@ def github_command(enrollment=None, *, url=None, pin=None):
         "set -Eeuo pipefail; umask 077; "
         "W=$(mktemp -d); trap 'rm -rf -- \"$W\"' EXIT; "
         + ('IFS= read -r token; printf "%s" "$token" > "$W/token"; unset token; ' if enrollment else "")
-        + "curl -q --proto '=https' --proto-redir '=https' -fsSL --retry 3 --connect-timeout 15 --max-time 120 "
+        + "curl -q --user-agent " + shlex.quote(user_agent("Installer")) + " --proto '=https' --proto-redir '=https' -fsSL --retry 3 --connect-timeout 15 --max-time 120 "
         + shlex.quote(f"{SOURCE_BASE}/{script}")
         + ' -o "$W/entry.sh" || { gh api --hostname github.com -H "Accept: application/vnd.github.raw+json" '
         + shlex.quote(f"repos/{REPOSITORY}/contents/scripts/{script}?ref=v{VERSION}")
@@ -107,7 +109,7 @@ def install_command(settings, info, enrollment=None, *, uninstall=False, local=F
         raise APIError(
             422, "PUBLIC_URL_REQUIRED", "请配置可从 Agent 访问的 PANEL_PUBLIC_URL"
         )
-    pin = "" if local else settings.panel_tls_pin
+    pin = settings.panel_tls_pin if not local and url == settings.panel_public_url else ""
     if info.get("source") == "github":
         return github_command(enrollment, url=url, pin=pin)
     curl = "curl --retry 3 --fail --silent --show-error --connect-timeout 15 --max-time 120 "
