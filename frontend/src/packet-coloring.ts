@@ -1,4 +1,4 @@
-import type { Direction, PacketSummary } from "./api";
+import type { Direction, PacketSummary } from "./api/index";
 
 export const tcpFlagBits = { FIN: 1, SYN: 2, RST: 4, PSH: 8, ACK: 16, URG: 32, ECE: 64, CWR: 128 };
 export type TcpFlag = keyof typeof tcpFlagBits;

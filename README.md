@@ -337,7 +337,18 @@ backend/nodes/                       节点管理子系统
   link.py, releases.py              出站链路 RPC 与版本发布管理
 backend/alerts.py, geoip.py          根级独立功能模块（告警、GeoIP）
 backend/auth.py, panel_auth.py       根级独立鉴权模块
-frontend/src/                        Vue 中文面板与交互曲线
+frontend/src/                        Vue 3 + Tailwind CSS v4 Glassmorphism 面板
+  router/                            路由与页面元信息
+  stores/workspace.ts                Pinia 跨页面共享工作区状态（来源、批次、上传、轮询）
+  views/                             按路由拆分的页面（分析、历史、任务、节点、规则、监控、存储）
+  components/layout/                 侧边栏、顶栏与登录外壳
+  components/analysis/               流量分析、曲线、IP、协议与告警组件
+  components/packets/                包列表、协议树、Hex 与着色组件
+  components/monitor/, nodes/, rules/, storage/, capture/  各业务领域组件
+  components/ui/                     shadcn-vue 风格基础组件（Button、Card、Badge、Alert、Skeleton 等）
+  components/states/                 统一加载态与错误态
+  api/, types/                       按领域拆分的 API 请求、格式化与类型定义
+  composables/                       轮询、分页与异步请求复用逻辑
 tests/                               后端真实解析集成测试
 frontend/e2e/                        浏览器验收
 ```

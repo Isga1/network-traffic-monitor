@@ -860,6 +860,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         def favicon():
             return FileResponse(frontend / "favicon.svg")
 
+        @app.get("/{path:path}", include_in_schema=False)
+        def spa_fallback(path: str):
+            if path == "api" or path.startswith(("api/", "assets/")):
+                raise HTTPException(status_code=404)
+            return FileResponse(frontend / "index.html")
+
     return app
 
 

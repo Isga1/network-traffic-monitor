@@ -18,4 +18,11 @@ npm run test:e2e
 
 `build` 同时执行 TypeScript 检查和生产构建。浏览器验收使用正在运行的后端、真实样例文件和 Google Chrome，默认地址为 `http://127.0.0.1:8765`，可通过 `E2E_BASE_URL` 覆盖。
 
+## 前端架构
+
+- 路由：`src/router/` 管理 `/analysis`、`/history`、`/tasks`、`/nodes`、`/rules`、`/monitor`、`/storage`，`App.vue` 仅保留布局外壳与全局弹层。
+- 状态：`src/stores/workspace.ts` 使用 Pinia 管理跨页面共享状态（当前来源节点、选中的批次/监控窗口、上传队列、轮询与查询缓存状态）。页面内局部状态仍保留在各自视图/组件中，后续可按领域继续拆分为独立 store。
+- UI：`src/components/ui/` 提供 shadcn-vue 风格基础组件，Tailwind CSS v4 提供工具类与设计令牌，`assets/glass.css` 统一 Glassmorphism 视觉；`components/states/` 统一加载态、错误态与空状态。
+- 复用逻辑：`src/composables/` 提供 `usePolling`、`usePagination`、`useAsyncRequest`；`src/api/` 与 `src/types/` 按领域拆分请求、格式化与类型定义。
+
 完整启动、配置与统计口径见[项目说明](../README.md)。

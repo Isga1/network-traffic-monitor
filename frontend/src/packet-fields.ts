@@ -1,4 +1,4 @@
-import type { ProtocolNode } from "./api";
+import type { ProtocolNode } from "./api/index";
 
 export type InteractionSource = "tree" | "hex" | "ascii";
 export interface ByteRange {

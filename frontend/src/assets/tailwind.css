@@ -1,0 +1,19 @@
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities);
+
+@theme {
+  --font-sans: "Segoe UI", -apple-system, BlinkMacSystemFont, "Microsoft YaHei", sans-serif;
+  --color-brand-50: #ecfbf4;
+  --color-brand-100: #d2f4e5;
+  --color-brand-400: #35b38c;
+  --color-brand-500: #1b9a74;
+  --color-brand-600: #147a5d;
+  --color-brand-700: #0f6049;
+  --color-ink-900: #102a23;
+  --color-ink-700: #29473e;
+  --color-ink-500: #5b746b;
+  --color-ink-400: #899c95;
+  --color-glass-border: rgba(255, 255, 255, 0.55);
+  --radius-glass: 18px;
+  --shadow-glass: 0 18px 45px -22px rgba(16, 60, 46, 0.35);
+}

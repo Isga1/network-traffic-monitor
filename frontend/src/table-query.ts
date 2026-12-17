@@ -1,5 +1,5 @@
 import { ref, watch } from "vue";
-import type { Page } from "./api";
+import type { Page } from "./api/index";
 
 export type Sort = { sort: string; order: "asc" | "desc" };
 export const pageSizes = [10, 20, 50, 100, 200];

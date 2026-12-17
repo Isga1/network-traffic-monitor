@@ -1,4 +1,4 @@
-import { requestArchive } from "./api";
+import { requestArchive } from "./api/index";
 
 export const captureSelectionLimit = 50;
 export const packetSelectionLimit = 200;
