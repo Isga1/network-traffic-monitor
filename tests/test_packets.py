@@ -228,7 +228,7 @@ def test_windowed_flow_counts_and_numeric_packet_sort(client, tmp_path):
 def test_legacy_tshark_streams_retained_capture(tmp_path, baseline, tshark, monkeypatch):
     from backend.core.analyzer import analyze_capture
     from backend.core.dissection import PacketDissector
-    from backend.pcap import compress_capture
+    from backend.core.pcap import compress_capture
 
     compressed = tmp_path / "sample.pcapng.zst"
     compress_capture(baseline, compressed)

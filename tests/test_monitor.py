@@ -10,7 +10,7 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
-from backend.capture import capture_interfaces
+from backend.monitor.capture import capture_interfaces
 from backend.config import Settings
 from backend.main import create_app
 from conftest import frame, write_pcap
@@ -102,7 +102,7 @@ def test_quick_resume_keeps_segments_distinct_with_same_dumpcap_timestamp(
     from pathlib import Path
 
     monkeypatch.setattr(
-        "backend.monitor.capture_interfaces",
+        "backend.monitor.monitor.capture_interfaces",
         lambda _: [{"name": "test0", "addresses": []}],
     )
     settings = Settings(
@@ -171,7 +171,7 @@ def test_bounded_queue_pause_exactly_once_and_mutual_exclusion(
     tmp_path, tshark, monkeypatch
 ):
     monkeypatch.setattr(
-        "backend.monitor.capture_interfaces",
+        "backend.monitor.monitor.capture_interfaces",
         lambda _: [{"name": "test0", "addresses": []}],
     )
     settings = Settings(
@@ -407,7 +407,7 @@ def test_replay_retries_a_deferred_calibration_without_losing_files(tmp_path, ts
 def test_missing_notification_and_failed_restart_do_not_reuse_tool_counters(tmp_path, tshark, monkeypatch):
     from pathlib import Path
 
-    monkeypatch.setattr("backend.monitor.capture_interfaces", lambda _: [{"name": "test0", "addresses": []}])
+    monkeypatch.setattr("backend.monitor.monitor.capture_interfaces", lambda _: [{"name": "test0", "addresses": []}])
     settings = Settings(data_dir=tmp_path / "lost", mode="agent", agent_token=TOKEN, tshark_path=tshark)
 
     class Process:
@@ -447,7 +447,7 @@ def test_monitor_refreshes_auto_ips_at_segment_boundaries(tmp_path, tshark, monk
     from pathlib import Path
     from queue import Queue
 
-    from backend import monitor as monitor_module
+    from backend.monitor import monitor as monitor_module
     from backend.http_utils import APIError
 
     addresses = ["10.0.0.1"]

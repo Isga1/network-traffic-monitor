@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from backend.db import SCHEMA
+from backend.storage.db import SCHEMA
 
 
 def load(source, path):

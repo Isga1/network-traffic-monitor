@@ -37,7 +37,7 @@ export function newColorRule(): PacketColorRule {
   } };
 }
 
-// Keep protocol precedence aligned with the exclusive distribution in backend/insights.py.
+// Keep protocol precedence aligned with the exclusive distribution in backend/packets/insights.py.
 export const packetColors = [
   { label: "TCP RST", color: "#fae4e5", layers: [] },
   { label: "TCP SYN", color: "#fcefdc", layers: [] },

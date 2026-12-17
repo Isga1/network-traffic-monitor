@@ -17,10 +17,10 @@ def capture(connection, name):
 
 
 def seed(path, rows):
-    from backend.compact import migrate_copy
+    from backend.storage.compact import migrate_copy
     from backend.config import Settings
-    from backend.db import Database
-    from backend.storage import StorageManager
+    from backend.storage.db import Database
+    from backend.storage.storage import StorageManager
 
     db = Database(path)
     db.initialize()
@@ -48,11 +48,9 @@ def seed(path, rows):
 def measure(path, rows):
     from backend import VERSION
     from backend.config import Settings
-    from backend.db import Database
-    from backend.storage import StorageManager
-    from backend.storage_capacity import (
-        AGGREGATE_TABLES, confirm_publication, ledger_bytes, metadata_write, table_bytes,
-    )
+    from backend.storage.db import Database
+    from backend.storage.storage import StorageManager
+    from backend.storage.capacity import AGGREGATE_TABLES, confirm_publication, ledger_bytes, metadata_write, table_bytes
 
     db = Database(path)
     db.initialize()

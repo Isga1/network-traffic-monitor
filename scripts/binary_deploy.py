@@ -184,7 +184,7 @@ class BinaryDeployment(Deployment):
         ca = opts.ca_file or values.get("NODE_CA_BUNDLE")
         nonce = secrets.token_hex(32)
         identifier = str(uuid.UUID(values["AGENT_NODE_ID"]))
-        from backend.enrollment import identity_proof
+        from backend.nodes.enrollment import identity_proof
         expected = identity_proof(row[0], identifier, url, nonce)
         try:
             payload = {"node_id": identifier, "origin": url, "nonce": nonce}
@@ -360,8 +360,8 @@ class BinaryDeployment(Deployment):
         print("Restored snapshot; backup of displaced state", dest)
 
     def migrate_database(self, opts):
-        from backend.compact import migrate_copy
-        from backend.storage_capacity import offline_counter
+        from backend.storage.compact import migrate_copy
+        from backend.storage.capacity import offline_counter
         if not opts.confirm:
             raise DeploymentError("Migration stops capture and creates a full backup. Specify --confirm.")
         state = self.current_state()

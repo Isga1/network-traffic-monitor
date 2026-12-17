@@ -12,11 +12,11 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from backend.db import Database
-from backend.storage import StoragePolicy
-from backend.compact import delete_packets
-from backend.packet_index import PacketStage, PACKET_COLUMNS
-from backend.storage_capacity import confirm_publication, ledger_bytes, metadata_write, set_balance, table_bytes
+from backend.storage.db import Database
+from backend.storage.storage import StoragePolicy
+from backend.storage.compact import delete_packets
+from backend.packets.index import PacketStage, PACKET_COLUMNS
+from backend.storage.capacity import confirm_publication, ledger_bytes, metadata_write, set_balance, table_bytes
 
 
 def usage():

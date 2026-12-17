@@ -3,9 +3,9 @@ import time
 import zlib
 from uuid import uuid4
 
-from backend.detection_features import for_capture, store_features
+from backend.detection.features import for_capture, store_features
 from backend.http_utils import utc
-from backend.monitor_coverage import CoverageRecorder
+from backend.monitor.coverage import CoverageRecorder
 
 
 def capsule(rows, missing=()):

@@ -119,7 +119,7 @@ def settings_for(directory, token):
 def isolated_app(directory):
     from fastapi.testclient import TestClient
     from backend.main import create_app
-    from backend.storage import StorageManager
+    from backend.storage.storage import StorageManager
 
     token = uuid4().hex
     settings = settings_for(directory, token)
@@ -245,7 +245,7 @@ def pressure_suite(client, storage, db):
 def native_suite(source, seconds):
     import socket
     from fastapi.testclient import TestClient
-    from backend.capture import capture_interfaces
+    from backend.monitor.capture import capture_interfaces
     from backend.main import create_app
 
     cases = {}

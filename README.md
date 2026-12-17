@@ -307,19 +307,37 @@ P1 浏览器测试需要两个独立本机 Agent。通过 `P1_AGENT_CONFIG` 指�
 ## 代码结构
 
 ```text
-backend/core/analyzer.py   无存储依赖的 TShark 流式解析与聚合
-backend/core/dissection.py 单包协议树与原始字节的按需查询
-backend/packet_index.py    有界内存的逐包索引暂存与事务发布
-backend/packet_api.py      包级筛选、详情、捕获字节接口
-backend/service.py         后台任务、事务入库、原包清理
-backend/capture.py         Agent 原生网卡与 dumpcap 进程生命周期
-backend/capture_api.py     Agent 采集任务接口
-backend/nodes.py           节点登记、探测与固定路径代理
-backend/alerts.py          持久化阈值规则、评估与告警快照
-backend/auth.py            Agent 独立令牌与面板同来源写入校验
-backend/db.py              SQLite 表结构与连接
-backend/main.py            FastAPI 接口与前端托管
-frontend/src/              Vue 中文面板与交互曲线
-tests/                     后端真实解析集成测试
-frontend/e2e/              浏览器验收
+backend/main.py                      FastAPI 接口与前端托管
+backend/config.py, models.py         配置、查询模型等独立基础模块
+backend/service.py, offline_import.py 导入任务编排与离线解析（根级独立模块）
+backend/core/                        共享分析核心
+  analyzer.py                       无存储依赖的 TShark 流式解析与聚合
+  dissection.py                     单包协议树与原始字节的按需查询
+  pcap.py                           保留 PCAP/PCAPNG 的有界读写与压缩
+backend/monitor/                     实时采集与持续监控子系统
+  capture.py, capture_api.py        Agent 原生网卡与 dumpcap 进程生命周期、任务接口
+  monitor.py, coverage.py           持续监控环、分段发布与覆盖范围
+  stats.py, summary.py, retention.py 窗口统计、摘要与留存证据
+  adaptive_capture.py, counters.py  自适应分段策略与网卡计数器
+backend/storage/                     持久化子系统
+  db.py, sqlite_writer.py           SQLite 表结构与单写者连接
+  storage.py, capacity.py           分层留存、容量核算与写入预算
+  compact.py, removal.py            紧凑格式、删除意图与清理
+backend/detection/                   异常检测子系统
+  api.py, engine.py                 规则接口、后台评估与事件记录
+  features.py, logic.py, policy.py  特征胶囊、判定逻辑与策略模型
+backend/packets/                     包级查询子系统
+  api.py, coloring.py               包级筛选、详情、原始字节与着色规则
+  index.py, insights.py, replay.py  逐包索引、协议分布与历史回放
+backend/analysis/                    跨窗口查询与分析子系统
+  query.py, workspace.py            分析查询缓存与工作区范围
+  ip.py, book.py, history.py        端点统计、IP 标注与历史查询
+backend/nodes/                       节点管理子系统
+  gateway.py, enrollment.py         节点登记、探测、代理与注册凭据
+  link.py, releases.py              出站链路 RPC 与版本发布管理
+backend/alerts.py, geoip.py          根级独立功能模块（告警、GeoIP）
+backend/auth.py, panel_auth.py       根级独立鉴权模块
+frontend/src/                        Vue 中文面板与交互曲线
+tests/                               后端真实解析集成测试
+frontend/e2e/                        浏览器验收
 ```

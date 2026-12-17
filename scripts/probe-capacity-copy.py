@@ -39,10 +39,8 @@ def measure(op, call, conn, interval=5000, timeout=30):
 
 
 def run(path):
-    from backend.history import history_response
-    from backend.storage_capacity import (
-        AGGREGATE_TABLES, METADATA_TABLES, active_page_bytes, table_bytes, table_size_query,
-    )
+    from backend.analysis.history import history_response
+    from backend.storage.capacity import AGGREGATE_TABLES, METADATA_TABLES, active_page_bytes, table_bytes, table_size_query
 
     if path.name != "copy.sqlite" or Path(str(path) + "-wal").exists():
         raise ValueError("Use a completed, standalone SQLite backup named copy.sqlite")

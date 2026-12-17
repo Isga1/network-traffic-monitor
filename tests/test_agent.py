@@ -9,7 +9,7 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
-from backend.capture import capture_interfaces
+from backend.monitor.capture import capture_interfaces
 from backend.config import Settings
 from backend.main import create_app
 from conftest import frame, import_file, write_pcap
@@ -25,7 +25,7 @@ def agent_settings(tmp_path, tshark):
 
 @pytest.fixture
 def agent(agent_settings, monkeypatch):
-    monkeypatch.setattr("backend.capture.capture_interfaces", lambda _: [{"name": "test0", "index": 1, "description": "Test adapter", "addresses": ["10.0.0.2"], "loopback": False}])
+    monkeypatch.setattr("backend.monitor.capture.capture_interfaces", lambda _: [{"name": "test0", "index": 1, "description": "Test adapter", "addresses": ["10.0.0.2"], "loopback": False}])
     with TestClient(create_app(agent_settings)) as client:
         client.headers["Authorization"] = "Bearer " + TOKEN
         yield client
@@ -129,7 +129,7 @@ def test_capture_process_failure_is_durable(agent):
 
 
 def test_restart_marks_interrupted_jobs(agent_settings, monkeypatch):
-    monkeypatch.setattr("backend.capture.capture_interfaces", lambda _: [])
+    monkeypatch.setattr("backend.monitor.capture.capture_interfaces", lambda _: [])
     job_id, request_id = str(uuid4()), str(uuid4())
     with TestClient(create_app(agent_settings)) as client:
         with client.app.state.database.connect() as connection:
@@ -176,7 +176,7 @@ def test_linux_capture_interfaces_uses_enabled_native_links(monkeypatch, tmp_pat
     import json
     from types import SimpleNamespace
 
-    from backend import capture
+    from backend.monitor import capture
     from backend.http_utils import APIError
 
     class Platform:

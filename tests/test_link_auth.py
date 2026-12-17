@@ -10,7 +10,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from backend.config import Settings
 from backend.http_utils import APIError
-from backend.link import RPCPeer, allowed, decode_response, encode_response
+from backend.nodes.link import RPCPeer, allowed, decode_response, encode_response
 from backend.main import create_app
 
 

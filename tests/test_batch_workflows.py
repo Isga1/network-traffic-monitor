@@ -6,8 +6,8 @@ import time
 from uuid import uuid4
 from zipfile import ZipFile
 
-from backend.link import allowed, decode_response, encode_response
-from backend.pcap import blocks
+from backend.nodes.link import allowed, decode_response, encode_response
+from backend.core.pcap import blocks
 from conftest import frame, import_file, write_pcap
 from httpx import Response
 

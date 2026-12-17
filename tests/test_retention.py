@@ -1,4 +1,4 @@
-from backend.retention import merge, participation, chart_evidence
+from backend.monitor.retention import merge, participation, chart_evidence
 from types import SimpleNamespace
 
 
@@ -31,7 +31,7 @@ def test_retention_intervals_are_independent_of_plot_and_filter_counts():
 def test_packet_expiry_precedes_flow_expiry_and_keeps_leases(client, tmp_path):
     import time
     from test_workspace import session
-    from backend.storage_capacity import ledger_bytes, table_bytes
+    from backend.storage.capacity import ledger_bytes, table_bytes
     job, ids = session(client, tmp_path)
     store, db = client.app.state.storage, client.app.state.database
     policy = store.policy().model_dump()
@@ -88,7 +88,7 @@ def test_aggregate_queries_after_packet_retirement(client, tmp_path):
 
 def test_explicit_replay_is_bounded_cached_and_never_republishes(client,tmp_path,monkeypatch):
     from test_workspace import session
-    import backend.replay as replay
+    import backend.packets.replay as replay
     job, ids = session(client,tmp_path)
     db = client.app.state.database
     root = "/api/v1/analysis/monitors/"+job+"/packets"

@@ -8,14 +8,14 @@ from uuid import UUID
 
 from .config import Settings
 from .core.analyzer import AnalysisError, analyze_capture
-from .db import Database
-from .packet_index import PacketStage
+from .storage.db import Database
+from .packets.index import PacketStage
 from .alerts import evaluate_capture
-from .insights import save_insights, ensure_saved_insights
-from .compact import delete_packets
-from .sqlite_writer import busy
-from .detection_features import for_capture, store_features
-from .storage_capacity import CalibrationRequired, MetadataPressure, confirm_publication, metadata_write
+from .packets.insights import save_insights, ensure_saved_insights
+from .storage.compact import delete_packets
+from .storage.sqlite_writer import busy
+from .detection.features import for_capture, store_features
+from .storage.capacity import CalibrationRequired, MetadataPressure, confirm_publication, metadata_write
 
 logger = logging.getLogger(__name__)
 
@@ -144,10 +144,10 @@ class ImportService:
                 raise pressure
 
     def analyze_saved(self, capture_id: str, raw_path: str, local_ips: list[str], phases=None, *, mode="detail"):
-        from .monitor import publish_segment
-        from .detection import protect_new_capture
-        from .pcap import interface_statistics
-        from .storage import protect_alerts, publish_rollups
+        from .monitor.monitor import publish_segment
+        from .detection.api import protect_new_capture
+        from .core.pcap import interface_statistics
+        from .storage.storage import protect_alerts, publish_rollups
 
         storage = getattr(self.database, "storage", None)
         detector = getattr(self.database, "detector", None)
@@ -165,7 +165,7 @@ class ImportService:
                 connection.execute("UPDATE monitor_segments SET status='analyzing' WHERE capture_id=?", (capture_id,))
 
             if summarized:
-                from .monitor_summary import summarize_segment
+                from .monitor.summary import summarize_segment
                 return summarize_segment(self, capture_id, raw_path, local_ips, phases, mode)
 
             def progress(count: int):
@@ -291,7 +291,7 @@ def maintain_storage(settings: Settings, database: Database, reserve_bytes: int 
     if hasattr(database, "storage"):
         return database.storage.maintain(reserve_bytes)
     with database.storage_lock:
-        from .removal import recover_removals
+        from .storage.removal import recover_removals
 
         recover_removals(settings, database)
         return _maintain_storage(settings, database, reserve_bytes)

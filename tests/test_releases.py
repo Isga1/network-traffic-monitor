@@ -208,7 +208,7 @@ def test_native_local_enrollment_without_public_origin(tmp_path):
 
 
 def test_proof_requires_configured_origin_and_never_returns_agent_token(tmp_path):
-    from backend.enrollment import identity_proof
+    from backend.nodes.enrollment import identity_proof
 
     settings = Settings(data_dir=tmp_path, panel_public_url="https://panel.example.org")
     with TestClient(create_app(settings)) as client:
@@ -232,7 +232,7 @@ def test_proof_requires_configured_origin_and_never_returns_agent_token(tmp_path
 
 def test_frozen_panel_ignores_legacy_resources(tmp_path, monkeypatch):
     import sys
-    from backend.releases import FILES, release_info
+    from backend.nodes.releases import FILES, release_info
 
     for name in FILES:
         (tmp_path / name).write_bytes(b"legacy")
@@ -245,7 +245,7 @@ def test_frozen_panel_ignores_legacy_resources(tmp_path, monkeypatch):
 
 
 def test_agent_endpoint_uses_operator_configured_origin(tmp_path, tshark):
-    from backend.releases import install_command, release_info
+    from backend.nodes.releases import install_command, release_info
 
     settings = Settings(data_dir=tmp_path, tshark_path=tshark, release_dir=tmp_path, panel_public_url="https://panel.example.test",
                         panel_agent_url="https://agent.example.test", panel_tls_pin="sha256//" + "A"*43 + "=")

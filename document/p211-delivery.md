@@ -16,7 +16,7 @@
 | 一键安装 | 版本化公开下载、脚本与包校验、一次性注册兑换、低权限账户、systemd、上线/版本反馈；页面提供更新与卸载命令 |
 | 自动恢复 | 每个任务分别配置重启恢复、压力恢复；连续两次安全水位检查后恢复并退避，手动暂停或停止保持停止，缺口不补零 |
 
-实现入口：[workspace.py](../backend/workspace.py)、[link.py](../backend/link.py)、[agent_daemon.py](../backend/agent_daemon.py)、[panel_auth.py](../backend/panel_auth.py)、[releases.py](../backend/releases.py)。操作说明见 [安装与运维](p211-installation.md)，接口见 [API 文档](network-traffic-backend-api.md)。
+实现入口：[workspace.py](../backend/analysis/workspace.py)、[link.py](../backend/nodes/link.py)、[agent_daemon.py](../backend/agent_daemon.py)、[panel_auth.py](../backend/panel_auth.py)、[releases.py](../backend/nodes/releases.py)。操作说明见 [安装与运维](p211-installation.md)，接口见 [API 文档](network-traffic-backend-api.md)。
 
 ## 实机验收
 

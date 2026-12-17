@@ -7,8 +7,8 @@ from fastapi.testclient import TestClient
 from backend import offline_import
 from backend.http_utils import utc
 from backend.main import create_app
-from backend.packet_index import PacketStage
-from backend.storage_capacity import MetadataPressure
+from backend.packets.index import PacketStage
+from backend.storage.capacity import MetadataPressure
 from conftest import frame, write_pcap
 
 

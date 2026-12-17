@@ -1,5 +1,5 @@
 from conftest import frame, import_file, write_pcap
-from backend.insights import classify_stack, exclusive_distribution
+from backend.packets.insights import classify_stack, exclusive_distribution
 
 
 def test_baseline_stacks_and_remote_endpoints_reconcile(client, baseline):

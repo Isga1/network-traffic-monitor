@@ -77,7 +77,7 @@ def spy_stacks(executable, pid):
     for line in data.stdout.splitlines():
         if thread := re.match(r"Thread (\d+)\b", line):
             tid = int(thread[1])
-        elif tid and (frame := re.search(r"(\S+) \((?:.*?/)?backend/([^/()]+)\)", line)):
+        elif tid and (frame := re.search(r"(\S+) \((?:.*?/)?backend/([^()]+)\)", line)):
             result.setdefault(tid, []).append(f"{frame[2]} {frame[1]}")
     return result
 

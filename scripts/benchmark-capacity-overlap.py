@@ -11,9 +11,9 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from backend.analysis_query import AnalysisCache
+from backend.analysis.query import AnalysisCache
 from backend.http_utils import APIError, utc
-from backend.workspace import MonitorScope
+from backend.analysis.workspace import MonitorScope
 
 
 def query(path):

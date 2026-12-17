@@ -46,7 +46,7 @@ def seed(directory, sizes):
 
 
 def seed_size(target, size, template):
-    from backend.db import Database
+    from backend.storage.db import Database
 
     db = Database(target / "monitor.sqlite3")
     db.initialize()
@@ -106,9 +106,9 @@ def seed_size(target, size, template):
 
 
 def replay_segment(c, columns, sample_size, job, run, sequence, begin, finish, n, ips):
-    from backend.insights import aggregate_packets, save_insights
-    from backend.monitor import publish_segment
-    from backend.storage import publish_rollups
+    from backend.packets.insights import aggregate_packets, save_insights
+    from backend.monitor.monitor import publish_segment
+    from backend.storage.storage import publish_rollups
 
     cid = str(uuid4())
     c.execute("DELETE FROM batch")
@@ -337,8 +337,8 @@ def serve(directory, args):
     sys.path.insert(0, str(args.repo))
     from backend.config import Settings
     from backend.main import create_app
-    from backend.storage import StorageManager
-    from backend.capture import dumpcap_health
+    from backend.storage.storage import StorageManager
+    from backend.monitor.capture import dumpcap_health
     from backend.core.analyzer import check_tshark
 
     settings = Settings(data_dir=directory, mode="agent", web_enabled=False, agent_token=os.environ["WINDOW_BENCH_TOKEN"],
@@ -441,7 +441,7 @@ def peak_rss():
 def index_trial(directory, size):
     import sqlite3
 
-    from backend.db import Database
+    from backend.storage.db import Database
 
     db = Database(directory / str(size) / "monitor.sqlite3")
     with tempfile.TemporaryDirectory(prefix="window-index-trial-") as scratch, db.connect() as c:
@@ -535,8 +535,8 @@ def verify_counts(directory, args):
 
 
 def prepare_saved_lengths(source, destination, sizes):
-    from backend.db import Database
-    from backend.insights import frame_length_counts
+    from backend.storage.db import Database
+    from backend.packets.insights import frame_length_counts
 
     results = {}
     for size in sizes:
@@ -578,7 +578,7 @@ def native_capture(directory, args):
     sys.path.insert(0, str(args.repo))
     from backend.config import Settings
     from backend.main import create_app
-    from backend.capture import capture_interfaces
+    from backend.monitor.capture import capture_interfaces
 
     source = directory / "1000000"
     fixture = json.loads((source / "fixture.json").read_text(encoding="utf-8"))

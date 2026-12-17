@@ -227,7 +227,7 @@ P2.1 已完成持续采集、分段轮转、分层存储及 Linux 安装器，�
 ## 7. 优化采集网卡枚举逻辑
 
 - Linux 平台默认仅展示与 `ifconfig` 无参数执行时相同范围的已启用网络接口。
-- 在 `backend/capture.py` 的 `capture_interfaces()` 中，通过 `ip -j link show up` 获取系统网卡集合，并与 dumpcap 枚举结果取交集。
+- 在 `backend/monitor/capture.py` 的 `capture_interfaces()` 中，通过 `ip -j link show up` 获取系统网卡集合，并与 dumpcap 枚举结果取交集。
 - 排除 `any`、`bluetooth-monitor`、`nflog`、`nfqueue`、`dbus-system`、`dbus-session` 等非普通网络设备采集源，但不得采用硬编码黑名单。
 - 保留 `lo`、Docker 网桥、VLAN、TUN、WireGuard 等已启用的网络接口，不以是否具有 IP 地址作为过滤条件。
 - 保留现有 `CAPTURE_INTERFACES` 白名单及 Windows 平台枚举逻辑。
@@ -631,7 +631,7 @@ P2.2.4 的默认着色、批量管理可在不影响 P2.2.3 的前提下并行�
 - 当前 Panel/Agent 单文件部署已具备角色和版本校验、SHA-256 校验、低权限 systemd 服务、独立配置及凭据、空间预检、原子替换、启动检查和失败回滚。保留这些安全边界，不以简化交互为由取消验证。
 - 实际同机部署中，Agent 从 Panel 公网 HTTPS 地址下载并兑换凭据，注册 POST 被 Cloudflare 返回 HTTP 403；安装器直接输出 urllib/PyInstaller traceback。手动仅替换脚本下载地址不足以绕开公网链路，还需同步修改 --panel。未确认具体 Cloudflare 拦截规则。
 - 新安装后 IP 地理及 ASN 信息缺失：MMDB 解析器已内置，但数据文件与 GEOIP_COUNTRY_DB、GEOIP_ASN_DB 路径未自动配置。默认 schema 仍为 v14，v15 仅通过显式离线转换启用。
-- 依据 `scripts/install-panel.sh`、`scripts/binary_deploy.py`、`scripts/build-onefile.py`、`backend/releases.py`、`backend/db.py`、`scripts/deployment.py` 和 P2.4 交付记录，维护菜单已有升级、指定版本、修复、配置、改密、依赖、状态、恢复和卸载，部分轻量操作仍走完整停服及数据快照流程。
+- 依据 `scripts/install-panel.sh`、`scripts/binary_deploy.py`、`scripts/build-onefile.py`、`backend/nodes/releases.py`、`backend/storage/db.py`、`scripts/deployment.py` 和 P2.4 交付记录，维护菜单已有升级、指定版本、修复、配置、改密、依赖、状态、恢复和卸载，部分轻量操作仍走完整停服及数据快照流程。
 - 本专项不重写 L2 账本、回收算法或检测功能；真实低性能 VPS 的满额稳态验收仍沿用 P2.2.8/P2.2.9 的门槛。各项独立测试、提交，按风险决定发布范围。
 
 ### 2. P0 — 首次安装与注册体验

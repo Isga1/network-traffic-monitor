@@ -12,9 +12,9 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from backend.config import Settings
-from backend.db import Database
+from backend.storage.db import Database
 from backend.service import ImportService
-from backend.storage import StorageManager
+from backend.storage.storage import StorageManager
 
 
 class MeteredDatabase(Database):

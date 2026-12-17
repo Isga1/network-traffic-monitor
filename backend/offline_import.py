@@ -8,16 +8,15 @@ from contextlib import ExitStack, contextmanager
 
 from .alerts import evaluate_capture
 from .core.analyzer import AnalysisError, analyze_capture
-from .detection import protect_new_capture
-from .detection_features import Features, store_features
-from .insights import save_insights
+from .detection.api import protect_new_capture
+from .detection.features import Features, store_features
+from .packets.insights import save_insights
 from .local_addresses import capture_local_addresses
-from .packet_index import PacketStage
-from .pcap import interface_statistics
-from .sqlite_writer import busy
-from .storage import protect_alerts, publish_rollups
-from .storage_capacity import (CalibrationRequired, MetadataPressure, active_page_bytes,
-                               confirm_publication, ledger_bytes, metadata_write)
+from .packets.index import PacketStage
+from .core.pcap import interface_statistics
+from .storage.sqlite_writer import busy
+from .storage.storage import protect_alerts, publish_rollups
+from .storage.capacity import CalibrationRequired, MetadataPressure, active_page_bytes, confirm_publication, ledger_bytes, metadata_write
 
 logger = logging.getLogger(__name__)
 MIB = 1024**2

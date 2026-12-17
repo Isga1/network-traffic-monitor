@@ -14,8 +14,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .export_pcap import ExportLimit, ReadBudget, copy_selected_frames
 from .http_utils import APIError
-from .pcap import open_capture
-from .removal import CaptureSelection
+from .core.pcap import open_capture
+from .storage.removal import CaptureSelection
 
 MAX_ARCHIVE_BYTES = 16 * 1024**2
 MAX_PAYLOAD_BYTES = MAX_ARCHIVE_BYTES - 128 * 1024

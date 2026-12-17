@@ -3,13 +3,7 @@ import subprocess
 
 import pytest
 
-from backend.pcap import (
-    block,
-    compress_capture,
-    interface_statistics,
-    open_capture,
-    truncate_capture,
-)
+from backend.core.pcap import block, compress_capture, interface_statistics, open_capture, truncate_capture
 from conftest import frame, write_pcap
 
 

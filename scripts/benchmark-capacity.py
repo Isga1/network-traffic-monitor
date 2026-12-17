@@ -16,8 +16,8 @@ from uuid import uuid4
 
 
 def seed(db, settings, batches=24, packets=400):
-    from backend.storage import StorageManager, StoragePolicy
-    from backend.storage_capacity import active_page_bytes
+    from backend.storage.storage import StorageManager, StoragePolicy
+    from backend.storage.capacity import active_page_bytes
 
     db.initialize()
     now = time.time() - 86400
@@ -83,7 +83,7 @@ def traffic(sink, rate, marker, done):
 
 
 def verify_files(db, settings, job, marker, sent):
-    from backend.pcap import blocks, open_capture
+    from backend.core.pcap import blocks, open_capture
 
     with db.read() as c:
         files = c.execute("""SELECT capture_id FROM monitor_segments
@@ -124,7 +124,7 @@ def verify_files(db, settings, job, marker, sent):
 
 
 def measure(client, app, sink, interface, options, report):
-    from backend.storage_capacity import active_page_bytes, ledger_bytes
+    from backend.storage.capacity import active_page_bytes, ledger_bytes
 
     db, storage = app.state.database, app.state.storage
     storage._balance("benchmark")
@@ -289,7 +289,7 @@ def main():
     import sqlite3  # Load after the optional Windows dbstat DLL.
     sys.path.insert(0, str(options.repo.resolve()))
     from fastapi.testclient import TestClient
-    from backend.capture import capture_interfaces
+    from backend.monitor.capture import capture_interfaces
     from backend.config import Settings
     from backend.main import create_app
 
@@ -314,7 +314,7 @@ def main():
         else:
             report = seed(app.state.database, settings, options.seed_batches, options.seed_packets)
             if options.compact_seed:
-                from backend.compact import migrate_copy
+                from backend.storage.compact import migrate_copy
                 with app.state.database.connect() as c:
                     report["migration"] = migrate_copy(c)
                     c.execute("UPDATE storage_policy SET configuration=json_set(configuration,'$.metadata_quota_bytes',?)",
@@ -339,7 +339,7 @@ def main():
                 report["cpu_s"] = time.process_time()
         # Persist capture evidence first. Audit the closed, disposable copy
         # separately from the application's 30 s HTTP read snapshots.
-        from backend.storage_capacity import table_bytes
+        from backend.storage.capacity import table_bytes
         options.output.with_suffix(".capture.json").write_text(json.dumps(report), encoding="utf-8")
         uri = app.state.database.path.as_uri() + "?mode=ro"
         with closing(sqlite3.connect(uri, uri=True)) as audit:

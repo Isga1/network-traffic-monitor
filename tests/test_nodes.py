@@ -12,13 +12,13 @@ from fastapi.testclient import TestClient
 
 from backend.config import Settings
 from backend.main import create_app
-from backend.link import decode_response, encode_response
+from backend.nodes.link import decode_response, encode_response
 from conftest import frame, import_file, write_pcap
 
 
 @pytest.fixture
 def network(tmp_path, tshark, monkeypatch):
-    monkeypatch.setattr("backend.capture.capture_interfaces", lambda _: [{"name": "test0", "index": 1, "description": "Test", "addresses": [], "loopback": True}])
+    monkeypatch.setattr("backend.monitor.capture.capture_interfaces", lambda _: [{"name": "test0", "index": 1, "description": "Test", "addresses": [], "loopback": True}])
     with ExitStack() as stack:
         token_a, token_b = "agent-a-" + "a" * 32, "agent-b-" + "b" * 32
         a = stack.enter_context(TestClient(create_app(Settings(data_dir=tmp_path / "a", tshark_path=tshark, mode="agent", agent_token=token_a))))

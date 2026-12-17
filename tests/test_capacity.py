@@ -7,13 +7,10 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from backend.db import Database
+from backend.storage.db import Database
 from backend.performance import Performance
-from backend.storage import StorageManager
-from backend.storage_capacity import (
-    CalibrationRequired, MetadataPressure, accounting, active_page_bytes, ledger_bytes,
-    confirm_publication, metadata_write, table_bytes, version,
-)
+from backend.storage.storage import StorageManager
+from backend.storage.capacity import CalibrationRequired, MetadataPressure, accounting, active_page_bytes, ledger_bytes, confirm_publication, metadata_write, table_bytes, version
 
 
 def fixture_store(settings):
@@ -135,7 +132,7 @@ def check_pages(db):
 
 
 def test_python310_authorizer_restored_after_denied_and_successful_write(settings, monkeypatch):
-    from backend import storage_capacity
+    from backend.storage import capacity as storage_capacity
 
     monkeypatch.setattr(storage_capacity, "_DEFAULT_AUTHORIZER", storage_capacity._normal_access)
     db, store = fixture_store(settings)
@@ -259,8 +256,8 @@ def test_restart_after_abrupt_exit_and_vacuum(settings):
     child = """
 import os, sys
 from pathlib import Path
-from backend.db import Database
-from backend.storage_capacity import metadata_write
+from backend.storage.db import Database
+from backend.storage.capacity import metadata_write
 db = Database(Path(sys.argv[1]))
 db.start_writer()
 with db.connect() as c:
@@ -437,8 +434,8 @@ def test_idle_conservative_upper_bound_does_not_evict_unexpired_metadata(setting
 
 @pytest.mark.parametrize("compact", [False, True])
 def test_cold_scan_catches_up_with_live_publications(settings, monkeypatch, compact):
-    from backend.compact import migrate_copy, delete_packets
-    from backend.storage_capacity import AGGREGATE_TABLES
+    from backend.storage.compact import migrate_copy, delete_packets
+    from backend.storage.capacity import AGGREGATE_TABLES
 
     db, store = fixture_store(settings)
     if not store.dbstat_available:
@@ -613,7 +610,7 @@ def test_layer_versions_throttle_scans_and_live_ledger_keeps_advancing(settings,
 
 
 def test_busy_snapshot_write_keeps_measured_values_without_rescanning(settings, monkeypatch):
-    from backend.storage_capacity import CapacitySample
+    from backend.storage.capacity import CapacitySample
 
     def busy(*_):
         raise sqlite3.OperationalError("database is locked")
@@ -639,7 +636,7 @@ def test_capacity_audit_resolves_compressed_path_inside_lease(settings, monkeypa
     from pathlib import Path
     import runpy
     import struct
-    from backend.pcap import block, compress_capture
+    from backend.core.pcap import block, compress_capture
 
     verify = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/benchmark-capacity.py"))["verify_files"]
     db, store = fixture_store(settings)
@@ -680,7 +677,7 @@ def test_capacity_audit_resolves_compressed_path_inside_lease(settings, monkeypa
 
 
 def test_soft_quota_returns_borrowed_flow_space_only_under_pressure(settings):
-    from backend.storage_capacity import CapacitySample
+    from backend.storage.capacity import CapacitySample
 
     db, store = fixture_store(settings)
     try:

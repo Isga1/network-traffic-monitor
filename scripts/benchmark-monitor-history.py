@@ -23,7 +23,7 @@ from fastapi.testclient import TestClient
 
 from backend.config import Settings
 from backend.main import create_app
-from backend.monitor import publish_segment
+from backend.monitor.monitor import publish_segment
 
 
 def seed(data_dir, sample, jobs, segments):

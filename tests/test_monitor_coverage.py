@@ -8,11 +8,11 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
-from backend.capture import capture_interfaces
+from backend.monitor.capture import capture_interfaces
 from backend.config import Settings
-from backend.db import Database, SCHEMA
+from backend.storage.db import Database, SCHEMA
 from backend.main import create_app
-from backend.monitor_coverage import CoverageRecorder, traffic_window
+from backend.monitor.coverage import CoverageRecorder, traffic_window
 
 
 def task(client, base):
@@ -278,7 +278,7 @@ def test_file_lifecycle_is_persistent_even_without_any_packet(
     first = root / (prefix + "_00001_20261211000000.pcapng")
     first.write_bytes(b"empty capture")
     monkeypatch.setattr(
-        "backend.monitor_coverage.birthtime", lambda p: base if p == first else base + 2
+        "backend.monitor.coverage.birthtime", lambda p: base if p == first else base + 2
     )
     recorder = CoverageRecorder(db, job, root, prefix, str(epoch), base - 1)
     recorder.poll()
@@ -321,7 +321,7 @@ def test_unclean_restart_does_not_certify_unclosed_empty_file(client, monkeypatc
     epoch = uuid4()
     prefix = "segment_" + epoch.hex
     (root / (prefix + "_00001_20261211000000.pcapng")).write_bytes(b"empty")
-    monkeypatch.setattr("backend.monitor_coverage.birthtime", lambda _: base)
+    monkeypatch.setattr("backend.monitor.coverage.birthtime", lambda _: base)
     recorder = CoverageRecorder(db, job, root, prefix, str(epoch), base - 1)
     recorder.poll()
     db.recover_interrupted()
@@ -349,7 +349,7 @@ def test_missing_native_file_birth_time_never_certifies_idle_coverage(
     prefix = "segment_" + epoch.hex
     path = root / (prefix + "_00001_20261211000000.pcapng")
     path.write_bytes(b"empty")
-    monkeypatch.setattr("backend.monitor_coverage.birthtime", lambda _: None)
+    monkeypatch.setattr("backend.monitor.coverage.birthtime", lambda _: None)
     recorder = CoverageRecorder(db, job, root, prefix, str(epoch), base)
     recorder.poll()
     recorder.closed(path)
@@ -489,7 +489,7 @@ def test_native_idle_rotation_and_pause_resume_share_workspace_curve(tmp_path, t
 def test_contended_heartbeat_is_bounded_and_never_advances_unwritten_coverage(client):
     import sqlite3
     from contextlib import closing
-    from backend.monitor_coverage import CoverageBusy
+    from backend.monitor.coverage import CoverageBusy
 
     base = time.time() - 20
     db, job = task(client, base)

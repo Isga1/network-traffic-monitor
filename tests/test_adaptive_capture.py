@@ -7,9 +7,9 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
-from backend.adaptive_capture import AdaptiveCapture
+from backend.monitor.adaptive_capture import AdaptiveCapture
 from backend.config import Settings
-from backend.interface_counters import linux_counters
+from backend.monitor.counters import linux_counters
 from backend.main import create_app
 from conftest import frame, write_pcap
 from test_monitor_coverage import run, segment, task
@@ -153,7 +153,7 @@ def test_mixed_capture_modes_share_only_packet_aggregates(client):
     summary_id = segment(db, job, epoch, start + 30, start + 60, [(start + 35, "inbound", 3, 265)])
     with db.connect() as c:
         c.execute("UPDATE monitor_segments SET analysis_mode='lite' WHERE id=?", (summary_id,))
-    from backend.monitor_coverage import traffic_window
+    from backend.monitor.coverage import traffic_window
     point, = traffic_window(db, job, interval=60)["items"]
     assert point["packet_count"] == 5 and point["byte_count"] == 375
     assert set(point["capture_modes"]) == {"detail", "lite"}
@@ -172,7 +172,7 @@ def test_busy_summary_keeps_raw_for_idempotent_replay(agent, monkeypatch):
         c.execute("UPDATE monitor_jobs SET adaptive_summary=1,analysis_mode='summary' WHERE id=?", (job,))
     control = {"adaptive": monitor._adaptive_state(monitor.get(job)), "reason": None,
                "stop": threading.Event(), "done": threading.Event()}
-    from backend import monitor_summary
+    from backend.monitor import summary as monitor_summary
 
     def busy_writer(*args):
         raise sqlite3.OperationalError("database is locked")

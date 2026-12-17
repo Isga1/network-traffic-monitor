@@ -5,9 +5,9 @@ import sqlite3
 import pytest
 from fastapi.testclient import TestClient
 
-from backend.compact import migrate_copy
+from backend.storage.compact import migrate_copy
 from backend.main import create_app
-from backend.storage_capacity import table_bytes, ledger_bytes
+from backend.storage.capacity import table_bytes, ledger_bytes
 from conftest import import_file
 from test_workspace import session
 
@@ -60,8 +60,8 @@ def test_compact_migration_and_restart(settings, tmp_path, baseline):
 
 
 def test_compact_bounded_dictionary_keeps_literal_addresses_and_non_ip(tmp_path):
-    from backend.compact import add_codes, create, encode, FIELDS
-    from backend.db import SCHEMA
+    from backend.storage.compact import add_codes, create, encode, FIELDS
+    from backend.storage.db import SCHEMA
 
     with closing(sqlite3.connect(tmp_path / "fields.db")) as c:
         c.executescript(SCHEMA)
@@ -90,8 +90,8 @@ def test_compact_bounded_dictionary_keeps_literal_addresses_and_non_ip(tmp_path)
 @pytest.mark.parametrize("rotation", ["size", "duration"])
 def test_compact_live_rotation(tmp_path, tshark, rotation):
     import test_monitor
-    from backend.db import Database
-    from backend.storage import StoragePolicy
+    from backend.storage.db import Database
+    from backend.storage.storage import StoragePolicy
 
     db = Database(tmp_path / "native" / "monitor.sqlite3")
     db.initialize()
@@ -118,8 +118,8 @@ def test_compact_live_rotation(tmp_path, tshark, rotation):
 @pytest.mark.parametrize("extra_commit", [False, True])
 def test_offline_migration_handoff_is_single_use(settings, tmp_path, extra_commit):
     from pathlib import Path
-    from backend.db import Database
-    from backend.storage import StorageManager
+    from backend.storage.db import Database
+    from backend.storage.storage import StorageManager
 
     backup = tmp_path / "backup.sqlite3"
     source = Database(backup)
@@ -162,7 +162,7 @@ def test_offline_migration_handoff_is_single_use(settings, tmp_path, extra_commi
 
 @pytest.mark.parametrize("existing", [False, True])
 def test_managed_schema_creates_compact_only_for_empty_database(settings, baseline, existing):
-    from backend.db import Database
+    from backend.storage.db import Database
     database = Database(settings.data_dir / "monitor.sqlite3")
     if existing:
         database.initialize()

@@ -395,7 +395,7 @@ def test_conversion_recovery_after_reader_releases(client, baseline):
 
 
 def test_anomaly_window_future_segment_and_fixed_protection_horizon(client, tmp_path):
-    from backend.storage import protect_alerts
+    from backend.storage.storage import protect_alerts
 
     db = client.app.state.database
     monitor_id = "window-test"

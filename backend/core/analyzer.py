@@ -121,7 +121,7 @@ def capture_input(path, command):
     if path.suffix != ".zst" or os.environ.get("MONITOR_STREAM_ZSTD") != "1":
         yield None
         return
-    from ..pcap import open_capture
+    from .pcap import open_capture
 
     command[command.index("-r") + 1] = "-"
     read_fd, write_fd = os.pipe()
@@ -167,7 +167,7 @@ def analyze_capture(path: Path, executable: str, local_ips: set[str], timeout: f
         command.extend(["-c", str(only_frame), "-Y", f"frame.number == {only_frame}"])
     fields = SUMMARY_FIELDS if fields_only else FIELDS
     if feature_sink and not fields_only:
-        from ..detection_features import HTTP_FIELDS
+        from ..detection.features import HTTP_FIELDS
         fields += HTTP_FIELDS
 
     def emit(packet, frame):

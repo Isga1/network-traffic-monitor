@@ -10,8 +10,8 @@ from contextlib import closing
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from backend.compact import migrate_copy
-from backend.storage_capacity import offline_counter
+from backend.storage.compact import migrate_copy
+from backend.storage.capacity import offline_counter
 
 
 def build(source, output):

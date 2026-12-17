@@ -3,8 +3,8 @@ from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
-from backend.detection_logic import tcp_attempts
-from backend.monitor import publish_segment
+from backend.detection.logic import tcp_attempts
+from backend.monitor.monitor import publish_segment
 from backend.main import create_app
 from conftest import frame, import_file, write_pcap
 

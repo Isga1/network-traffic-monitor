@@ -3,7 +3,7 @@
 import struct
 import time
 
-from .pcap import PCAP_ENDIAN, PrefixReader, block, blocks, exact
+from .core.pcap import PCAP_ENDIAN, PrefixReader, block, blocks, exact
 
 
 class ExportLimit(ValueError):

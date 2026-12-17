@@ -4,10 +4,10 @@ import time
 from contextlib import contextmanager
 from uuid import uuid4
 
-from backend.monitor import publish_segment
-from backend.ip_analysis import IPQuery, aggregate_ips
-from backend.monitor_stats import Window
-from backend.workspace import MonitorScope
+from backend.monitor.monitor import publish_segment
+from backend.analysis.ip import IPQuery, aggregate_ips
+from backend.monitor.stats import Window
+from backend.analysis.workspace import MonitorScope
 from conftest import frame, import_file, write_pcap
 
 

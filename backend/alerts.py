@@ -6,7 +6,7 @@ from fastapi import APIRouter, Query
 from pydantic import BaseModel, ConfigDict, Field
 
 from .http_utils import APIError, utc
-from .packet_api import packet_boundary
+from .packets.api import packet_boundary
 
 
 class RuleBody(BaseModel):
@@ -137,7 +137,7 @@ def create_alert_router(database, completed_capture):
                 connection.execute("UPDATE captures SET analysis_threshold_status='available' WHERE id=?", (capture_id,))
             result=evaluate_capture(connection, capture_id)
             if hasattr(database,'storage'):
-                from .storage import protect_alerts
+                from .storage.storage import protect_alerts
                 protect_alerts(connection,capture_id,database.storage.policy().full_hours)
             return result
 

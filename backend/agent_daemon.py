@@ -18,7 +18,7 @@ from . import BUILD_ID, VERSION
 from .client_http import challenge_message, tls_context, user_agent
 from .config import Settings
 from .http_utils import APIError
-from .link import RPCPeer, allowed, MAX_BODY
+from .nodes.link import RPCPeer, allowed, MAX_BODY
 
 
 logger = logging.getLogger(__name__)
