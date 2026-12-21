@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from "vue";
 import App from "../../App.vue";
+import GlassBackground from "./GlassBackground.vue";
+import { useThemeStore } from "../../stores/theme";
 import { APIError, checkCloudflareChallenge } from "../../api/index";
+useThemeStore();
 const ready = ref(false),
   configured = ref(false),
   required = ref(false),
@@ -72,6 +75,7 @@ onUnmounted(() =>
 <template>
   <App v-if="ready && !required" :authenticated="configured" @logout="logout" />
   <main v-else class="login-screen">
+    <GlassBackground />
     <form class="login-card panel" @submit.prevent="login">
       <h1>流量观测台</h1>
       <p>登录管理工作空间</p>

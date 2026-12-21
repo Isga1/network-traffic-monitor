@@ -14,6 +14,7 @@ import { CanvasRenderer } from "echarts/renderers";
 import { LabelLayout } from "echarts/features";
 import Icon from "../common/AppIcon.vue";
 import { bytes, number, type InsightCount } from "../../api/index";
+import { useThemeStore } from "@/stores/theme";
 echarts.use([
   BarChart,
   PieChart,
@@ -37,6 +38,7 @@ const props = defineProps<{
   preserveState?: boolean;
 }>();
 defineEmits<{ exportData: [] }>();
+const theme = useThemeStore();
 const plot = ref<HTMLElement | null>(null),
   disabled = ref<string[]>([]),
   zoom = ref(1),
@@ -116,8 +118,8 @@ async function render() {
       subtext: props.context,
       left: 12,
       top: 8,
-      textStyle: { fontSize: 13, color: "#355a49" },
-      subtextStyle: { fontSize: 10 },
+      textStyle: { fontSize: 13, color: theme.isDark ? "#e2e8f0" : "#1e3a31" },
+      subtextStyle: { fontSize: 10, color: theme.isDark ? "#94a3b8" : "#64748b" },
     },
     legend: { show: false, data: names, selected },
     tooltip: {
@@ -136,7 +138,7 @@ async function render() {
             radius: ["22%", "66%"],
             center: ["50%", "57%"],
             avoidLabelOverlap: true,
-            label: { formatter: "{b}: {d}%", fontSize: 10 },
+            label: { formatter: "{b}: {d}%", fontSize: 10, color: theme.isDark ? "#cbd5e1" : "#334155" },
             data: props.rows.map((row) => ({
               name: label(row.name),
               value: row[column.value],
@@ -162,13 +164,14 @@ async function render() {
         xAxis: {
           type: "value",
           name: props.metric === "packets" ? "包" : "B",
-          axisLabel: { fontSize: 9 },
+          axisLabel: { fontSize: 9, color: theme.isDark ? "#94a3b8" : "#475569" },
+          splitLine: { lineStyle: { color: theme.isDark ? "rgba(255,255,255,0.08)" : "rgba(15,23,42,0.08)" } },
         },
         yAxis: {
           type: "category",
           inverse: true,
           data: names,
-          axisLabel: { fontSize: 10, width: 130, overflow: "truncate" },
+          axisLabel: { fontSize: 10, width: 130, overflow: "truncate", color: theme.isDark ? "#cbd5e1" : "#334155" },
         },
         dataZoom: [
           {
@@ -245,6 +248,7 @@ watch(
     props.metric,
     props.verticalScroll,
     disabled.value,
+    theme.isDark,
   ],
   () => void render(),
 );

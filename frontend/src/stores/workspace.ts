@@ -45,18 +45,66 @@ const route = useRoute();
 
 const router = useRouter();
 
-const routeView = ref<ViewName>((route.name as ViewName) || "analysis");
+const routeView = ref<ViewName>((route.name as ViewName) || "home");
+function resolveRouteTarget(value: ViewName) {
+  switch (value) {
+    case "nodes":
+      return { name: "admin-nodes" };
+    case "rules":
+      return { name: "admin-rules" };
+    case "storage":
+      return { name: "admin-storage" };
+    case "tasks":
+      return { name: "admin-tasks" };
+    case "history":
+      if (route.name === "node-detail") {
+        return { name: "node-detail", params: route.params, query: { tab: "history" } };
+      }
+      return { name: "admin-history" };
+    case "analysis":
+      return {
+        name: "node-detail",
+        params: { id: sourceNodeId.value || "local" },
+        query: { tab: "analysis" },
+      };
+    case "monitor":
+      return {
+        name: "node-detail",
+        params: { id: monitorNodeId.value || sourceNodeId.value || "local" },
+        query: { tab: "monitor" },
+      };
+    default:
+      return { name: value };
+  }
+}
+const isAnalysisActive = computed(
+  () =>
+    routeView.value === "analysis" ||
+    (route.name === "node-detail" && route.query.tab === "analysis"),
+);
+const isHistoryActive = computed(
+  () =>
+    routeView.value === "history" ||
+    routeView.value === "admin-history" ||
+    (route.name === "node-detail" && route.query.tab === "history"),
+);
 const view = computed<ViewName>({
   get: () => routeView.value,
   set: (value) => {
     routeView.value = value;
-    if (route.name !== value) void router.push({ name: value });
+    const target = resolveRouteTarget(value);
+    if (
+      route.name !== target.name ||
+      ("query" in target && JSON.stringify(route.query) !== JSON.stringify(target.query))
+    ) {
+      void router.push(target);
+    }
   },
 });
 function navigate(name: ViewName) {
   if (view.value === name) {
-    if (name === "history") void run(() => loadHistory());
-    else if (name === "tasks") void run(() => loadJobs());
+    if (name === "history" || name === "admin-history") void run(() => loadHistory());
+    else if (name === "tasks" || name === "admin-tasks") void run(() => loadJobs());
     return;
   }
   view.value = name;
@@ -137,6 +185,14 @@ const apiPrefix = computed(() =>
 const pageTitle = computed(
   () =>
     ({
+      home: "节点总览",
+      "node-detail": "节点详情",
+      "admin-nodes": "节点管理",
+      "admin-rules": "告警规则",
+      "admin-storage": "存储策略",
+      "admin-tasks": "导入任务",
+      "admin-history": "历史批次",
+      "admin-appearance": "主题与外观",
       analysis: sourceNodeId.value ? "节点流量分析" : "离线流量分析",
       history: "历史批次",
       tasks: "导入任务",
@@ -144,12 +200,20 @@ const pageTitle = computed(
       rules: "告警规则",
       monitor: "持续监控",
       storage: "存储策略",
-    })[view.value],
+    })[view.value] || "流量观测台",
 );
 
 const pageDescription = computed(
   () =>
     ({
+      home: "点击节点卡片查看实时状态、持续监控与深度流量分析。",
+      "node-detail": "节点运行环境、持续监控与深度流量分析。",
+      "admin-nodes": "连接采集节点，统一管理网络观测。",
+      "admin-rules": "用明确的阈值，定位流量变化。",
+      "admin-storage": "查看容量、保留目标和磁盘水位。",
+      "admin-tasks": "追踪本地文件导入进度，查看解析结果。",
+      "admin-history": "回看每次采集，随时继续分析。",
+      "admin-appearance": "自定义亮色/暗夜主题与毛玻璃质感。",
       analysis: "从每一个数据包，读懂网络的运行轨迹。",
       history: "回看每次采集，随时继续分析。",
       tasks: "追踪本地文件导入进度，查看解析结果。",
@@ -157,7 +221,7 @@ const pageDescription = computed(
       rules: "用明确的阈值，定位流量变化。",
       monitor: "连续观察节点流量，追踪分段、延迟与采集缺口。",
       storage: "查看容量、保留目标和磁盘水位。",
-    })[view.value],
+    })[view.value] || "",
 );
 
 const scoped = (path: string, nodeId = sourceNodeId.value) =>
@@ -201,7 +265,7 @@ async function switchSource(nodeId: string) {
   loading.value = true;
   captureLoading.value = false;
   error.value = "";
-  if (["rules", "nodes", "monitor", "storage"].includes(previousView)) {
+  if (["home", "rules", "nodes", "monitor", "storage", "admin-nodes", "admin-rules", "admin-storage", "admin-appearance"].includes(previousView) || (previousView === "node-detail" && !isAnalysisActive.value && !isHistoryActive.value)) {
     loading.value = false;
     return;
   }
@@ -214,7 +278,7 @@ async function switchSource(nodeId: string) {
       view.value !== previousView
     )
       return;
-    if (previousView === "history") return;
+    if (isHistoryActive.value) return;
     if (history.value.items[0])
       await selectCapture(history.value.items[0].capture_id, nodeId);
   } catch (reason) {
@@ -511,7 +575,7 @@ async function refreshScope(reason: "manual" | "automatic" | "window" | "selecti
   const id = selectedId.value,
     node = sourceNodeId.value;
   const current = () => !signal.aborted && generation === scopeRequest && id === selectedId.value &&
-    node === sourceNodeId.value && view.value === "analysis";
+    node === sourceNodeId.value && isAnalysisActive.value;
   try {
     if (automatic && capture.value?.data_version !== undefined) {
       const version = await request<{ data_version: number; status: string }>(
@@ -1139,7 +1203,7 @@ async function refresh() {
     if (
       !selectedId.value &&
       history.value.items[0] &&
-      view.value === "analysis"
+      isAnalysisActive.value
     )
       await selectCapture(history.value.items[0].capture_id);
   });
@@ -1184,6 +1248,7 @@ async function pollJobs() {
     if (newResult) await loadHistory();
     if (
       view.value === "tasks" ||
+      view.value === "admin-tasks" ||
       jobs.value.items.some((job) =>
         ["queued", "analyzing"].includes(job.status),
       )
@@ -1220,10 +1285,10 @@ function dispose() {
 watch(
   () => route.name,
   (name) => {
-    const current = (name as ViewName) || "analysis";
+    const current = (name as ViewName) || "home";
     routeView.value = current;
-    if (current === "history") void run(() => loadHistory());
-    else if (current === "tasks") void run(() => loadJobs());
+    if (current === "history" || current === "admin-history") void run(() => loadHistory());
+    else if (current === "tasks" || current === "admin-tasks") void run(() => loadJobs());
     else if (current === "monitor") {
       restoreMonitorNode();
       void loadNodes().catch(() => {});

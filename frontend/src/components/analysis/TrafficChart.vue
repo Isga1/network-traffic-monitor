@@ -365,7 +365,7 @@ function keyboard(event: KeyboardEvent) {
           :x2="right"
           :y1="top + (tick / 4) * (bottom - top)"
           :y2="top + (tick / 4) * (bottom - top)"
-          stroke="#e9eeec"
+          class="chart-grid-line"
           stroke-dasharray="4 5"
         />
         <text
@@ -457,7 +457,7 @@ function keyboard(event: KeyboardEvent) {
           :cx="x(hovered)"
           :cy="y(values[hovered] || 0)"
           r="4"
-          fill="white"
+          class="hover-marker"
           stroke="#188665"
           stroke-width="2"
         />
@@ -509,20 +509,29 @@ function keyboard(event: KeyboardEvent) {
 .brush-chart {
   --cursor-color: var(--green, #167c61);
   --cursor-surface: #fff;
+  --grid-stroke: rgba(148, 163, 184, 0.28);
   --shade: rgb(63 86 93 / 17%);
   --rail: rgb(103 131 132 / 13%);
   --selected-rail: rgb(22 124 97 / 13%);
   user-select: none;
   touch-action: none;
 }
-@media (prefers-color-scheme: dark) {
-  .brush-chart {
-    --cursor-color: #299b80;
-    --cursor-surface: #132e28;
-    --shade: rgb(104 128 148 / 28%);
-    --rail: rgb(117 147 161 / 20%);
-    --selected-rail: rgb(70 189 160 / 18%);
-  }
+:global(.dark) .brush-chart {
+  --cursor-color: #34d399;
+  --cursor-surface: #0f172a;
+  --grid-stroke: rgba(255, 255, 255, 0.12);
+  --shade: rgb(104 128 148 / 28%);
+  --rail: rgb(117 147 161 / 20%);
+  --selected-rail: rgb(70 189 160 / 18%);
+}
+.chart-grid-line {
+  stroke: var(--grid-stroke);
+}
+.hover-marker {
+  fill: var(--cursor-surface);
+}
+:global(.dark) .axis-label {
+  fill: #94a3b8;
 }
 .brush-chart:focus,
 .brush-rail:focus,
