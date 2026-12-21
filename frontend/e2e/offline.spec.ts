@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 test("上传、解析、曲线、筛选、分页、历史和窄屏布局", async ({ page }) => {
   const consoleErrors: string[] = [];
   page.on("pageerror", (error) => consoleErrors.push(error.message));
-  await page.goto("/");
+  await page.goto("/admin/analysis");
   await expect(
     page.getByRole("heading", { name: "离线流量分析" }),
   ).toBeVisible();
@@ -85,7 +85,7 @@ test("上传、解析、曲线、筛选、分页、历史和窄屏布局", async
 });
 
 test("离线摘要显示留存层级并可从原包回源", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/admin/analysis");
   await page.getByRole("button", { name: "导入抓包文件", exact: true }).click();
   const modal = page.getByRole("dialog");
   await modal.locator("input[type=file]").setInputFiles(
@@ -107,7 +107,7 @@ test("离线摘要显示留存层级并可从原包回源", async ({ page }) => 
 
 
 test("摘要批次可以回测 Web 预设并应用独立节点策略", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/admin/analysis");
   await page.getByRole("button", { name: "导入抓包文件", exact: true }).click();
   const modal = page.getByRole("dialog");
   await modal.locator("input[type=file]").setInputFiles(

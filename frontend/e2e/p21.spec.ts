@@ -3,7 +3,7 @@ import { expect, test } from "@playwright/test";
 test("P2.1 存储策略保存、有界校验与窄屏布局", async ({ page }) => {
   const original = await (await page.request.get("/api/v1/storage")).json();
   try {
-    await page.goto("/");
+    await page.goto("/admin/analysis");
     await page.getByRole("button", { name: "存储策略", exact: true }).click();
     await expect(
       page.getByRole("heading", { name: "存储策略", exact: true, level: 1 }),
@@ -195,7 +195,7 @@ test("P2.1 实时累计、暂停恢复及节点切换隔离", async ({ page }) =
       json: { items: [], total: 0, limit: 20, offset: 0 },
     });
   });
-  await page.goto("/");
+  await page.goto("/admin/analysis");
   await page.getByRole("button", { name: "持续监控", exact: true }).click();
   await page.getByLabel("数据来源", { exact: true }).selectOption(a);
   const ipMode = page.getByLabel("本机 IP 模式", { exact: true });
@@ -251,7 +251,7 @@ test("P2.1 实时累计、暂停恢复及节点切换隔离", async ({ page }) =
 });
 
 test("P2.1.1 一键安装命令可生成和隐藏", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/admin/analysis");
   await page.getByRole("button", { name: "节点管理", exact: true }).click();
   await page.getByLabel("安装节点名称", { exact: true }).fill("浏览器安装验收");
   await page

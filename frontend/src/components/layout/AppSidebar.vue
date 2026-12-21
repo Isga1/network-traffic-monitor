@@ -1,30 +1,27 @@
 <script setup lang="ts">
 import { storeToRefs } from "pinia";
+import { BellRing, HardDrive } from "@lucide/vue";
 import { useWorkspaceStore } from "@/stores/workspace";
-const store = useWorkspaceStore();
-const {
-  view, analysisTab, ipOpened, ipDrill, ipDrillSide, eventDrill, addressEditor, nodes, sourceNodeId, monitorNodeId, captureNodes, monitorPrefix, sourceName, apiPrefix, pageTitle, pageDescription, packetFlowId, recentCaptures, removalTarget, removalNotice, historySelection, historyReport, historySelectionError, historyExportBusy, health, connectionError, error, history, selectableHistory, historyPageSelected, fullHistoryPage, jobs, capture, selectedId, analysisKind, scopeTick, rangeRevision, windowPreset, autoRefresh, monitorQueryBase, analysisRange, scopeRefreshState, scopeError, fixedHistory, chartRange, brushing, chartSelection, loading, captureLoading, flowLoading, trafficLoading, flows, flowSize, historySize, flowSort, historySort, traffic, unfilteredFlowCount, filters, appliedFilters, range, appliedRange, trafficDirection, metric, showUpload, uploadBusy, uploadError, uploadEntries, uploadOptions, uploadReady, fileInput, sourceLabel, localIps, offlineMode, reclaimMetadata, dragging, currentJob, modal, pending, activeFilters, duration, peak, visiblePackets, shownFlowCount, trafficGrainOverride, trafficInterval,
-} = storeToRefs(store);
-const {
-  navigate, recentMonitorNodes, chooseMonitorNode, restoreMonitorNode, openContinuous, scoped, historyVersion, sourceGeneration, nodeRegistryVersion, loadNodes, updateNodes, switchSource, openAnalysis, openRemoteCapture, openIps, drillIp, showEvidence, returnEvents, addressSaved, showPackets, historySelectionVersion, openRemoval, afterRemoval, selectHistory, checkHistory, exportHistory, monitorStates, analysisRoot, updateWindow, scopeRequest, scopeDataVersion, scopeController, flowController, trafficController, cancelAnalysis, monitorSummary, refreshScope, openMonitor, previousFocus, polling, disposed, summaryVersion, flowVersion, trafficVersion, timezone, message, loadHistory, loadJobs, run, timeParams, rangeKey, loadedFlowRange, loadedFlowTick, loadFlows, loadTraffic, selectCapture, applyFilters, resetFilters, applyRange, commitSelection, selectTimeline, pinViewport, interactTimeline, changePreset, resumeLive, sortFlows, sortHistory, chooseFiles, fileChange, dropFile, openUpload, closeUpload, trapFocus, upload, retryUpload, openImport, refresh, pollJobs, initialize, dispose, APIError, request, query, querySignal, importRequestId, number, bytes, date, directions, states, offlineLevel, offlineReason, localIpReason, unknownDirection, checkedPage, nextSort, usePageSize, batchStates, captureSelectionLimit, exportArchive,
-} = store;
-
 import Icon from "@/components/common/AppIcon.vue";
+
+const store = useWorkspaceStore();
+const { view, history, pending, sourceNodeId, recentCaptures, selectedId, health } = storeToRefs(store);
+const { navigate, openContinuous, run, loadHistory, selectCapture, date } = store;
 const appVersion = __MONITOR_VERSION__;
 </script>
 
 <template>
-<aside class="sidebar">
-      <a class="brand" href="#" @click.prevent="openAnalysis"
-        ><span class="brand-mark"><Icon name="pulse" :size="25" /></span
-        ><span>流量观测台<small>NETWORK OBSERVATORY</small></span></a
-      >
-      <div class="workspace-label">工作空间 <span>本地</span></div>
+  <aside class="sidebar">
+      <RouterLink class="brand" to="/" aria-label="流量观测台首页">
+        <span class="brand-mark"><Icon name="pulse" :size="25" /></span>
+        <span>流量观测台</span>
+      </RouterLink>
+      <div class="workspace-label">数据工作区</div>
       <nav class="primary-nav" aria-label="主导航">
         <button
           aria-label="流量分析"
           :class="{ active: view === 'analysis' }"
-          @click="navigate('analysis')"
+          @click="store.openAnalysis()"
         >
           <Icon name="dashboard" />流量分析<Icon
             class="nav-arrow"
@@ -51,6 +48,7 @@ const appVersion = __MONITOR_VERSION__;
             class="status-dot"
           />
         </button>
+        <div class="workspace-label">后台配置</div>
         <button
           aria-label="节点管理"
           :class="{ active: view === 'nodes' }"
@@ -63,7 +61,7 @@ const appVersion = __MONITOR_VERSION__;
           :class="{ active: view === 'rules' }"
           @click="navigate('rules')"
         >
-          <Icon name="filter" />告警规则
+          <BellRing :size="20" />告警规则
         </button>
         <button
           aria-label="持续监控"
@@ -77,7 +75,7 @@ const appVersion = __MONITOR_VERSION__;
           :class="{ active: view === 'storage' }"
           @click="navigate('storage')"
         >
-          <Icon name="tasks" />存储策略
+          <HardDrive :size="20" />存储策略
         </button>
       </nav>
       <div class="sidebar-section">

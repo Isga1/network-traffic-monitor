@@ -3,22 +3,22 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #93afa0;
-  background: #f7faf8;
+  color: var(--muted);
+  background: var(--soft);
   touch-action: none;
   user-select: none;
 }
 .resize-handle:hover,
 .resize-handle:focus-visible {
-  background: #dceee3;
-  color: #267a57;
+  background: var(--selected);
+  color: var(--green);
   outline: 2px solid #77b699;
   outline-offset: -2px;
 }
 .resize-y {
   height: 12px;
   cursor: row-resize;
-  border-top: 1px solid #eaf0eb;
+  border-top: 1px solid var(--line);
 }
 .resize-x {
   width: 10px;
@@ -55,8 +55,8 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 11px;
-  color: #6d8778;
+  font-size: 12px;
+  color: var(--secondary);
 }
 .insight-options select {
   min-width: 110px;
@@ -82,8 +82,8 @@
   flex-wrap: wrap;
   align-items: center;
   width: 100%;
-  color: #8da294;
-  font-size: 10px;
+  color: var(--muted);
+  font-size: 12px;
 }
 .insight-time label {
   display: flex;
@@ -94,9 +94,9 @@
   max-width: 190px;
 }
 .insight-help {
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.9;
-  color: #7c9585;
+  color: var(--muted);
   margin: 12px 2px;
 }
 .insights-controls .insight-help {
@@ -105,9 +105,9 @@
 }
 .insight-summary {
   padding: 14px 18px;
-  border: 1px solid #d6e9dc;
-  background: #edf7f0;
-  color: #347658;
+  border: 1px solid var(--line);
+  background: var(--selected);
+  color: var(--green);
   border-radius: 7px;
   font-size: 12px;
   margin: 16px 0;
@@ -134,8 +134,8 @@
   flex-wrap: wrap;
   gap: 6px;
   padding: 0 18px 9px;
-  color: #6d8a78;
-  font-size: 10px;
+  color: var(--secondary);
+  font-size: 12px;
 }
 .chart-actions .button {
   padding: 3px 9px;
@@ -168,10 +168,10 @@
   display: flex;
   align-items: center;
   gap: 7px;
-  border: 1px solid #e2ebe5;
+  border: 1px solid var(--line);
   border-radius: 5px;
   padding: 5px 8px;
-  font-size: 10px;
+  font-size: 12px;
   overflow-wrap: anywhere;
 }
 .chart-legend i {
@@ -181,17 +181,17 @@
   border-radius: 2px;
 }
 .chart-legend small {
-  font-size: 9px;
-  color: #91a598;
+  font-size: 11px;
+  color: var(--muted);
 }
 .chart-legend .muted {
   opacity: 0.4;
   text-decoration: line-through;
 }
 .insight-values {
-  border-top: 1px solid #e9eeeb;
-  font-size: 11px;
-  color: #6f8878;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--secondary);
 }
 .insight-values summary {
   padding: 12px 18px;
@@ -220,8 +220,8 @@ select {
 }
 input:disabled,
 select:disabled {
-  background-color: #f2f5f3;
-  color: #809388;
+  background-color: var(--soft);
+  color: var(--muted);
   cursor: not-allowed;
 }
 button:not(:disabled):focus-visible,
@@ -299,8 +299,8 @@ select {
 .byte-candidates {
   border-top: 1px solid var(--line);
   padding: 12px 18px;
-  font-size: 11px;
-  color: #567465;
+  font-size: 12px;
+  color: var(--secondary);
 }
 .byte-candidates strong {
   display: block;
@@ -314,7 +314,7 @@ select {
   overflow: auto;
 }
 .candidate-list .button {
-  font-size: 10px;
+  font-size: 12px;
 }
 .history-actions {
   display: flex;
@@ -323,10 +323,10 @@ select {
   margin-top: 5px;
 }
 .history-actions .text-button {
-  font-size: 10px;
+  font-size: 12px;
 }
 .danger-text {
-  color: #a04a40;
+  color: var(--danger);
 }
 .button.danger {
   background: #a84e42;
@@ -334,11 +334,11 @@ select {
   color: white;
 }
 .removal-dialog {
-  border: 1px solid #dfe7e2;
+  border: 1px solid var(--line);
   border-radius: 12px;
   width: min(520px, calc(100vw - 32px));
   padding: 0;
-  color: #304c40;
+  color: var(--ink);
   box-shadow: 0 12px 65px #173c342b;
 }
 .removal-dialog::backdrop {
@@ -361,13 +361,13 @@ select {
 }
 .removal-body code {
   display: block;
-  color: #809488;
-  font-size: 10px;
+  color: var(--muted);
+  font-size: 12px;
   margin-bottom: 14px;
 }
 .removal-body .muted {
-  color: #7a8e81;
-  font-size: 11px;
+  color: var(--muted);
+  font-size: 12px;
 }
 .dialog-actions {
   border-top: 1px solid var(--line);
@@ -378,8 +378,8 @@ select {
 }
 .notice.success {
   margin: 12px 22px;
-  background: #eaf6ef;
-  color: #277558;
+  background: var(--selected);
+  color: var(--green);
 }
 @media (min-width: 1100px) {
   .packet-inspector-grid {
@@ -436,7 +436,7 @@ select {
     margin: 0;
   }
   .insight-options label {
-    font-size: 10px;
+    font-size: 12px;
   }
   .analysis-tabs {
     gap: 14px;

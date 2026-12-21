@@ -27,7 +27,7 @@ test("规则编辑器预览、重排、停用和恢复默认", async ({ page }) 
   expect((await page.request.put(path, { data: { revision: existing.revision, rules: [] } })).ok()).toBeTruthy();
   try {
     await importSample(page, "P225 coloring.pcap");
-    await page.goto("/");
+    await page.goto("/admin/analysis");
     await page.getByRole("tab", { name: /数据包浏览/ }).click();
     const row = page.locator(".packet-table tbody tr").first();
     await expect(row).toHaveAttribute("data-color-rule", "TCP SYN");
@@ -77,7 +77,7 @@ test("本地地理信息在会话、IP 聚合与包列表显示同一来源", as
   const address = packets.items[0].address_geo["8.8.8.8"];
   expect(address.kind).toBe("public");
   const label = `${address.country_code} · AS${address.asn}`;
-  await page.goto("/");
+  await page.goto("/admin/analysis");
   const flow = page.locator(".flows-panel");
   await expect(flow.locator(".ip-geo").filter({ hasText: label })).toBeVisible();
   await expect(flow.getByText("私有地址", { exact: true })).toBeVisible();

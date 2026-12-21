@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from "vue";
-import App from "../../App.vue";
+import ThemeButton from "./ThemeButton.vue";
 import { APIError, checkCloudflareChallenge } from "../../api/index";
 const ready = ref(false),
   configured = ref(false),
@@ -70,11 +70,13 @@ onUnmounted(() =>
 );
 </script>
 <template>
-  <App v-if="ready && !required" :authenticated="configured" @logout="logout" />
+  <RouterView v-if="ready && !required" :authenticated="configured" @logout="logout" />
   <main v-else class="login-screen">
-    <form class="login-card panel" @submit.prevent="login">
+    <ThemeButton />
+    <span v-if="!required && !error" class="spinner" role="status" aria-label="正在连接面板" />
+    <form v-else class="login-card panel" @submit.prevent="login">
       <h1>流量观测台</h1>
-      <p>登录管理工作空间</p>
+      <p>{{ required ? "登录后查看节点状态和管理后台" : "连接失败" }}</p>
       <p v-if="error" role="alert" class="notice error">{{ error }}</p>
       <a v-if="challenged" href="/">打开面板首页进行验证</a>
       <template v-if="required"
@@ -87,7 +89,7 @@ onUnmounted(() =>
             required
             maxlength="1024" /></label
         ><button class="button primary" :disabled="busy">登录</button></template
-      ><button v-else type="button" class="button" @click="check">
+      ><button v-else-if="error" type="button" class="button" @click="check">
         重新连接
       </button>
     </form>
@@ -99,6 +101,11 @@ onUnmounted(() =>
   display: grid;
   place-items: center;
   padding: 24px;
+}
+.login-screen > button {
+  position: absolute;
+  top: 22px;
+  right: 24px;
 }
 .login-card {
   width: min(420px, 100%);
@@ -113,8 +120,8 @@ onUnmounted(() =>
 }
 .login-card input {
   padding: 12px;
-  border: 1px solid #ccd8d2;
-  border-radius: 6px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
   min-width: 0;
 }
 .login-card h1 {

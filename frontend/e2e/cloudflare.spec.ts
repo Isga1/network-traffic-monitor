@@ -10,5 +10,5 @@ test("Cloudflare 验证提示保留手动重试入口", async ({ page }) => {
   await expect(page.getByRole("alert")).toContainText("CF-Ray aabbccddeeff1234-SJC");
   await expect(page.getByRole("link", { name: "打开面板首页进行验证" })).toHaveAttribute("href", "/");
   await page.getByRole("button", { name: "重新连接" }).click();
-  await expect(page.getByRole("heading", { name: "离线流量分析" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "查看本地分析节点详情" })).toBeVisible();
 });

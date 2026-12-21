@@ -88,7 +88,7 @@ for (const idle of [false, true])
       }
       return r.fulfill({ json: summary });
     });
-    await page.goto("/");
+    await page.goto("/admin/analysis");
     const series = page.locator(".traffic-series");
     await expect(page.locator(".traffic-chart svg")).toBeVisible();
     await expect(series).toHaveAttribute("d", /^M/);

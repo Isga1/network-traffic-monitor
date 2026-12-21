@@ -23,7 +23,7 @@ test("时间游标提交一次并联动报文，排序和跳页查询完整结�
     const url = new URL(request.url());
     if (url.pathname === `/api/v1/captures/${capture}/flows` && url.searchParams.has("windowed")) windows.push(url);
   });
-  await page.goto("/");
+  await page.goto("/admin/analysis");
   const left = page.getByRole("slider", { name: "时间选区起点" });
   const right = page.getByRole("slider", { name: "时间选区终点" });
   await expect(left).toBeVisible();
@@ -66,7 +66,7 @@ test("离线选区只更新当前分析标签，时间精度与输入框一致",
         ["traffic", "flows", "packets", "ips/query", "insights", "alerts"].includes(endpoint(req)))
       queries.push(req);
   });
-  await page.goto("/");
+  await page.goto("/admin/analysis");
   const plot = page.locator(".brush-plot");
   await expect(plot).toBeVisible();
   for (const [tab, path, position] of [

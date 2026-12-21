@@ -138,16 +138,16 @@ onMounted(() => dialog.value?.showModal());
 .coloring-grid { display: grid; grid-template-columns: minmax(140px, 175px) 1fr; align-items: start; gap: 12px; }
 .coloring-rule-list ol { margin: 0 0 12px; padding-left: 22px; max-height: 250px; overflow: auto; }
 .coloring-rule-item { width: 100%; display: flex; align-items: center; gap: 5px; padding: 5px; text-align: left; border-radius: 4px; }
-.coloring-rule-item.active { background: #eaf4ef; }
+.coloring-rule-item.active { background: var(--selected); }
 .coloring-rule-item span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .coloring-rule-item i { width: 10px; height: 10px; border-radius: 2px; flex: 0 0 auto; }
-.coloring-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; margin: 0; padding: 10px; border: 1px solid #d7e5dc; }
+.coloring-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; margin: 0; padding: 10px; border: 1px solid var(--line); }
 .coloring-fields > label { display: grid; gap: 4px; min-width: 0; }
 .coloring-fields input:not([type=checkbox]), .coloring-fields select { min-width: 0; width: 100%; }
 .coloring-fields input[type=color] { height: 29px; padding: 2px; }
 .coloring-fields .coloring-enable, .coloring-enable, .coloring-flags label { display: inline-flex; align-items: center; gap: 5px; }
 .coloring-flags, .coloring-order { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px 9px; }
-.coloring-flags { padding: 8px; border: 1px solid #d7e5dc; }
-.coloring-preview { margin: 12px 0 0; padding: 8px 10px; border: 1px solid #d7e5dc; border-radius: 4px; color: #304c40; }
+.coloring-flags { padding: 8px; border: 1px solid var(--line); }
+.coloring-preview { margin: 12px 0 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 4px; background: #f5f9ff; color: #304c40; }
 @media (max-width: 540px) { .coloring-grid { grid-template-columns: 1fr; } }
 </style>

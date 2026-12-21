@@ -28,7 +28,7 @@ const stamp = (seconds: number) => new Date(seconds * 1000).toISOString();
   </details>
 </template>
 <style scoped>
-.participation { padding: 9px 16px; font-size: 12px; overflow-wrap: anywhere; color: #996016; }
+.participation { padding: 9px 16px; font-size: 12px; overflow-wrap: anywhere; color: var(--warning); }
 .participation[data-status="complete"] { color: var(--green); }
 summary { cursor: pointer; }
 ol { max-height: 140px; overflow: auto; }

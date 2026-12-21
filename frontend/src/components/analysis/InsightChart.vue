@@ -14,6 +14,8 @@ import { CanvasRenderer } from "echarts/renderers";
 import { LabelLayout } from "echarts/features";
 import Icon from "../common/AppIcon.vue";
 import { bytes, number, type InsightCount } from "../../api/index";
+import { useTheme } from "@/composables/useTheme";
+const theme = useTheme();
 echarts.use([
   BarChart,
   PieChart,
@@ -102,7 +104,12 @@ async function render() {
       !disabled.value.includes(row.name),
     ]),
   );
+  const style = getComputedStyle(plot.value);
+  const ink = style.getPropertyValue("--ink");
+  const labelColor = style.getPropertyValue("--secondary");
   const shared = {
+    darkMode: theme.value === "dark",
+    textStyle: { color: labelColor },
     animation: false,
     color: colors,
     aria: {
@@ -116,8 +123,8 @@ async function render() {
       subtext: props.context,
       left: 12,
       top: 8,
-      textStyle: { fontSize: 13, color: "#355a49" },
-      subtextStyle: { fontSize: 10 },
+      textStyle: { fontSize: 13, color: ink },
+      subtextStyle: { fontSize: 11, color: labelColor },
     },
     legend: { show: false, data: names, selected },
     tooltip: {
@@ -136,7 +143,7 @@ async function render() {
             radius: ["22%", "66%"],
             center: ["50%", "57%"],
             avoidLabelOverlap: true,
-            label: { formatter: "{b}: {d}%", fontSize: 10 },
+            label: { formatter: "{b}: {d}%", fontSize: 11, color: labelColor },
             data: props.rows.map((row) => ({
               name: label(row.name),
               value: row[column.value],
@@ -162,13 +169,15 @@ async function render() {
         xAxis: {
           type: "value",
           name: props.metric === "packets" ? "包" : "B",
-          axisLabel: { fontSize: 9 },
+          axisLabel: { fontSize: 10, color: labelColor },
+          nameTextStyle: { color: labelColor },
+          splitLine: { lineStyle: { color: style.getPropertyValue("--line") } },
         },
         yAxis: {
           type: "category",
           inverse: true,
           data: names,
-          axisLabel: { fontSize: 10, width: 130, overflow: "truncate" },
+          axisLabel: { fontSize: 10, color: labelColor, width: 130, overflow: "truncate" },
         },
         dataZoom: [
           {
@@ -207,7 +216,7 @@ function download() {
   a.href = chart.getDataURL({
     type: "png",
     pixelRatio: 2,
-    backgroundColor: "#ffffff",
+    backgroundColor: theme.value === "dark" ? "#15253d" : "#ffffff",
   });
   a.click();
 }
@@ -244,6 +253,7 @@ watch(
     props.type,
     props.metric,
     props.verticalScroll,
+    theme.value,
     disabled.value,
   ],
   () => void render(),

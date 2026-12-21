@@ -10,7 +10,7 @@ test("多文件部分失败可单独重试，选包跨页和默认着色保持�
     if (response.request().method() === "POST" && response.url().endsWith("/api/v1/imports") && response.status() === 422)
       rejections++;
   });
-  await page.goto("/");
+  await page.goto("/admin/analysis");
   await page.getByRole("button", { name: "导入抓包文件", exact: true }).click();
   await page.locator("input[type=file]").setInputFiles([
     { name: "P224 damaged.pcap", mimeType, buffer: Buffer.from("invalid capture") },
@@ -68,7 +68,7 @@ test("从历史不同页选择批次并检查批量确认、导出和清理结�
   }
   await expect.poll(async () => (await (await page.request.get(`/api/v1/imports/${jobs[10]}`)).json()).status,
     { timeout: 20000 }).toBe("completed");
-  await page.goto("/");
+  await page.goto("/admin/analysis");
   await page.getByRole("button", { name: "历史批次", exact: true }).click();
   await page.getByLabel("批次每页条数").selectOption("10");
   await page.getByRole("checkbox", { name: "选择批次 P224 batch 10.pcap", exact: true }).check();

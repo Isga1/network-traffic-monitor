@@ -365,7 +365,7 @@ function keyboard(event: KeyboardEvent) {
           :x2="right"
           :y1="top + (tick / 4) * (bottom - top)"
           :y2="top + (tick / 4) * (bottom - top)"
-          stroke="#e9eeec"
+          stroke="var(--line)"
           stroke-dasharray="4 5"
         />
         <text
@@ -387,7 +387,7 @@ function keyboard(event: KeyboardEvent) {
         class="traffic-series"
         :d="line"
         fill="none"
-        stroke="#188665"
+        stroke="var(--green)"
         stroke-width="2.2"
         stroke-linejoin="round"
       />
@@ -398,7 +398,7 @@ function keyboard(event: KeyboardEvent) {
         :cx="x(index)"
         :cy="y(values[index] || 0)"
         r="3"
-        fill="#188665"
+        fill="var(--green)"
       />
       </g>
       <g v-if="brush" class="time-brush">
@@ -449,7 +449,7 @@ function keyboard(event: KeyboardEvent) {
           :x2="x(hovered)"
           :y1="top"
           :y2="bottom"
-          stroke="#188665"
+          stroke="var(--green)"
           stroke-dasharray="3 3"
         />
         <circle
@@ -457,8 +457,8 @@ function keyboard(event: KeyboardEvent) {
           :cx="x(hovered)"
           :cy="y(values[hovered] || 0)"
           r="4"
-          fill="white"
-          stroke="#188665"
+          fill="var(--solid)"
+          stroke="var(--green)"
           stroke-width="2"
         />
       </g>
@@ -515,14 +515,11 @@ function keyboard(event: KeyboardEvent) {
   user-select: none;
   touch-action: none;
 }
-@media (prefers-color-scheme: dark) {
-  .brush-chart {
-    --cursor-color: #299b80;
-    --cursor-surface: #132e28;
-    --shade: rgb(104 128 148 / 28%);
-    --rail: rgb(117 147 161 / 20%);
-    --selected-rail: rgb(70 189 160 / 18%);
-  }
+[data-theme="dark"] .brush-chart {
+  --cursor-surface: #132e28;
+  --shade: rgb(104 128 148 / 28%);
+  --rail: rgb(117 147 161 / 20%);
+  --selected-rail: rgb(70 189 160 / 18%);
 }
 .brush-chart:focus,
 .brush-rail:focus,
@@ -577,15 +574,15 @@ function keyboard(event: KeyboardEvent) {
   display: flex;
   flex-wrap: wrap;
   gap: 8px 18px;
-  color: #6c7c74;
+  color: var(--muted);
   font-size: 11px;
   margin: 10px 0;
 }
 .traffic-states [data-state="zero"] {
-  color: #187e63;
+  color: var(--green);
 }
 .traffic-states [data-state="gap"],
 .traffic-states [data-state="expired"] {
-  color: #a96732;
+  color: var(--warning);
 }
 </style>

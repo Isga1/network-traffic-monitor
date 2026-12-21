@@ -49,7 +49,7 @@ async function openMonitor(page: Page) {
     }
     return route.fulfill({ json: { ...list, count_scope: "window" } });
   });
-  await page.goto("/");
+  await page.goto("/admin/analysis");
   await page.getByRole("button", { name: "历史批次", exact: true }).click();
   await page.getByLabel("数据来源", { exact: true }).selectOption(node);
   const row = page.locator(".history-panel tbody tr").filter({ hasText: "游标测试" });

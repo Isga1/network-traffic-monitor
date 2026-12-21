@@ -35,7 +35,7 @@ test("持续监控历史区分累计与留存，并在打开分析时请求会�
   await page.route((url) => url.pathname === detail + "/traffic", (route) => route.fulfill({
     json: { items: [], total: 0, limit: 3600, offset: 0 },
   }));
-  await page.goto("/");
+  await page.goto("/admin/analysis");
   await page.getByRole("button", { name: "历史批次", exact: true }).click();
   await page.getByLabel("数据来源", { exact: true }).selectOption(node);
   const row = page.locator(".history-panel tbody tr").filter({ hasText: "长期监控" });

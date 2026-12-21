@@ -32,7 +32,7 @@ test("检测事件可按证据时间和关联 IP 跳转报文", async ({ page })
       return earlier.status;
     }).toBe("completed");
     await expect.poll(async () => (await (await page.request.get(`/api/v1/captures/${id}/events`)).json()).total).toBe(1);
-    await page.goto("/");
+    await page.goto("/admin/analysis");
     await page.getByRole("tab", { name: "异常事件", exact: true }).click();
     const table = page.getByRole("table", { name: "异常事件" });
     await expect(table).toContainText("P223 port pattern v1");

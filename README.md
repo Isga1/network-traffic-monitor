@@ -52,6 +52,8 @@ powershell -ExecutionPolicy Bypass -File .\scripts\start.ps1
 
 首次运行会创建虚拟环境、安装缺失的后端依赖、安装并构建前端。访问 **http://127.0.0.1:8765**，接口文档位于 **http://127.0.0.1:8765/docs**。修改前端后使用 `-Rebuild`，更换端口使用 `-Port 8080`。按 Ctrl+C 停止服务。
 
+首页只展示本地分析节点和已登记的远程节点卡片。点开卡片可查看节点信息、存储用量、最近记录和流量曲线。右上角可切换亮色与暗夜主题，浏览器会记住选择。进入「管理后台」可管理节点、持续监控、告警规则和存储策略。首页、详情和后台沿用同一登录保护。
+
 仅提供 API 时可运行 `scripts/start.ps1 -NoWeb`，这会关闭前端托管并跳过前端构建，API 继续可用。
 
 也可以手动运行（PowerShell）：
@@ -141,7 +143,7 @@ Linux 的回环设备通常为 `lo`；应使用 `/api/v1/capture/interfaces` 返
 
 ## 使用与验收
 
-1. 点击“导入抓包文件”，选择 `document/testdata/tcp-baseline.pcapng`。
+1. 从首页点开「本地分析节点」，进入「流量分析」，点击「导入抓包文件」并选择 `document/testdata/tcp-baseline.pcapng`。
 2. 本机 IP 可填 `172.18.19.4`，用于识别包的入站和出站方向；来源标签可自定义。
 3. 上传返回后，后台经过 `queued → analyzing → completed`，页面自动打开结果。任务页可查看失败原因与已读取包数。
 4. 样例应显示 **1,379 包、36 组双向会话、597,372 字节**，覆盖 60 个 UTC 秒桶。全部包均纳入统计。
@@ -340,7 +342,8 @@ backend/auth.py, panel_auth.py       根级独立鉴权模块
 frontend/src/                        Vue 3 + Tailwind CSS v4 Glassmorphism 面板
   router/                            路由与页面元信息
   stores/workspace.ts                Pinia 跨页面共享工作区状态（来源、批次、上传、轮询）
-  views/                             按路由拆分的页面（分析、历史、任务、节点、规则、监控、存储）
+  views/                             节点状态页和按路由拆分的后台页面
+  components/status/                 节点卡片、详情与趋势图
   components/layout/                 侧边栏、顶栏与登录外壳
   components/analysis/               流量分析、曲线、IP、协议与告警组件
   components/packets/                包列表、协议树、Hex 与着色组件

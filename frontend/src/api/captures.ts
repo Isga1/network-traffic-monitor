@@ -1,8 +1,8 @@
 import { query, request } from "./client";
 import type { Health, HistoryCapture, ImportJob, Page } from "../types";
 
-export function fetchHealth() {
-  return request<Health>("/health");
+export function fetchHealth(options?: RequestInit) {
+  return request<Health>("/health", options);
 }
 
 export function fetchHistoryPage(path: string) {
