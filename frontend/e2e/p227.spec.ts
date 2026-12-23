@@ -1,5 +1,25 @@
 import { expect, test } from "@playwright/test";
 
+test("存储策略显示节点的清理线和自动恢复线，兼容旧节点", async ({ page }) => {
+  const original = await (await page.request.get("/api/v1/storage")).json();
+  const mib = 1024 ** 2;
+  let legacy = false;
+  await page.route("**/api/v1/storage", route => route.fulfill({ json: {
+    ...original,
+    disk: legacy ? { safe: true, free_bytes: 1100 * mib, free_ratio: .22 }
+      : { safe: true, free_bytes: 800 * mib, free_ratio: .16, min_free_bytes: 750 * mib,
+          resume_free_bytes: 900 * mib, resume_safe: false },
+  }}));
+  await page.goto("/storage");
+  const panel = page.getByRole("region", { name: "存储策略" });
+  await expect(panel.getByText("高于清理线，尚未达到恢复线")).toBeVisible();
+  await expect(panel.getByText(/磁盘剩余低于 750 MiB.*自动恢复至少需要 900 MiB/)).toBeVisible();
+  legacy = true;
+  await panel.getByRole("button", { name: "刷新状态" }).click();
+  await expect(panel.getByText(/磁盘剩余低于 15% 或 1 GiB/)).toBeVisible();
+  await expect(panel.getByText("水位正常")).toBeVisible();
+});
+
 test("存储查询超时后退避，清理请求可从已受理任务恢复", async ({ page }) => {
   const original = await (await page.request.get("/api/v1/storage")).json();
   let reads = 0;

@@ -39,7 +39,10 @@ interface Status {
     database_bytes: number;
   };
   layers: { layer: string; files: number; bytes: number }[];
-  disk: { free_bytes: number; free_ratio: number; safe: boolean };
+  disk: {
+    free_bytes: number; free_ratio: number; safe: boolean;
+    min_free_bytes?: number; resume_free_bytes?: number; resume_safe?: boolean;
+  };
   pending_operations: number;
   reclamation?: {
     batches: number; released_bytes: number; bytes_per_second: number | null;
@@ -322,7 +325,8 @@ onUnmounted(() => {
             >{{ bytes(status.disk.free_bytes) }} ·
             {{ (status.disk.free_ratio * 100).toFixed(1) }}%</strong
           ><span>{{
-            status.disk.safe ? "水位正常" : "低水位：紧急清理／暂停采集"
+            !status.disk.safe ? "低水位，紧急清理或暂停采集"
+              : status.disk.resume_safe === false ? "高于清理线，尚未达到恢复线" : "水位正常"
           }}</span>
         </div>
       </div>
@@ -411,8 +415,12 @@ onUnmounted(() => {
         <template v-if="status.usage.metadata_accounting === 'l2_allocation_upper_bound'">
           当前 SQLite 以校准时的整库活跃页加后续 L2 页变化作为保守上界，L3 显示整库上界，两项不可相加。
         </template>
-        磁盘剩余低于 15% 或 1 GiB
-        时进入紧急清理。清理后仍有压力则暂停持续采集，恢复条件满足后手动恢复。
+        <template v-if="status.disk.min_free_bytes != null && status.disk.resume_free_bytes != null">
+          磁盘剩余低于 {{ bytes(status.disk.min_free_bytes) }} 时紧急清理。
+          自动恢复至少需要 {{ bytes(status.disk.resume_free_bytes) }} 空闲空间。
+        </template>
+        <template v-else>该节点在磁盘剩余低于 15% 或 1 GiB 时紧急清理。</template>
+        开启压力自动恢复后，待尾段排空且连续两次检查满足磁盘和配额要求，采集会自动恢复。
       </p>
       <details>
         <summary>分层清理 L2</summary>

@@ -254,9 +254,15 @@ def test_storage_snapshot_refresh_is_single_flight_and_survives_failure(client, 
         failed = client.get("/api/v1/storage").json()
         assert failed["capacity"]["state"] == "failed"
         assert failed["capacity"]["error"]["code"] == "CAPACITY_SAMPLE_FAILED"
+        assert failed["capacity"]["layers"]["l3"]["state"] == "failed"
+        # Enabling dbstat also requests a precision upgrade on hosts that
+        # originally sampled only a conservative L2 bound.
+        expected_l2 = "fresh" if saved["capacity"]["metadata_exact"] else "failed"
+        assert failed["capacity"]["layers"]["l2"]["state"] == expected_l2
         assert storage.capacity_task is failed_sample
     with storage.metadata_lock:
-        storage.capacity_layers["l3"].retry_at = 0
+        for layer in storage.capacity_layers.values():
+            layer.retry_at = 0
     client.get("/api/v1/storage").raise_for_status()
     storage.capacity_task.result(timeout=10)
     recovered = client.get("/api/v1/storage").json()

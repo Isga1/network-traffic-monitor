@@ -1,5 +1,6 @@
 import json
 import time
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -8,6 +9,83 @@ from fastapi.testclient import TestClient
 from backend.config import Settings
 from backend.http_utils import APIError
 from backend.main import create_app
+from backend.storage.storage import GIB, MIB
+
+
+@pytest.mark.parametrize("manual_pause", [False, True])
+def test_disk_recovery_reclaims_to_resume_level_in_the_safe_band(tmp_path, tshark, monkeypatch, manual_pause):
+    settings = Settings(data_dir=tmp_path / "agent", mode="agent", tshark_path=tshark,
+                        agent_token="independent-test-recovery-token-123456")
+    with TestClient(create_app(settings)) as client:
+        monitor = client.app.state.monitor
+        store = monitor.storage
+        store.maintenance_task.result(timeout=5)
+        # A paused monitor on a 10 GiB volume is above the 15% stop threshold
+        # but below the 18% restart threshold. Raw quota alone is not binding.
+        disk = SimpleNamespace(total=10 * GIB, free=1750 * MIB)
+        monkeypatch.setattr(store, "disk_usage", lambda _: disk)
+        calls = []
+        monkeypatch.setattr(monitor, "action", lambda *args, **kwargs: calls.append(args))
+        job = str(uuid4())
+        now = time.time()
+        with monitor.database.connect() as c:
+            c.execute("""INSERT INTO monitor_jobs(id,request_id,parameters,interface,profile,local_ips,source_label,
+                status,pause_reason,created_at,recovery_policy)
+                VALUES (?,?,'{}','lo','all','[]','','paused','disk_watermark',?,'{"on_pressure":true}')""",
+                (job, str(uuid4()), now))
+            for i, cid in enumerate(("leased", "protected", "old", "next", "recent")):
+                path = "captures/" + cid + ".pcap"
+                store.path(path).touch()
+                c.execute("""INSERT INTO captures(id,import_id,filename,file_size,created_at,completed_at,
+                    status,packet_index_status,raw_path,raw_layer,protected_until)
+                    VALUES (?,?,?,?,?,?,'completed','ready',?,'L0',?)""",
+                    (cid, cid, cid, 64 * MIB, now - 100 + i, now, path, now + 600 if cid == "protected" else 0))
+                store.register_asset(c, cid, 64 * MIB)
+        deleted = []
+        delete = store._delete
+
+        def account_deletion(asset, reason, **kwargs):
+            result = delete(asset, reason, **kwargs)
+            if not result:
+                return result
+            deleted.append((asset["capture_id"], reason))
+            disk.free += asset["size"]
+            if manual_pause:
+                with monitor.database.connect() as c:
+                    c.execute("UPDATE monitor_jobs SET pause_reason='user_pause' WHERE id=?", (job,))
+            return True
+
+        monkeypatch.setattr(store, "_delete", account_deletion)
+        assert store.disk()["safe"]
+        with monitor.database.file_lease("leased"):
+            monitor.recovery_tick(now)
+            assert not calls
+            monitor.recovery_tick(now + 5)
+        if manual_pause:
+            assert deleted == [("old", "disk_watermark")] and not calls
+            assert store.path("captures/next.pcap").exists()
+            return
+        assert deleted == [("old", "disk_watermark"), ("next", "disk_watermark")]
+        assert calls == [(job, "resume")]
+        assert store.usage()["used_bytes"] == 3 * 64 * MIB
+        assert store.path("captures/recent.pcap").exists()
+
+
+def test_small_disk_can_recover_without_sacrificing_reserved_space(client, monkeypatch):
+    store = client.app.state.storage
+    disk = SimpleNamespace(total=5073162240, free=1132617728)
+    monkeypatch.setattr(store, "disk_usage", lambda _: disk)
+    state = client.get("/api/v1/storage").json()["disk"]
+    assert state["safe"] and state["resume_safe"]
+    assert state["min_free_bytes"] < state["resume_free_bytes"] <= disk.free
+    disk.free = state["min_free_bytes"] + 1
+    assert store.disk()["safe"] and not store.disk()["resume_safe"]
+    assert not store.has_capacity(2)
+    disk.free -= 2
+    assert not store.disk()["safe"]
+    disk.total = 1024 * MIB
+    assert store.disk()["min_free_bytes"] >= 256 * MIB
+    assert store.disk()["resume_free_bytes"] < disk.total
 
 
 @pytest.mark.parametrize(
@@ -38,12 +116,8 @@ def test_recovery_opt_in_hysteresis_backoff_and_manual_intent(
         monkeypatch.setattr(service.storage, "maintain", lambda *_: None)
         monkeypatch.setattr(
             service.storage,
-            "disk",
-            lambda: {
-                "free_ratio": 0.5 if safe[0] else 0.15,
-                "free_bytes": 10 * 1024**3,
-                "safe": True,
-            },
+            "disk_usage",
+            lambda _: SimpleNamespace(total=20 * GIB, free=(10 if safe[0] else 3) * GIB),
         )
         monkeypatch.setattr(service.storage, "usage", lambda: {"accounted_bytes": 0})
         monkeypatch.setattr(service.storage, "recovery_metadata_fits", lambda _: True)
@@ -106,7 +180,7 @@ def test_auto_resume_breaks_health_streak_on_busy_writer_and_remaining_ring(tmp_
         job = str(uuid4())
         calls = []
         monkeypatch.setattr(monitor, "action", lambda *args, **kwargs: calls.append(args))
-        monkeypatch.setattr(monitor.storage, "disk", lambda: dict(safe=True, free_bytes=4 * 1024**3, free_ratio=.5))
+        monkeypatch.setattr(monitor.storage, "disk_usage", lambda _: SimpleNamespace(total=8 * GIB, free=4 * GIB))
         with monitor.database.connect() as c:
             c.execute("""INSERT INTO monitor_jobs(id,request_id,parameters,interface,profile,local_ips,
                 source_label,status,pause_reason,created_at,recovery_policy)
@@ -132,14 +206,14 @@ def test_auto_resume_breaks_health_streak_on_busy_writer_and_remaining_ring(tmp_
         assert monitor.storage.performance.summary()["capacity_counters"]["recovery.busy"] == 1
 
 
-def test_metadata_recovery_requires_headroom_before_counting_healthy_ticks(tmp_path, tshark, monkeypatch):
+@pytest.mark.parametrize("reason", ["metadata_pressure", "disk_watermark", "storage_pressure"])
+def test_metadata_recovery_requires_headroom_before_counting_healthy_ticks(tmp_path, tshark, monkeypatch, reason):
     settings = Settings(data_dir=tmp_path / "agent", mode="agent", tshark_path=tshark,
                         agent_token="independent-test-recovery-token-123456")
     with TestClient(create_app(settings)) as client:
         monitor = client.app.state.monitor
         store = monitor.storage
-        monkeypatch.setattr(store, "disk", lambda: dict(safe=True, free_bytes=4 * 1024**3, free_ratio=.5))
-        monkeypatch.setattr(store, "has_capacity", lambda _: True)
+        monkeypatch.setattr(store, "disk_usage", lambda _: SimpleNamespace(total=8 * GIB, free=4 * GIB))
         monkeypatch.setattr(store, "usage", lambda: {"accounted_bytes": 0})
         requested = []
         calls = []
@@ -152,8 +226,8 @@ def test_metadata_recovery_requires_headroom_before_counting_healthy_ticks(tmp_p
         with monitor.database.connect() as c:
             c.execute("""INSERT INTO monitor_jobs(id,request_id,parameters,interface,profile,local_ips,source_label,
                 status,pause_reason,created_at,recovery_policy,metadata_required_bytes)
-                VALUES (?,?,'{}','lo','all','[]','','paused','metadata_pressure',?,'{"on_pressure":true}',131072)""",
-                (job, str(uuid4()), time.time()))
+                VALUES (?,?,'{}','lo','all','[]','','paused',?,?,'{"on_pressure":true}',131072)""",
+                (job, str(uuid4()), reason, time.time()))
         now = time.time()
         monitor.recovery_tick(now)
         monitor.recovery_tick(now + 5)

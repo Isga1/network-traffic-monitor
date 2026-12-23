@@ -424,7 +424,11 @@ def test_idle_conservative_upper_bound_does_not_evict_unexpired_metadata(setting
             policy = storage.policy(c).model_copy(update={"metadata_quota_bytes": 2**20})
             c.execute("UPDATE storage_policy SET configuration=?", (policy.model_dump_json(),))
         assert storage._balance("test") > 2**20
+        task = storage.metadata_task
+        assert not storage.recovery_metadata_fits(2**20)
+        storage.request_recovery_reclaim("job", 2**20, 2**20)
         assert not storage.expire_metadata()
+        assert storage.metadata_task is task and storage.recovery_reclaim_task is None
         with db.read() as c:
             assert c.execute("SELECT COUNT(*) FROM packets").fetchone()[0] == 1
             assert not c.execute("SELECT 1 FROM storage_events WHERE layer='L2'").fetchone()
@@ -730,7 +734,8 @@ def test_retained_windows_deduplicate_overlaps_and_exclude_gaps(settings):
         store.close()
 
 
-def test_metadata_pressure_recovery_reclaims_only_needed_headroom(settings):
+@pytest.mark.parametrize("reason", ["metadata_pressure", "disk_watermark"])
+def test_metadata_pressure_recovery_reclaims_only_needed_headroom(settings, reason):
     db, store = fixture_store(settings)
     try:
         if not store.dbstat_available:
@@ -741,11 +746,11 @@ def test_metadata_pressure_recovery_reclaims_only_needed_headroom(settings):
             c.execute("UPDATE captures SET completed_at=? WHERE id='old'", (time.time() - 100,))
             c.execute("""INSERT INTO monitor_jobs(id,request_id,parameters,interface,profile,local_ips,
                 source_label,status,created_at,pause_reason,recovery_policy)
-                VALUES ('job','request','{}','lo','all','[]','','paused',?,'metadata_pressure','{"on_pressure":true}')""",
-                (time.time(),))
+                VALUES ('job','request','{}','lo','all','[]','','paused',?,?,'{"on_pressure":true}')""",
+                (time.time(), reason))
         used = store._balance("test")
         quota = used + 16384
-        target = store.recovery_metadata_target(quota, "metadata_pressure", 65536)
+        target = store.recovery_metadata_target(quota, reason, 65536)
         assert used > target > quota * .8
         assert store.recovery_metadata_fits(store.recovery_metadata_target(quota, "queue_pressure", 0))
         with db.file_lease("old"), db.file_lease("new"):
@@ -758,6 +763,77 @@ def test_metadata_pressure_recovery_reclaims_only_needed_headroom(settings):
             assert ledger_bytes(c) == table_bytes(c)
             assert c.execute("SELECT capture_id FROM storage_events WHERE reason='metadata_recovery'").fetchall()[0][0] == "old"
     finally:
+        store.close()
+
+
+@pytest.mark.parametrize("trigger", ["maintenance", "recovery"])
+def test_lock_page_upper_bound_recalibrates_before_paused_recovery(settings, monkeypatch, trigger):
+    from backend.storage import capacity
+
+    db, store = fixture_store(settings)
+    started, resume = threading.Event(), threading.Event()
+    try:
+        if not store.dbstat_available:
+            pytest.skip("Requires dbstat")
+        with db.connect() as c:
+            insert_packet(c, "old", 131072)
+            c.execute("UPDATE captures SET completed_at=? WHERE id='old'", (time.time() - 100,))
+            new_capture(c, "new")
+            c.execute("""INSERT INTO monitor_jobs(id,request_id,parameters,interface,profile,local_ips,
+                source_label,status,created_at,pause_reason,recovery_policy)
+                VALUES ('job','request','{}','lo','all','[]','','paused',?,'metadata_pressure','{"on_pressure":true}')""",
+                (time.time(),))
+        store._balance("test")
+        # Simulate just the extra reserved page and the file sizes at the
+        # 1 GiB boundary. All L2 writes, measurements and deletions are real.
+        original = capacity._page_state
+        pages = iter((0, 4096))
+
+        def crossing(c):
+            extra = next(pages)
+            return original(c)[0] + extra, 2**30 + extra
+
+        with monkeypatch.context() as patch, db.connect() as c:
+            patch.setattr(capacity, "_page_state", crossing)
+            c.execute("BEGIN IMMEDIATE")
+            with metadata_write(c):
+                insert_packet(c, "new", 2**20, existing=True)
+        with db.read() as c:
+            used = table_bytes(c)
+            assert not accounting(c)["exact"]
+            assert ledger_bytes(c) == used + 4096
+
+        def delayed(reader):
+            started.set()
+            assert resume.wait(8)
+            return table_bytes(reader)
+
+        monkeypatch.setattr(store, "metadata_size", delayed)
+        target = used - 65536
+        if trigger == "maintenance":
+            store.expire_metadata()
+            assert started.wait(5)
+        assert not store.recovery_metadata_fits(target)
+        assert started.wait(5)
+        store.request_recovery_reclaim("job", target, used)
+        assert store.recovery_reclaim_task is None
+        assert not store._reclaim_for_recovery("job", target, time.monotonic() + 2)
+        with db.read() as c:
+            assert c.execute("SELECT COUNT(*) FROM packets").fetchone()[0] == 2
+        resume.set()
+        store.metadata_task.result(timeout=5)
+        with db.read() as c:
+            assert accounting(c)["exact"] and ledger_bytes(c) == used
+        assert store._reclaim_for_recovery("job", target, time.monotonic() + 2)
+        assert store.recovery_metadata_fits(target)
+        with db.read() as c:
+            assert ledger_bytes(c) == table_bytes(c)
+            assert [r[0] for r in c.execute("SELECT capture_id FROM packets")] == ["new"]
+        counters = store.performance.summary()["capacity_counters"]
+        assert counters[trigger + ".l2_scans"] == 1
+        assert counters.get("maintenance.l2_scans", 0) + counters.get("recovery.l2_scans", 0) == 1
+    finally:
+        resume.set()
         store.close()
 
 

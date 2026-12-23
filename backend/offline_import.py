@@ -296,8 +296,7 @@ def run_import(service, capture_id):
             if chosen != "summary":
                 db.storage.prepare_metadata({})
             free_disk = db.storage.disk()
-            floor = max(MIB * 1024, int(free_disk["total_bytes"] * .15))
-            stage_budget = min(MAX_STAGE_BYTES, max(0, free_disk["free_bytes"] - floor) // 2)
+            stage_budget = min(MAX_STAGE_BYTES, max(0, free_disk["free_bytes"] - free_disk["min_free_bytes"]) // 2)
             # Keep a page-sized staging DB only while there is a credible L2 path.
             with db.read() as c:
                 quota, free = budget(db, c)

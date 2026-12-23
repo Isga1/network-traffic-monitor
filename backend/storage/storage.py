@@ -41,6 +41,10 @@ from .capacity import (
 logger = logging.getLogger(__name__)
 GIB = 1024**3
 MIB = 1024**2
+DISK_MIN_FREE = 256 * MIB
+DISK_MIN_PERCENT = 15
+DISK_RESUME_PERCENT = 18
+STORAGE_PAUSES = ("metadata_pressure", "disk_watermark", "storage_pressure")
 
 
 class StoragePolicy(BaseModel):
@@ -416,13 +420,26 @@ class StorageManager:
                 if row and not self.path(relative).exists():
                     self._delete(row, "missing_file")
 
+    @property
+    def recovery_raw_budget(self):
+        # The ring plus one segment being handed off for analysis.
+        return (self.settings.monitor_queue_size + 4) * self.settings.monitor_segment_bytes
+
     def disk(self):
         usage = self.disk_usage(self.settings.data_dir)
+        minimum = max(DISK_MIN_FREE, (usage.total * DISK_MIN_PERCENT + 99) // 100)
+        # A fixed GiB threshold can take most of a small VPS volume. Leave
+        # enough room above the stop line to fill the ring even on small disks.
+        resume = max(minimum + max(64 * MIB, self.recovery_raw_budget),
+                     (usage.total * DISK_RESUME_PERCENT + 99) // 100)
         return {
             "total_bytes": usage.total,
             "free_bytes": usage.free,
             "free_ratio": usage.free / usage.total if usage.total else 0,
-            "safe": usage.free >= GIB and usage.free >= usage.total * 0.15,
+            "min_free_bytes": minimum,
+            "resume_free_bytes": resume,
+            "safe": usage.free >= minimum,
+            "resume_safe": usage.free >= resume,
         }
 
     def metadata_bytes(self):
@@ -445,6 +462,11 @@ class StorageManager:
 
     def _retry_delay(self, failures):
         return min(300, self.capacity_retry * 2 ** min(5, failures - 1))
+
+    def _needs_calibration(self, row):
+        # A write crossing SQLite's lock-byte page leaves a usable upper
+        # bound, but only an exact baseline permits forecast/recovery eviction.
+        return row["balance"] is None or (self.dbstat_available and not row["exact"])
 
     def _calibrate(self, source):
         result = None
@@ -473,7 +495,7 @@ class StorageManager:
             self.performance.count(source, "external_invalidation")
         with self.database.read() as reader:
             row = accounting(reader)
-            if row["balance"] is not None:
+            if not self._needs_calibration(row):
                 self.performance.count(source, "reuse")
                 return row["balance"]
             token = version(row)[:2]
@@ -525,8 +547,9 @@ class StorageManager:
 
     def _balance(self, source):
         with self.database.read() as reader:
-            used = ledger_bytes(reader)
-        if used is None or self.database.writer.changed():
+            row = accounting(reader)
+        used = row["balance"]
+        if self._needs_calibration(row) or self.database.writer.changed():
             future = self._request_calibration(source)
             if future:
                 future.result()
@@ -542,16 +565,16 @@ class StorageManager:
             self._request_calibration("recovery")
             return False
         with self.database.read() as reader:
-            used = ledger_bytes(reader)
-            if used is not None:
-                return used <= limit
-            if active_page_bytes(reader) <= limit:
+            row = accounting(reader)
+            used = row["balance"]
+            if used is None and active_page_bytes(reader) <= limit:
                 return True
-        self._request_calibration("recovery")
-        return False
+        if self._needs_calibration(row):
+            self._request_calibration("recovery")
+        return used is not None and used <= limit
 
     def recovery_metadata_target(self, quota, reason, demand):
-        if reason != "metadata_pressure":
+        if reason not in STORAGE_PAUSES:
             return quota - 4096
         with self.metadata_lock:
             predicted = self._growth_estimate()
@@ -559,6 +582,12 @@ class StorageManager:
         return quota - reserve
 
     def request_recovery_reclaim(self, job_id, target, quota):
+        # recovery_metadata_fits has already queued any necessary scan. Do
+        # not spend a recovery tick (or start its cooldown) on an upper bound.
+        with self.database.read() as reader:
+            row = accounting(reader)
+            if not row["exact"] or row["balance"] is None or row["balance"] <= target:
+                return
         with self.inflight_lock:
             if (self.closed or time.monotonic() < self.recovery_reclaim_due
                     or (self.recovery_reclaim_task and not self.recovery_reclaim_task.done())):
@@ -629,7 +658,7 @@ class StorageManager:
     def prepare_metadata(self, phases):
         with capacity_phase(phases, "capacity_precheck"):
             with self.database.read() as c:
-                valid = ledger_bytes(c) is not None
+                valid = not self._needs_calibration(accounting(c))
             if valid and not self.database.writer.changed():
                 self.performance.count("precheck", "fast")
                 return
@@ -824,7 +853,10 @@ class StorageManager:
             for layer, refresh in self.capacity_layers.items():
                 if reclaim and layer == "l3":
                     continue
-                stale = external or refresh.stale(layer, token)
+                # Recalibration may restore precision without changing any L2 row.
+                precision_changed = (layer == "l2" and refresh.sample is not None and row["balance"] is not None
+                                     and refresh.sample.exact != bool(row["exact"]))
+                stale = external or precision_changed or refresh.stale(layer, token)
                 if idle and stale and now >= max(refresh.due, refresh.retry_at):
                     refresh.attempted = time.time()
                     refresh.refreshing = schedule = True
@@ -911,8 +943,9 @@ class StorageManager:
             "limits": {
                 "raw_quota_max_bytes": 5 * GIB,
                 "truncate_max_bytes": 2048,
-                "disk_min_free_bytes": GIB,
-                "disk_min_free_ratio": 0.15,
+                "disk_min_free_bytes": DISK_MIN_FREE,
+                "disk_min_free_ratio": DISK_MIN_PERCENT / 100,
+                "disk_resume_free_ratio": DISK_RESUME_PERCENT / 100,
             },
             "last_cleanup": utc(self.last_cleanup),
             "last_error": self.last_error,
@@ -983,9 +1016,10 @@ class StorageManager:
             return True
 
     def has_capacity(self, amount=0):
+        disk = self.disk()
         return (
             self.usage()["accounted_bytes"] + amount <= self.settings.raw_quota_bytes
-            and self.disk()["safe"]
+            and disk["free_bytes"] >= disk["min_free_bytes"] + amount
         )
 
     def release(self, reservation_id):
@@ -1033,11 +1067,20 @@ class StorageManager:
             or removing is not None
         )
 
-    def _delete(self, asset, reason):
+    def _delete(self, asset, reason, *, recovery=None):
         with self.database.storage_lock, self.database.raw_lock:
             if self._busy(asset["capture_id"]):
                 return False
             with self.database.connect() as connection:
+                if recovery is not None:
+                    # Re-check manual intent in the transaction that records
+                    # the durable deletion, even after waiting behind a writer.
+                    connection.execute("BEGIN IMMEDIATE")
+                    if not connection.execute("""SELECT 1 FROM monitor_jobs
+                        WHERE id=? AND status=? AND pause_reason IS ? AND recovery_policy=?""",
+                        (recovery["id"], recovery["status"], recovery["pause_reason"], recovery["recovery_policy"]),
+                    ).fetchone():
+                        return None  # Cancel this pass, not just this asset.
                 current = connection.execute(
                     "SELECT * FROM storage_assets WHERE id=? AND path=?", (asset["id"], asset["path"])
                 ).fetchone()
@@ -1312,18 +1355,22 @@ class StorageManager:
 
         self.executor.submit(run)
 
-    def _evict(self, reserve_bytes=0):
+    def _evict(self, reserve_bytes=0, *, recovery=None):
         if reserve_bytes > self.settings.raw_quota_bytes:
             return False
         disk = self.disk()
-        needed = max(
-            self.usage()["accounted_bytes"] + reserve_bytes - self.settings.raw_quota_bytes,
-            max(GIB, int(disk["total_bytes"] * 0.15) + 1) - disk["free_bytes"] if not disk["safe"] else 0,
-        )
-        if needed <= 0:
+        target = disk["min_free_bytes"] + reserve_bytes
+        if recovery is not None:
+            target = max(target, disk["resume_free_bytes"])
+        if target > disk["total_bytes"]:
+            return False
+        quota_needed = self.usage()["accounted_bytes"] + reserve_bytes - self.settings.raw_quota_bytes
+        disk_needed = target - disk["free_bytes"]
+        if max(quota_needed, disk_needed) <= 0:
             return True
         cursor = (0, "", "")
-        while needed > 0:
+        deleted = 0
+        while max(quota_needed, disk_needed) > 0:
             with self.database.connect() as connection:
                 rows = connection.execute("""
                     SELECT a.* FROM storage_assets a JOIN captures c ON c.id=a.capture_id
@@ -1336,15 +1383,26 @@ class StorageManager:
                 break
             for asset in rows:
                 cursor = (asset["created_at"], asset["layer"], asset["id"])
-                if self._delete(asset, "quota" if disk["safe"] else "disk_watermark"):
-                    needed -= asset["size"]
-                    if needed <= 0:
+                if recovery is not None and deleted >= 64:
+                    return False
+                result = self._delete(asset, "disk_watermark" if disk_needed > 0 else "quota", recovery=recovery)
+                if result is None:
+                    return False
+                if result:
+                    deleted += 1
+                    quota_needed -= asset["size"]
+                    if disk_needed > 0:
+                        # Filesystem blocks and WAL growth differ from logical
+                        # sizes. Stop early on real free space, then recheck.
+                        disk_needed = min(disk_needed - asset["size"], target - self.disk()["free_bytes"])
+                    if max(quota_needed, disk_needed) <= 0:
                         break
-        return self.has_capacity(reserve_bytes)
+        return (self.disk()["free_bytes"] >= target
+                and self.usage()["accounted_bytes"] + reserve_bytes <= self.settings.raw_quota_bytes)
 
-    def reclaim_capacity(self, reserve_bytes=0):
+    def reclaim_capacity(self, reserve_bytes=0, *, recovery=None):
         with self.reclaim_lock:
-            return self._evict(reserve_bytes)
+            return self._evict(reserve_bytes, recovery=recovery)
 
     def request_maintenance(self):
         with self.inflight_lock:
@@ -1631,8 +1689,9 @@ class StorageManager:
         # A timer is an opportunity to expire data, not a request for a full scan.
         with self.database.read() as reader:
             limit = self.policy(reader).metadata_quota_bytes - reserve_bytes
-            unknown = ledger_bytes(reader) is None and active_page_bytes(reader) > limit
-        if unknown and limit > 0:
+            row = accounting(reader)
+            calibrate = self._needs_calibration(row) and (row["balance"] is not None or active_page_bytes(reader) > limit)
+        if calibrate and limit > 0:
             if reserve_bytes and deadline is None:
                 self._balance("precheck")
             else:
@@ -1679,9 +1738,9 @@ class StorageManager:
                 used = 0  # Sufficient for the threshold comparison only.
         # On a dbstat-less restart the entire DB may exceed the L2 quota
         # due to L3 alone. Never retire unexpired data on that timer signal.
-        pressure = used is not None and used > limit and (bool(reserve_bytes) or bool(balance["exact"]))
+        pressure = used is not None and used > limit and (balance["exact"] or (reserve_bytes and not self.dbstat_available))
         if reserve_bytes and not pressure:
-            return used is not None
+            return used is not None and used <= limit
         with self.database.read() as reader:
             flow_cutoff = now - (policy.flow_days or policy.metadata_days) * 86400
             # Distinct partial indexes avoid walking a long flow-only prefix on each publication.
@@ -1796,6 +1855,9 @@ class StorageManager:
             with self._retirement_writer(deadline) as connection:
                 balance = accounting(connection)
                 before = balance["balance"]
+                if (reason in ("metadata_recovery", "metadata_watermark")
+                        or (reason == "metadata_quota" and self.dbstat_available)) and not balance["exact"]:
+                    return None
                 if flow_preference:
                     sample, target = flow_preference
                     current_basis = self._flow_basis(connection, balance)
@@ -1805,10 +1867,12 @@ class StorageManager:
                 if manual_task and not connection.execute("""SELECT 1 FROM storage_maintenance_tasks
                     WHERE id=? AND state='running' AND cancel_requested=0""", (manual_task[0],)).fetchone():
                     return None
-                if recovery_job and not connection.execute("""SELECT 1 FROM monitor_jobs
-                    WHERE id=? AND status='paused' AND pause_reason='metadata_pressure'
-                    AND json_extract(recovery_policy,'$.on_pressure')=1""", (recovery_job,)).fetchone():
-                    return None
+                if recovery_job:
+                    job = connection.execute("""SELECT pause_reason FROM monitor_jobs
+                        WHERE id=? AND status='paused' AND json_extract(recovery_policy,'$.on_pressure')=1""",
+                        (recovery_job,)).fetchone()
+                    if not job or job["pause_reason"] not in STORAGE_PAUSES:
+                        return None
                 if reason != "metadata_retention" and (before is None or (limit is not None and before <= limit)):
                     return None
                 if reason == "metadata_watermark" and not self._running(connection, forecast_run):

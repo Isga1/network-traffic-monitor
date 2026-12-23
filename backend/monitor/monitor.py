@@ -25,6 +25,7 @@ from ..local_addresses import addresses_for_capture, canonical_ips, direction_st
 from .coverage import CoverageBusy, CoverageRecorder, traffic_window
 from ..storage.sqlite_writer import busy
 from ..storage.capacity import accounting, version
+from ..storage.storage import STORAGE_PAUSES
 
 logger = logging.getLogger(__name__)
 ACTIVE = ("queued", "running", "paused", "stopping")
@@ -196,7 +197,7 @@ class MonitorService:
             "adaptive": control.status() if (control := self.controls.get(row["id"], {}).get("adaptive")) else None,
             "performance": performance,
             "recovery_reclaim": self.storage.recovery_reclaim_status(row["id"])
-                if row["pause_reason"] == "metadata_pressure" else None,
+                if row["pause_reason"] in STORAGE_PAUSES else None,
             "events": events,
         }
 
@@ -571,8 +572,7 @@ class MonitorService:
                     # Reserve room for a detailed trial. This is advisory, the
                     # existing hard checks still run on actual publication.
                     disk = self.storage.disk()
-                    healthy = (disk["free_ratio"] >= .18 and disk["free_bytes"] >= int(1.25 * 1024**3)
-                               and self.storage.has_capacity(self.settings.monitor_segment_bytes))
+                    healthy = disk["resume_safe"] and self.storage.has_capacity(self.settings.monitor_segment_bytes)
                     if healthy and (mode in SUMMARY_MODES or adaptive.status()["probing"]):
                         limit = self.storage.recovery_metadata_target(self.storage.policy().metadata_quota_bytes,
                                                                       "metadata_pressure", 0)
@@ -1131,13 +1131,7 @@ class MonitorService:
                 and reason == "service_restart"
                 and policy.get("on_restart")
             )
-            pressure = reason in (
-                "storage_pressure",
-                "disk_watermark",
-                "queue_pressure",
-                "metadata_pressure",
-                "coverage_write_busy",
-            ) and policy.get("on_pressure")
+            pressure = reason in (*STORAGE_PAUSES, "queue_pressure", "coverage_write_busy") and policy.get("on_pressure")
             if not (restart or pressure) or (job["next_resume_at"] or 0) > now:
                 continue
             with self.lock:
@@ -1145,17 +1139,19 @@ class MonitorService:
                 if control and not control["done"].is_set():
                     continue
             drained = self._drained(job["id"])
-            budget = (self.settings.monitor_queue_size + 4) * self.settings.monitor_segment_bytes
-            if drained and not self.storage.has_capacity(budget):
-                self.storage.reclaim_capacity(budget)
+            budget = self.storage.recovery_raw_budget
             disk = self.storage.disk()
             usage = self.storage.usage()
             quota = self.storage.policy()
+            if drained and (not disk["resume_safe"] or usage["accounted_bytes"] + budget > quota.raw_quota_bytes):
+                self.storage.reclaim_capacity(budget, recovery=job)
+                disk = self.storage.disk()
+                usage = self.storage.usage()
             target = self.storage.recovery_metadata_target(quota.metadata_quota_bytes, reason, job["metadata_required_bytes"])
             blocker = None
             if not drained:
                 blocker = "pending_segments"
-            elif disk["free_ratio"] < .18 or disk["free_bytes"] < int(1.25 * 1024**3):
+            elif not disk["resume_safe"]:
                 blocker = "disk_watermark"
             elif usage["accounted_bytes"] + budget > quota.raw_quota_bytes:
                 blocker = "raw_budget"
@@ -1167,7 +1163,8 @@ class MonitorService:
                 blocker = "metadata_demand_exceeds_quota"
             elif not self.storage.recovery_metadata_fits(target):
                 blocker = "metadata_headroom"
-                if reason == "metadata_pressure":
+                # The disk can reach its stop line in the same segment as L2.
+                if reason in STORAGE_PAUSES:
                     self.storage.request_recovery_reclaim(job["id"], target, quota.metadata_quota_bytes)
             safe = blocker is None
             checks = (0 if self.recovery_busy else job["healthy_checks"]) + 1 if safe else 0

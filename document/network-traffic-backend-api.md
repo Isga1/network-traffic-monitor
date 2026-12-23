@@ -153,6 +153,10 @@ P1 的告警提供只读查询：本地结果使用 `GET /captures/{capture_id}/
 
 `usage.metadata_accounting` 为 `table_pages`（L2 表与索引页）、`l2_allocation_upper_bound`（缺少 dbstat 时从整库活跃页起算的 L2 增量上界）或旧节点的 `database_active_page_upper_bound`。缺少 dbstat 时 L3 显示整库活跃页，两层数值不可相加。原包容量为实际文件加采集和转换预留，最高 5 GiB，包含异常保护。配额降到当前用量以下返回 409。
 
+`GET /storage` 中的 `disk.min_free_bytes` 为清理线，取 256 MiB 与卷容量 15% 中的较大值。`disk.resume_free_bytes` 为自动恢复所需的空闲字节数，取卷容量 18% 与清理线加采集余量中的较大值。采集余量取 64 MiB 与 `(MONITOR_QUEUE_SIZE + 4) × MONITOR_SEGMENT_BYTES` 中的较大值。`disk.safe` 和 `disk.resume_safe` 分别表示是否达到这两条线。位于两线之间时，正在运行的任务可继续采集，已暂停且允许自动恢复的任务会按恢复线分批回收。旧节点可能仅返回 `disk.safe`。
+
+当 `usage.metadata_accounting=table_pages` 且当前账本的 `capacity.metadata_exact=false` 时，节点会在后台重新校准 L2。恢复检查不等待扫描，校准期间不根据保守上界执行提前回收或自动恢复回收。校准完成后可通过 `capacity.metadata_exact` 和 `usage.metadata_bytes` 核对账本，分项仍以各自的采样时刻为准。
+
 从 0.7.8 起，`usage.metadata_bytes` 和 `usage.aggregate_bytes` 读取最近一次成功采样。首次采样前两者为 `null`。响应的 `capacity` 提供 `state`（`fresh`、`stale`、`refreshing` 或 `failed`）、`stale`、`measured_at`、`attempted_at`、`error` 及采样耗时 `l2_scan_ms` 和 `l3_scan_ms`。刷新失败时继续提供最近成功值及错误原因。P2.2.8 增加 `metadata_at`、`metadata_exact`、`version`、`current_version`，标识 L2 核算时刻、精确性和快照/当前版本（schema、L2、L3）。未变化时复用原测量时刻。L2 取数耗时包含等待共享校准或直接读账本，不能据此推断发生了一次全表遍历。GET 的 `Server-Timing` 单列 `policy`、`ledger`、`disk`、`l2`、`l3`、`metadata_lock`、`assets` 和 `serialize`。其中 `l2` 和 `l3` 是读取快照的耗时，代理另记 `agent_rpc`。
 
 清理状态包含 `task_id`、`state`、`phase`、开始和结束时间、`capacity_safe`（原包及磁盘水位）和 `error`。重复提交同一 `request_id` 返回已登记任务。当前有任务执行时，新 ID 返回 `409 / MAINTENANCE_IN_PROGRESS`，空请求体返回当前任务。服务重启将未结束的任务标为 `interrupted`，已登记的文件操作由恢复流程继续处理。GET 存储状态附带最近一次清理任务。
