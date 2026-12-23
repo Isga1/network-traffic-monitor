@@ -349,7 +349,7 @@ test("P2.0.1 切换包和批次清除锁定与预览，小屏 Tooltip 留在视�
   await expect(page.locator(".hex-bytes .highlighted")).toHaveCount(0);
   await expect(page.getByRole("tooltip")).toHaveCount(0);
   await page.getByRole("button", { name: "选择字节 26", exact: true }).click();
-  await page.getByRole("button", { name: "历史批次", exact: true }).click();
+  await page.getByRole("button", { name: "批次管理", exact: true }).click();
   await page
     .locator(".history-panel tbody tr")
     .filter({ hasText: a.name })

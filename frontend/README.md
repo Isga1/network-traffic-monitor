@@ -20,9 +20,10 @@ npm run test:e2e
 
 ## 前端架构
 
-- 首页 `/` 和只读详情 `/node/:nodeId` 共用 `StatusView.vue`。本地面板使用 `/node/local`。首页只读取在线节点最近一条历史和容量，进入详情后再加载趋势图与最近五条记录。后台健康检查由 Panel 执行，页面可见时每 15 秒读取一次状态，手动刷新会主动检查节点。
-- `/admin` 默认进入节点管理。后台页面为 `/admin/analysis`、`/admin/history`、`/admin/tasks`、`/admin/nodes`、`/admin/rules`、`/admin/monitor` 和 `/admin/storage`。原有无前缀的地址仍可使用。后台的侧栏、数据来源选择与全局弹层由 `App.vue` 管理。
-- 亮色与暗夜主题默认跟随系统，手动切换后使用浏览器的 `monitor-theme` 偏好。背景图随前端打包。`assets/glass.css` 定义主题颜色和毛玻璃样式，`assets/status.css` 负责节点布局。
+- 首页 `/` 和详情 `/node/:nodeId` 共用 `StatusView.vue`，本地面板使用 `/node/local`。首页显示在线节点的最近批次、存储用量和远程监控状态，概览按需加载趋势图与最近五条记录。页面可见时每 15 秒读取状态，手动刷新会主动检查节点。
+- 节点详情通过 `?tab=monitor`、`?tab=analysis`、`?tab=history` 进入相应视图。`NodeWorkspace.vue` 仅绑定已登记的当前节点，切换节点时释放旧的查询和选择。清理和删除操作在后台批次管理中进行。
+- `/admin` 默认进入节点管理。侧栏包含节点、告警规则、存储策略、离线导入、批次管理和外观设置。原有的 `/admin/analysis`、`/admin/monitor` 与所有无前缀的旧地址仍可使用。后台数据来源选择与全局弹层由 `App.vue` 管理。
+- 主题默认跟随系统。`stores/theme.ts` 从浏览器读取 `ntm.*` 偏好并兼容旧的 `monitor-theme`。在 `/admin/appearance` 中选择玻璃预设、渐变或湖景背景、卡片尺寸和动画效果。背景与图标均为本地资源。
 - 状态：`src/stores/workspace.ts` 使用 Pinia 管理跨页面共享状态（当前来源节点、选中的批次/监控窗口、上传队列、轮询与查询缓存状态）。页面内局部状态仍保留在各自视图/组件中，后续可按领域继续拆分为独立 store。
 - UI：`src/components/ui/` 提供 shadcn-vue 风格基础组件，Tailwind CSS v4 提供工具类与设计令牌，`assets/glass.css` 统一 Glassmorphism 视觉；`components/states/` 统一加载态、错误态与空状态。
 - 复用逻辑：`src/composables/` 提供 `usePolling`、`usePagination`、`useAsyncRequest`；`src/api/` 与 `src/types/` 按领域拆分请求、格式化与类型定义。

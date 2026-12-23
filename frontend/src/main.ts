@@ -9,10 +9,10 @@ import { createApp } from "vue";
 import { createPinia } from "pinia";
 import router from "./router/index";
 import App from "./components/layout/AuthShell.vue";
-import { useTheme } from "./composables/useTheme";
+import { useThemeStore } from "./stores/theme";
 
-useTheme();
 const app = createApp(App);
 app.use(createPinia());
+useThemeStore();
 app.use(router);
 router.isReady().then(() => app.mount("#app"));

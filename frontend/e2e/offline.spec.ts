@@ -47,7 +47,7 @@ test("上传、解析、曲线、筛选、分页、历史和窄屏布局", async
   await expect(page.locator(".chart-footer")).toContainText("入站");
   await page.getByRole("button", { name: "包数", exact: true }).click();
   await expect(page.locator(".chart-unit")).toHaveText("包 / s");
-  await page.getByRole("button", { name: "历史批次", exact: true }).click();
+  await page.getByRole("button", { name: "批次管理", exact: true }).click();
   await expect(
     page.getByRole("heading", { name: "历史批次", exact: true }),
   ).toBeVisible();

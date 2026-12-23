@@ -1,7 +1,7 @@
 import { computed, ref, shallowReactive, shallowRef, watch, type Ref } from "vue";
 import { useDocumentVisibility } from "@vueuse/core";
 import {
-  fetchHealth, fetchNodes, request, querySignal,
+  bytes, fetchHealth, fetchNodes, request, querySignal, nodeStates,
   type HistoryCapture, type NodeInfo, type Page,
 } from "@/api";
 import { usePolling } from "./usePolling";
@@ -12,14 +12,54 @@ export const statusPrefix = (id: string) => id === panelId ? "" : `/nodes/${enco
 interface StorageSummary {
   policy: { raw_quota_bytes: number };
   usage: { accounted_bytes: number; used_bytes: number; database_bytes: number };
-  disk: { free_ratio: number; free_bytes: number; safe: boolean };
+  disk: { free_ratio: number; free_bytes: number; safe: boolean; resume_safe?: boolean };
+}
+
+interface MonitorSummary {
+  status: string;
+  source_label?: string;
 }
 
 export interface NodeSnapshot {
+  monitor?: MonitorSummary;
+  monitorError?: string;
   history?: Page<HistoryCapture>;
   storage?: StorageSummary;
   historyError?: string;
   storageError?: string;
+}
+
+export function diskStatus(disk: StorageSummary["disk"]) {
+  if (!disk.safe) return "空间不足";
+  if (disk.resume_safe === false) return "未达恢复线";
+  return "水位正常";
+}
+
+export function describeNode(node: NodeInfo) {
+  const isLocal = node.node_id === panelId;
+  const health = node.health;
+  const limit = isLocal ? health?.limits?.max_upload_bytes : health?.limits?.capture_max_bytes;
+  const address = node.base_url || "—";
+  let addressLabel = address;
+  if (isLocal) addressLabel = "Panel 本地工作区";
+  else if (node.transport === "wss") addressLabel = "WSS 主动隧道";
+  else {
+    try { addressLabel = new URL(address).host; } catch { /* Display the registered value. */ }
+  }
+  return {
+    id: node.node_id, name: node.name, isLocal, addressLabel,
+    transportLabel: isLocal ? "LOCAL" : node.transport === "wss" ? "WSS" :
+      address.startsWith("https:") ? "HTTPS" : "HTTP",
+    online: node.reachability === "online",
+    status: nodeStates[node.reachability] || "未知",
+    checkedAt: isLocal ? null : node.checked_at,
+    versionLabel: isLocal ? `v${__MONITOR_VERSION__}` : node.agent_version ? `v${node.agent_version}` : "Agent",
+    analysisReady: !!health?.analysis_ready,
+    captureReady: !!health?.capture_ready,
+    tsharkVersion: health?.tshark?.version,
+    maxBytesLabel: limit ? bytes(limit) : "—",
+    error: node.error || (health && !health.analysis_ready ? health.tshark?.message || "解析引擎未就绪" : null),
+  };
 }
 
 function message(reason: unknown) {
@@ -29,19 +69,23 @@ function message(reason: unknown) {
 async function readSnapshot(id: string, detail: boolean, signal: AbortSignal): Promise<NodeSnapshot> {
   const root = statusPrefix(id);
   const options = { signal: querySignal(signal) };
-  const [history, storage] = await Promise.allSettled([
+  const [history, storage, monitors] = await Promise.allSettled([
     request<Page<HistoryCapture>>(`${root}/captures?limit=${detail ? 5 : 1}&include_monitors=true`, options),
     request<StorageSummary>(root + "/storage", options),
+    id === panelId ? undefined : request<Page<MonitorSummary>>(root + "/monitor/jobs?limit=5", options),
   ]);
   const snapshot: NodeSnapshot = {};
   if (history.status === "fulfilled") snapshot.history = history.value;
   else snapshot.historyError = message(history.reason);
   if (storage.status === "fulfilled") snapshot.storage = storage.value;
   else snapshot.storageError = message(storage.reason);
+  if (monitors.status === "fulfilled") {
+    snapshot.monitor = monitors.value?.items.find(item => ["running", "paused", "queued", "stopping"].includes(item.status));
+  } else snapshot.monitorError = message(monitors.reason);
   return snapshot;
 }
 
-export function useNodeStatus(nodeId: Ref<string>) {
+export function useNodeStatus(nodeId: Ref<string>, showSnapshot: Ref<boolean>) {
   const nodes = shallowRef<NodeInfo[]>([]);
   const selected = computed(() => nodes.value.find(node => node.node_id === nodeId.value));
   const snapshots = shallowReactive(new Map<string, NodeSnapshot>());
@@ -64,7 +108,7 @@ export function useNodeStatus(nodeId: Ref<string>) {
       const errors: string[] = [];
       if (health.status === "fulfilled") {
         items.push({
-          node_id: panelId, name: "本地分析节点", base_url: "", reachability: "online",
+          node_id: panelId, name: "本地观测节点", base_url: "", reachability: "online",
           checked_at: new Date().toISOString(), health: health.value, error: null,
         });
       } else errors.push("本地面板连接失败，" + message(health.reason));
@@ -75,6 +119,7 @@ export function useNodeStatus(nodeId: Ref<string>) {
       const online = new Set(items.filter(node => node.reachability === "online").map(node => node.node_id));
       for (const id of snapshots.keys()) if (!online.has(id)) snapshots.delete(id);
 
+      if (!showSnapshot.value) return;
       const detail = !!nodeId.value;
       const queue = [...online].filter(id => !detail || nodeId.value === id);
       // Bound the number of simultaneous requests relayed through the panel.
@@ -95,7 +140,7 @@ export function useNodeStatus(nodeId: Ref<string>) {
   }
 
   const poller = usePolling(refresh, 15000);
-  watch([nodeId, visibility], (_, __, onCleanup) => {
+  watch([nodeId, visibility, showSnapshot], (_, __, onCleanup) => {
     if (visibility.value === "hidden") return;
     void refresh();
     poller.start();

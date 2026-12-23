@@ -56,7 +56,7 @@ async function seed(page: Page, tiny = false) {
 test("P2.0 本地原包清理与整批删除有独立确认和反馈", async ({ page }) => {
   const capture = await seed(page);
   await page.goto("/admin/analysis");
-  await page.getByRole("button", { name: "历史批次", exact: true }).click();
+  await page.getByRole("button", { name: "批次管理", exact: true }).click();
   const row = page
     .locator(".history-panel tbody tr")
     .filter({ hasText: capture.name });
@@ -464,7 +464,7 @@ test("P2.0 节点批次清理、失败反馈及重试不影响其他数据", asy
   ).json();
   const root = `/api/v1/nodes/${node.node_id}/captures/${done.capture_id}`;
   await page.goto("/admin/analysis");
-  await page.getByRole("button", { name: "历史批次", exact: true }).click();
+  await page.getByRole("button", { name: "批次管理", exact: true }).click();
   await page.getByLabel("数据来源", { exact: true }).selectOption(node.node_id);
   const row = page.locator(".history-panel tbody tr").filter({ hasText: name });
   await row.getByRole("button", { name: "清理原包", exact: true }).click();

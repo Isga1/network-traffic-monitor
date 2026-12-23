@@ -1,14 +1,10 @@
-import { createGlobalState, useColorMode } from "@vueuse/core";
-import { watchEffect } from "vue";
+import { computed } from "vue";
+import { useThemeStore } from "@/stores/theme";
 
-export const useTheme = createGlobalState(() => {
-  const theme = useColorMode({
-    attribute: "data-theme",
-    storageKey: "monitor-theme",
+export function useTheme() {
+  const theme = useThemeStore();
+  return computed<"light" | "dark">({
+    get: () => theme.isDark ? "dark" : "light",
+    set: mode => { theme.themeMode = mode; },
   });
-  watchEffect(() => {
-    document.querySelector('meta[name="theme-color"]')
-      ?.setAttribute("content", theme.value === "dark" ? "#0d1830" : "#d8eaff");
-  });
-  return theme;
-});
+}

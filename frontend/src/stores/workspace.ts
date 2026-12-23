@@ -1,6 +1,6 @@
 import { defineStore } from "pinia";
 import { useRoute, useRouter } from "vue-router";
-import type { ViewName } from "../router/names";
+import { detailTab, type ViewName } from "../router/names";
 import { offlineLevel, offlineReason, type OfflineMode } from "../offline-analysis";
 import { localIpReason, unknownDirection } from "../local-addresses";
 import {
@@ -46,13 +46,18 @@ const route = useRoute();
 
 const router = useRouter();
 
-const routeView = ref<ViewName>((route.name as ViewName) || "analysis");
+const routeView = ref<ViewName>(route.name === "detail" ? "analysis" : route.name as ViewName);
 const view = computed<ViewName>({
   get: () => routeView.value,
   set: (value) => {
     if (disposed) return;
     routeView.value = value;
-    if (route.name !== value) void router.push({ name: value });
+    if (route.name === "detail" && detailTab(value) !== "overview") {
+      if (route.query.tab !== value) void router.replace({ query: { tab: value } });
+    } else if (route.name !== value) {
+      const node = value === "monitor" ? monitorNodeId.value : sourceNodeId.value;
+      void router.push({ name: value, query: node ? { node } : {} });
+    }
   },
 });
 function navigate(name: ViewName) {
@@ -116,7 +121,7 @@ function restoreMonitorNode() {
 }
 
 watch(captureNodes, () => {
-  if (view.value === "monitor") restoreMonitorNode();
+  if (route.name !== "detail" && view.value === "monitor") restoreMonitorNode();
 });
 
 function openContinuous() {
@@ -173,7 +178,7 @@ async function switchSource(nodeId: string) {
   trafficVersion++;
   historyVersion++;
   sourceNodeId.value = nodeId;
-  if (route.query.node && route.query.node !== nodeId)
+  if (route.name !== "detail" && route.query.node && route.query.node !== nodeId)
     void router.replace({ query: { ...route.query, node: nodeId || undefined } });
   historySort.value = null;
   selectedId.value = "";
@@ -1003,6 +1008,10 @@ function dropFile(event: DragEvent) {
 }
 
 async function openUpload() {
+  if (route.name === "detail") {
+    view.value = "tasks";
+    return;
+  }
   previousFocus = document.activeElement as HTMLElement;
   showUpload.value = true;
   uploadError.value = "";
@@ -1185,13 +1194,14 @@ async function pollJobs() {
 async function initialize() {
   disposed = false;
   const nodeId = route.query.node;
-  if (typeof nodeId === "string" && nodeId && ["history", "analysis", "nodes"].includes(view.value)) {
+  if (typeof nodeId === "string" && nodeId) {
     // Only a registered node may become the API prefix of a detail link.
     await run(() => loadNodes(false));
     if (disposed || route.query.node !== nodeId) return;
     const source = nodes.value.find(node => node.node_id === nodeId);
     if (!source) {
       error.value ||= "节点不存在或已移除";
+      await router.replace({ name: "nodes" });
       return;
     }
     sourceNodeId.value = nodeId;
@@ -1214,7 +1224,8 @@ function dispose() {
 watch(
   () => route.name,
   (name) => {
-    const current = (name as ViewName) || "analysis";
+    if (!name || name === "detail" || name === "home") return;
+    const current = name as ViewName;
     routeView.value = current;
     if (current === "history") void run(() => loadHistory());
     else if (current === "tasks") void run(() => loadJobs());

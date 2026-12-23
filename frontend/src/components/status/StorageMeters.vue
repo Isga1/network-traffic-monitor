@@ -27,7 +27,7 @@ const disk = computed(() => storage.value ? (1 - storage.value.disk.free_ratio) 
         <p><HardDrive :size="14" />磁盘占用
           <strong>{{ storage ? disk.toFixed(1) + "%" : "—" }}</strong>
         </p>
-        <div class="meter-track disk" :class="{ unsafe: storage && !storage.disk.safe }">
+        <div class="meter-track disk" :class="{ unsafe: storage && (!storage.disk.safe || storage.disk.resume_safe === false) }">
           <i :style="{ width: disk + '%' }" />
         </div>
       </div>

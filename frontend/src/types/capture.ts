@@ -158,6 +158,7 @@ export interface Health {
   tshark: { version: string | null; message: string | null };
   limits: {
     max_upload_bytes: number;
+    capture_max_bytes?: number;
     raw_quota_bytes: number;
     raw_retention_days: number;
   };

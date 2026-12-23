@@ -225,12 +225,6 @@
   color: var(--warning);
   font-weight: 600;
 }
-.sidebar {
-  overflow-y: auto;
-}
-.sidebar-bottom {
-  flex-shrink: 0;
-}
 @media (max-width: 1100px) {
   .node-grid {
     grid-template-columns: minmax(0, 1fr);
@@ -331,8 +325,5 @@
   .analysis-tabs > button > span {
     font-size: 10px;
     padding: 2px 4px;
-  }
-  .sidebar {
-    overflow-y: visible;
   }
 }

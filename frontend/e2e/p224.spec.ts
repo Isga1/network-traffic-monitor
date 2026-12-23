@@ -69,7 +69,7 @@ test("从历史不同页选择批次并检查批量确认、导出和清理结�
   await expect.poll(async () => (await (await page.request.get(`/api/v1/imports/${jobs[10]}`)).json()).status,
     { timeout: 20000 }).toBe("completed");
   await page.goto("/admin/analysis");
-  await page.getByRole("button", { name: "历史批次", exact: true }).click();
+  await page.getByRole("button", { name: "批次管理", exact: true }).click();
   await page.getByLabel("批次每页条数").selectOption("10");
   await page.getByRole("checkbox", { name: "选择批次 P224 batch 10.pcap", exact: true }).check();
   await page.getByRole("button", { name: "下一页批次" }).click();
@@ -97,7 +97,7 @@ test("从历史不同页选择批次并检查批量确认、导出和清理结�
     json: { items: [], total: 0, limit: 10, offset: 0 },
   }));
   await page.reload();
-  await page.getByRole("button", { name: "历史批次", exact: true }).click();
+  await page.getByRole("button", { name: "批次管理", exact: true }).click();
   await page.getByRole("checkbox", { name: "选择批次 P224 batch 10.pcap", exact: true }).check();
   const source = page.getByLabel("数据来源", { exact: true });
   await source.selectOption(node);
