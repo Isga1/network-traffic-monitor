@@ -35,6 +35,12 @@ class DetailUnavailable(Exception):
     pass
 
 
+def sqlite_full(error):
+    # Python 3.10 exposes neither sqlite_errorcode nor SQLITE_FULL.
+    code = getattr(error, "sqlite_errorcode", 0) & 255
+    return code == getattr(sqlite3, "SQLITE_FULL", 13) or str(error) == "database or disk is full"
+
+
 class OfflineSummary:
     def __init__(self, row):
         self.row = row
@@ -242,9 +248,10 @@ def attempt_detail(db, row, analysis, local, stage, mapping, flows, packets):
     except (MetadataPressure, CalibrationRequired):
         return "l2_quota"
     except sqlite3.OperationalError as error:
-        if busy(error) or (getattr(error, "sqlite_errorcode", 0) & 255) == sqlite3.SQLITE_INTERRUPT:
+        code = getattr(error, "sqlite_errorcode", 0) & 255
+        if busy(error) or code == getattr(sqlite3, "SQLITE_INTERRUPT", 9) or str(error) == "interrupted":
             return "writer_budget"
-        if (getattr(error, "sqlite_errorcode", 0) & 255) == sqlite3.SQLITE_FULL:
+        if sqlite_full(error):
             return "disk_watermark"
         raise
 
@@ -325,7 +332,7 @@ def run_import(service, capture_id):
                     try:
                         stage.append(packet)
                     except sqlite3.Error as error:
-                        if (getattr(error, "sqlite_errorcode", 0) & 255) != sqlite3.SQLITE_FULL:
+                        if not sqlite_full(error):
                             raise
                         failure = "stage_limit"
 
@@ -352,7 +359,7 @@ def run_import(service, capture_id):
                 try:
                     stage.finish()
                 except sqlite3.Error as error:
-                    if (getattr(error, "sqlite_errorcode", 0) & 255) != sqlite3.SQLITE_FULL:
+                    if not sqlite_full(error):
                         raise
                     failure = "stage_limit"
             publish_aggregates(db, row, analysis, summary, raw, features.pack())

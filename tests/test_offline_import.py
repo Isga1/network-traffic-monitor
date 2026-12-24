@@ -136,11 +136,13 @@ def test_stage_capacity_exhaustion_keeps_flow_and_aggregate_results(client, tmp_
     stamp = time.time()
     pcap = write_pcap(tmp_path / "stage.pcap", ((stamp, frame(), None) for _ in range(2400)))
     monkeypatch.setattr(offline_import, "MAX_STAGE_BYTES", 64 * 1024)
-    job = upload(client, pcap)
+    job = upload(client, pcap, local_ips=["10.0.0.1"])
     assert job["offline_analysis"]["published"] == "flows"
     assert job["offline_analysis"]["reason"] == "stage_limit"
     batch = client.get("/api/v1/captures/" + job["capture_id"]).raise_for_status().json()
     assert batch["total_packet_count"] == 2400 and batch["flow_count"] == 1
+    stats = client.get(f"/api/v1/captures/{job['capture_id']}/insights").raise_for_status().json()
+    assert stats["remote_hosts"][0]["packet_count"] == stats["remote_ports"][0]["packet_count"] == 2400
     assert not list(client.app.state.settings.data_dir.glob(".packet-index-*.sqlite"))
 
 
