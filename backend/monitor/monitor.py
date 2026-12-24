@@ -308,8 +308,15 @@ class MonitorService:
 
     @staticmethod
     def _automatic_addresses(row):
+        mode = json.loads(row["local_ip_status"] or "{}").get("mode")
+        if mode:
+            return mode == "auto"
         params = json.loads(row["parameters"])
-        return "local_ips" in params and params["local_ips"] is None
+        # Before address modes existed the UI submitted [] for an empty field.
+        # Keep the original request intact for idempotent retries.
+        if "local_ips" in params and params["local_ips"] is None:
+            return True
+        return not params.get("local_ips") and not json.loads(row["local_ips"])
 
     def _refresh_addresses(self, job_id, interface, stop):
         try:
@@ -693,11 +700,15 @@ class MonitorService:
             row = self.get(job_id)
             auto_addresses = self._automatic_addresses(row)
             address_refresh = None
-            next_address_refresh = time.monotonic() + (0 if row["process_starts"] else ADDRESS_REFRESH_SECONDS)
             slots = self.settings.monitor_queue_size + 3
             if any(root.glob("*.pcapng")):
                 control["reason"] = "pending_recovery"
                 return
+            # CoverageRecorder snapshots addresses when it first sees a file.
+            # On resume, resolve them before dumpcap can open the first file.
+            if auto_addresses and json.loads(row["local_ip_status"] or "{}").get("reason") == "address_refresh_pending":
+                self._refresh_addresses(job_id, row["interface"], control["stop"])
+            next_address_refresh = time.monotonic() + ADDRESS_REFRESH_SECONDS
             budget = slots * self.settings.monitor_segment_bytes
             if not self.storage.reserve(
                 reservation, job_id, "ring", f"rings/{job_id}/", budget

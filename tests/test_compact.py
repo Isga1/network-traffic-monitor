@@ -17,7 +17,8 @@ def test_compact_migration_and_restart(settings, tmp_path, baseline):
         job, ids = session(client, tmp_path)
         root = "/api/v1/analysis/monitors/"+job
         urls = [root+"/flows",root+"/packets?protocol=tcp&port=443&sort=frame_length&order=desc",
-                root+"/insights", root+"/packets?start=1970-01-01T00:01:40.9Z"]
+                root+"/insights", root+"/insights?temporary_local_ips=10.0.0.2&direction=outbound",
+                root+"/packets?start=1970-01-01T00:01:40.9Z"]
         expected = [client.get(url).json() for url in urls]
         path = client.app.state.database.path
         available = client.app.state.storage.dbstat_available

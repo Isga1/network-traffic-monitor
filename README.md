@@ -137,7 +137,9 @@ Linux 的回环设备通常为 `lo`；应使用 `/api/v1/capture/interfaces` 返
 
 互斥分类优先级已确认：**DNS → HTTP → QUIC → TLS → TCP → UDP → ICMP → ARP → 其他／未知**。mDNS 归 DNS，HTTP/2、HTTP/3 归 HTTP，SSL 归 TLS，ICMPv6 归 ICMP；每个捕获帧只计一次，包含未纳入流统计的帧。仅根据实际解码层分类，不用端口推测 HTTPS。未知与其他类别即使为零也保留在图例和数据表中。单独的“协议层级统计（非互斥）”逐层计数，不能将各层相加作为总量。
 
-远端排行只统计**恰有一个端点匹配批次本机 IP**的包，远端端口是该远端实际使用的端口，区分 TCP / UDP。未指定本机 IP 时不猜测远端；两端均匹配或均不匹配的包单独报告无法归属数。Top N 外的已归属流量显示为“其余远端”，便于对账。
+远端排行只统计**恰有一端匹配本机 IP 或本地网段**的包，远端端口区分 TCP 和 UDP。未指定本机地址、两端均匹配或均不匹配的包计入未归属数。Top N 外的已归属流量显示为“其余远端”，便于对账。
+
+如果协议图有数据、远端排行为空，可在两张排行图上方输入采集时的本机 IPv4 或 IPv6，点击「临时重算」。节点采集也可先点「填入当前网卡 IP」，核对地址在采集后是否变化。重算仅对当前统计范围内仍保留逐包索引的报文生效，方向筛选使用重新判定的方向。点击「恢复原统计」即可回到采集时的记录。原始报文、历史汇总、其他分析页和监控配置均保持不变。
 
 支持 IP、端口、解码协议、包方向和时间范围筛选。新批次的整批分布在解析成功事务内持久化，原包清理后仍可查看；筛选需要逐包索引，已清理时给出明确提示。旧批次有完整索引时可补建；此前已失去原包及索引且没有保存分布的批次，不会从流表伪造应用协议分布。
 
@@ -188,7 +190,7 @@ Linux 的回环设备通常为 `lo`；应使用 `/api/v1/capture/interfaces` 返
 | GET | `/captures/{capture_id}/packets/{packet_id}/bytes` | `application/octet-stream`，返回实际捕获字节；`X-Frame-Length` / `X-Captured-Length` 响应头说明两种长度 |
 | DELETE | `/captures/{capture_id}/raw` | 清理原包与逐包索引，保留汇总和告警；重复安全 |
 | DELETE | `/captures/{capture_id}` | 删除整个批次及告警；重复安全，任务历史标记结果已删除 |
-| GET | `/captures/{capture_id}/insights` | `metric=bytes/packets`、`top_n=1..50`；支持 `ip/port/protocol/direction/start/end`，返回互斥分类、协议层级、远端排行与余量 |
+| GET | `/captures/{capture_id}/insights`、`/analysis/monitors/{job_id}/insights` | `metric=bytes/packets`、`top_n=1..50`，支持 `ip/port/protocol/direction/start/end`。可选 `temporary_local_ips` 接受逗号分隔的 1–64 个本机 IP，仅在本次查询重算方向和远端排行 |
 | GET / POST | `/alert-rules` | 列出或创建当前实例的阈值规则 |
 | PUT / DELETE | `/alert-rules/{rule_id}` | 全量更新、启停或删除规则 |
 | GET | `/captures/{capture_id}/alerts` | 分页只读查询历史告警 |

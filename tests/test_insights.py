@@ -57,6 +57,36 @@ def test_insights_time_filter_validation_and_full_deletion(client, tmp_path):
         assert db.execute('SELECT COUNT(*) FROM capture_insights').fetchone()[0]==0
 
 
+def test_temporary_local_addresses_recompute_only_the_current_insights_query(client, tmp_path):
+    records = [
+        (1.0, frame(), 130),
+        (2.0, frame("2001:db8::2", "2001:db8::1", 53, 50000, "UDP"), 100),
+        (3.0, frame("10.0.0.3", "10.0.0.4"), 120),
+        (4.0, frame("10.0.0.1", "10.0.0.1"), 95),
+        (5.0, bytes.fromhex("00112233445566778899aabb0806") + bytes(28), None),
+    ]
+    capture = import_file(client, write_pcap(tmp_path / "directions.pcap", records), local_ips=())
+    root = f"/api/v1/captures/{capture['capture_id']}"
+    original = client.get(root + "/insights").raise_for_status().json()
+    assert original["unassigned_packet_count"] == 5
+    params = {"temporary_local_ips": "10.0.0.1,2001:0db8::1"}
+    data = client.get(root + "/insights", params=params).raise_for_status().json()
+    assert data["temporary_local_ips"] == data["local_ips"] == ["10.0.0.1", "2001:db8::1"]
+    assert data["distribution"] == original["distribution"]
+    assert data["unassigned_packet_count"] == 3
+    assert [host["name"] for host in data["remote_hosts"]] == ["10.0.0.2", "2001:db8::2"]
+    assert [port["name"] for port in data["remote_ports"]] == ["TCP/443", "UDP/53"]
+    inbound = client.get(root + "/insights", params={**params, "direction": "inbound"}).raise_for_status().json()
+    assert inbound["total_packet_count"] == 1 and inbound["remote_ports"][0]["name"] == "UDP/53"
+    assert client.get(root + "/insights").json() == original
+    assert client.get(root + "/packets?direction=unknown").json()["total"] == 5
+    for invalid in ("", "bad", "10.0.0.1,", ",".join(["::1"] * 65)):
+        assert client.get(root + "/insights", params={"temporary_local_ips": invalid}).status_code == 422
+    client.delete(root + "/raw").raise_for_status()
+    assert client.get(root + "/insights", params=params).status_code == 410
+    assert client.get(root + "/insights").json() == original
+
+
 def test_historical_index_backfill_and_missing_data_do_not_invent_distributions(client, baseline):
     job=import_file(client,baseline)
     root=f"/api/v1/captures/{job['capture_id']}"

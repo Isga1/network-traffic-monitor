@@ -546,6 +546,9 @@ onUnmounted(() => {
         {{ job.local_ips?.join("、") || localIpReason(job.local_ip_status?.reason) }}
         <template v-if="job.local_ip_status?.message"> · {{ job.local_ip_status.message }}</template>
       </p>
+      <p v-else class="notice">
+        此任务未记录本机 IP，无法识别报文方向和远端排行。可在「协议分布与 Top N」中填写采集时的本机 IP 临时重算。
+      </p>
       <p v-if="unknownDirection(job.direction_statistics)" class="muted">
         {{ unknownDirection(job.direction_statistics) }}
         <template v-if="job.direction_statistics && job.direction_statistics.accounted_packets < job.processed_packets">

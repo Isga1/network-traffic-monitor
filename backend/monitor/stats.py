@@ -7,6 +7,7 @@ from collections import defaultdict
 
 from ..http_utils import APIError, ip_condition, normalize_ip, utc
 from ..packets.api import packet_summary
+from ..packets.insights import INSIGHT_COLUMNS, temporary_packet_source
 
 
 FILTER_FIELDS = ("ip", "port", "protocol", "direction", "flow_id")
@@ -191,12 +192,12 @@ class Window:
             self.spans[cid] = (first, last) if first is not None and last - first + 1 <= limit else None
         return self.spans[cid]
 
-    def filters(self, filters):
+    def filters(self, filters, *, temporary_ips=None):
         """Compile packet filters and, when possible, their whole-tuple counterpart."""
         clauses, args, flow_clauses, flow_args = [], [], [], []
         use_flows = True
         ip, port, protocol, direction, flow_id, side = self.filter_values(filters)
-        if ip and side == "remote" and self.multiple_local_snapshots:
+        if ip and side == "remote" and (self.multiple_local_snapshots or temporary_ips):
             address = normalize_ip(ip)
             clauses.append("((source_ip=? AND direction='inbound') OR (destination_ip=? AND direction='outbound'))")
             args.extend((address, address))
@@ -469,13 +470,14 @@ class Window:
             offset = 0
         return rows
 
-    def insight_rollups(self, filters, attribution_ips, compiled):
+    def insight_rollups(self, filters, compiled, temporary_ips):
+        attribution_ips = temporary_ips or self.local_ips
         clauses, values, _, _ = compiled
         protocol = filters.get("protocol", "").lower() if len(clauses) == 1 and filters.get("protocol") else ""
-        key = self.key("insights", self.filter_values(filters), tuple(attribution_ips))
+        key = self.key("insights", self.filter_values(filters), tuple(temporary_ips))
         if (cached := self.cache.get(key, self.timing)) is not None:
             return cached
-        use_rollups = not clauses or bool(protocol)
+        use_rollups = not temporary_ips and (not clauses or bool(protocol))
         scan = list(self.edges) if use_rollups else list(self.captures)
 
         parts = []
@@ -484,7 +486,7 @@ class Window:
                 parts.append(merge_insights(self.insight_blocks(attribution_ips, scan, protocol), attribution_ips))
         if scan:
             with self.timing.measure("scan"):
-                parts.append(merge_insights(self.packet_insight_groups(scan, clauses, values), attribution_ips))
+                parts.append(merge_insights(self.packet_insight_groups(scan, clauses, values, temporary_ips), attribution_ips))
         with self.timing.measure("aggregate"):
             result = parts[0] if len(parts) == 1 else merge_insights(parts, attribution_ips)
         return self.cache.put(key, result)
@@ -528,10 +530,17 @@ class Window:
             scan.extend(missing)
             yield summary
 
-    def packet_insight_groups(self, ids, clauses, values):
-        columns = "protocols,protocol,source_ip,destination_ip,source_port,destination_port,transport_protocol,frame_length,direction"
+    def packet_insight_groups(self, ids, clauses, values, temporary_ips):
         for offset in range(0, len(ids), 64):
-            source, args = self.packet_sources(ids[offset:offset + 64], clauses, values, columns)
+            batch = ids[offset:offset + 64]
+            if temporary_ips:
+                source, args = self.packet_sources(batch)
+                source, args = temporary_packet_source(source, args, temporary_ips)
+                if clauses:
+                    source = f"SELECT * FROM ({source}) WHERE {' AND '.join(clauses)}"
+                    args.extend(values)
+            else:
+                source, args = self.packet_sources(batch, clauses, values, INSIGHT_COLUMNS + ",direction")
             groups = self.c.execute(f"""
                 SELECT protocols,protocol,CASE remote WHEN 1 THEN destination_ip WHEN 2 THEN source_ip END AS host,
                     CASE WHEN source_port IS NOT NULL AND destination_port IS NOT NULL THEN

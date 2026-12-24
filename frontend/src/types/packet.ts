@@ -68,6 +68,8 @@ export interface CaptureInsights {
   remote_packet_count: number;
   unassigned_packet_count: number;
   local_ips: string[];
+  temporary_local_ips?: string[];
+  indexed_segments_available?: boolean;
   local_networks?: string[];
   dimension_overflow?: Record<string, { packet_count: number; byte_count: number }>;
   hierarchy: (InsightCount & {

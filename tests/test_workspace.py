@@ -11,7 +11,7 @@ from backend.analysis.workspace import MonitorScope
 from conftest import frame, import_file, write_pcap
 
 
-def session(client, tmp_path):
+def session(client, tmp_path, local_ips=("10.0.0.1",)):
     job_id = str(uuid4())
     with client.app.state.database.connect() as c:
         c.execute(
@@ -39,7 +39,7 @@ def session(client, tmp_path):
         )
     ):
         capture = import_file(
-            client, write_pcap(tmp_path / f"{i}.pcap", records), local_ips=("10.0.0.1",)
+            client, write_pcap(tmp_path / f"{i}.pcap", records), local_ips=local_ips
         )["capture_id"]
         captures.append(capture)
         with client.app.state.database.connect() as c:
@@ -53,6 +53,35 @@ def session(client, tmp_path):
             )
             publish_segment(c, capture)
     return job_id, captures
+
+
+def test_temporary_monitor_ips_bypass_rollups_and_isolate_cached_ranges(client, tmp_path):
+    job, captures = session(client, tmp_path, local_ips=())
+    root = f"/api/v1/analysis/monitors/{job}/insights"
+    original = client.get(root).raise_for_status().json()
+    assert original["total_packet_count"] == original["unassigned_packet_count"] == 4
+    assert original["remote_hosts"] == original["remote_ports"] == []
+    params = {"temporary_local_ips": "10.0.0.1"}
+    preview = client.get(root, params=params).raise_for_status().json()
+    assert preview["remote_packet_count"] == 4 and preview["distribution"] == original["distribution"]
+    assert preview["remote_hosts"][0]["name"] == "10.0.0.2"
+    assert preview["remote_ports"][0]["name"] == "TCP/443"
+    swapped = client.get(root, params={"temporary_local_ips": "10.0.0.2"}).raise_for_status().json()
+    assert swapped["remote_hosts"][0]["name"] == "10.0.0.1"
+    assert swapped["remote_ports"][0]["name"] == "TCP/50000"
+    query = {**params, "direction": "outbound", "protocol": "tcp", "ip_side": "remote",
+             "ip": "10.0.0.2", "port": 443, "start": "1970-01-01T00:01:41Z"}
+    filtered = client.get(root, params=query).raise_for_status().json()
+    assert filtered["total_packet_count"] == filtered["remote_packet_count"] == 2
+    assert client.get(root).json() == original
+    with client.app.state.database.connect() as c:
+        c.execute("UPDATE captures SET packet_index_status='unavailable' WHERE id=?", (captures[0],))
+    partial = client.get(root, params=params).raise_for_status().json()
+    assert partial["total_packet_count"] == 2 and partial["participation"]["missing_count"] == 1
+    with client.app.state.database.connect() as c:
+        c.execute("UPDATE captures SET packet_index_status='unavailable' WHERE id=?", (captures[1],))
+    assert client.get(root, params=params).status_code == 410
+    assert client.get(root).json()["total_packet_count"] == 4
 
 
 def test_history_reads_published_counters_and_retention_without_analysis(client, tmp_path, monkeypatch):

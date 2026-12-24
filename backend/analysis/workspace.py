@@ -13,7 +13,7 @@ from .query import AnalysisCache, AnalysisTiming, run_analysis
 from ..http_utils import APIError, utc
 from .book import annotate_page
 from ..query_order import FLOW_SORT, PACKET_SORT, order_sql, sort_echo
-from ..packets.insights import exclusive_distribution, protocol_hierarchy, CATEGORY_ORDER
+from ..packets.insights import exclusive_distribution, parse_temporary_ips, protocol_hierarchy, CATEGORY_ORDER
 from ..packets.api import packet_boundary
 from ..monitor.coverage import traffic_window
 from ..monitor.retention import alert_evidence, chart_evidence, participation
@@ -352,14 +352,17 @@ def create_workspace_router(app):
     async def insights(
         job_id: UUID, request: Request, start: str | None = None, end: str | None = None,
         metric: str = "bytes", top_n: int = Query(10, ge=1, le=50),
+        temporary_local_ips: str | None = Query(None, max_length=3072),
     ):
         if metric not in ("packets", "bytes"):
             raise APIError(422, "INVALID_PARAMETER", "统计指标须为 packets 或 bytes")
+        temporary_ips = parse_temporary_ips(temporary_local_ips)
 
         def page(c, selected):
             window = Window(selected, c)
             filters = request.query_params
-            extra = window.retained("insights", filters)
+            # Stored summaries do not contain the two endpoints needed to reassign direction.
+            extra = set() if temporary_ips else window.retained("insights", filters)
             def eligible(row):
                 return metadata_ready(row) or row["capture_id"] in extra
             has_evidence = any(eligible(s) for s in selected.segments)
@@ -369,12 +372,11 @@ def create_workspace_router(app):
                     "该范围的包元数据已不可用；请查看仍保留的聚合粒度或其他时间范围",
                 )
             evidence = participation(selected, "insights", eligible)
-            compiled = window.filters(filters)
-            local_ips = window.local_ips
-            key = window.key("insights_page", window.filter_values(filters), tuple(local_ips), metric, top_n)
+            compiled = window.filters(filters, temporary_ips=temporary_ips)
+            key = window.key("insights_page", window.filter_values(filters), tuple(temporary_ips), metric, top_n)
             if (cached := window.cache.get(key, selected.timing)) is not None:
                 return {**cached, "participation": evidence, "coverage": selected.coverage()}
-            result = window.insight_rollups(filters, local_ips, compiled)
+            result = window.insight_rollups(filters, compiled, temporary_ips)
             column = "packet_count" if metric == "packets" else "byte_count"
             with selected.timing.measure("sort"):
                 hosts = sorted(result["remote_hosts"], key=lambda row: (-row[column], row["name"]))[:top_n]
@@ -387,6 +389,8 @@ def create_workspace_router(app):
                 response = {
                     **result,
                     "capture_id": str(job_id),
+                    "temporary_local_ips": temporary_ips,
+                    "indexed_segments_available": any(metadata_ready(s) for s in selected.segments),
                     "capture_total_packet_count": result["total_packet_count"],
                     "capture_total_byte_count": result["total_byte_count"],
                     "distribution": exclusive_distribution(result["protocol_stacks"]),

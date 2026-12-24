@@ -121,6 +121,12 @@
 .insight-grid > :first-child {
   grid-column: 1/-1;
 }
+.insight-grid > .panel + .panel {
+  margin-top: 0;
+}
+.insights-workspace .insight-help {
+  overflow-wrap: anywhere;
+}
 .insight-chart {
   min-width: 0;
   overflow: hidden;

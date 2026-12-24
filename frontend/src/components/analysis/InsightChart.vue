@@ -31,6 +31,7 @@ echarts.use([
 const props = defineProps<{
   title: string;
   context: string;
+  emptyMessage?: string;
   rows: InsightCount[];
   metric: "packets" | "bytes";
   type: "pie" | "bar";
@@ -40,6 +41,7 @@ const props = defineProps<{
 }>();
 defineEmits<{ exportData: [] }>();
 const plot = ref<HTMLElement | null>(null),
+  compactPie = ref(false),
   disabled = ref<string[]>([]),
   zoom = ref(1),
   pan = ref({ x: 0, y: 0 });
@@ -140,10 +142,11 @@ async function render() {
         series: [
           {
             type: "pie",
-            radius: ["22%", "66%"],
+            radius: compactPie.value ? ["20%", "55%"] : ["22%", "66%"],
             center: ["50%", "57%"],
             avoidLabelOverlap: true,
-            label: { formatter: "{b}: {d}%", fontSize: 11, color: labelColor },
+            label: { formatter: compactPie.value ? "{d}%" : "{b}: {d}%", fontSize: 11, color: labelColor },
+            labelLine: compactPie.value ? { length: 8, length2: 6 } : {},
             data: props.rows.map((row) => ({
               name: label(row.name),
               value: row[column.value],
@@ -213,11 +216,23 @@ function download() {
   if (!chart) return;
   const a = document.createElement("a");
   a.download = props.filename + ".png";
-  a.href = chart.getDataURL({
-    type: "png",
-    pixelRatio: 2,
-    backgroundColor: theme.value === "dark" ? "#15253d" : "#ffffff",
-  });
+  // Narrow charts rely on the HTML legend. Restore names in the standalone PNG.
+  const expanded = props.type === "pie" && compactPie.value
+    ? echarts.init(document.createElement("div"), undefined, { width: 1080, height: 480 })
+    : undefined;
+  try {
+    if (expanded) {
+      expanded.setOption(chart.getOption());
+      expanded.setOption({ series: [{ label: { formatter: "{b}: {d}%" } }] });
+    }
+    a.href = (expanded || chart).getDataURL({
+      type: "png",
+      pixelRatio: 2,
+      backgroundColor: theme.value === "dark" ? "#15253d" : "#ffffff",
+    });
+  } finally {
+    expanded?.dispose();
+  }
   a.click();
 }
 let drag: {
@@ -254,6 +269,7 @@ watch(
     props.metric,
     props.verticalScroll,
     theme.value,
+    compactPie.value,
     disabled.value,
   ],
   () => void render(),
@@ -268,7 +284,11 @@ watch(
   },
 );
 onMounted(() => {
-  observer = new ResizeObserver(() => chart?.resize());
+  observer = new ResizeObserver(([entry]) => {
+    if (!entry?.contentRect.width) return;
+    compactPie.value = entry.contentRect.width < 520;
+    chart?.resize();
+  });
   if (plot.value) observer.observe(plot.value);
   void render();
 });
@@ -293,13 +313,14 @@ onUnmounted(() => {
         ><button
           class="button small"
           :aria-label="`导出${title} CSV`"
+          :disabled="!rows.length"
           @click="$emit('exportData')"
         >
           CSV
         </button>
       </div>
     </div>
-    <div class="chart-actions" aria-label="图表缩放和平移">
+    <div v-if="total" class="chart-actions" aria-label="图表缩放和平移">
       <button
         class="button small"
         :disabled="zoom >= 3"
@@ -363,8 +384,8 @@ onUnmounted(() => {
         }"
       />
     </div>
-    <div v-if="!total" class="empty">暂无可绘制的数据</div>
-    <div class="chart-legend" :aria-label="`${title}图例`">
+    <div v-if="!total" class="empty">{{ emptyMessage || "当前范围内没有可绘制的数据" }}</div>
+    <div v-if="rows.length" class="chart-legend" :aria-label="`${title}图例`">
       <button
         v-for="(row, index) in rows"
         :key="row.name"
@@ -382,7 +403,7 @@ onUnmounted(() => {
         }}</small>
       </button>
     </div>
-    <details class="insight-values">
+    <details v-if="rows.length" class="insight-values">
       <summary>查看精确计数（含零值类别）</summary>
       <div class="table-scroll">
         <table>

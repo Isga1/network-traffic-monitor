@@ -26,6 +26,7 @@ export interface Capture {
   filename: string;
   source_type: string;
   source_label: string;
+  interface?: string | null;
   local_ips: string[];
   local_networks?: string[];
   offline_analysis?: OfflineAnalysis | null;

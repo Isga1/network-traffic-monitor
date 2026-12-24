@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-async function seed(page: Page, tiny = false) {
+async function seed(page: Page, tiny = false, omitLocalIp = false) {
   const name = `p20-${crypto.randomUUID()}.${tiny ? "pcap" : "pcapng"}`;
   let buffer = readFileSync(
     fileURLToPath(
@@ -32,7 +32,7 @@ async function seed(page: Page, tiny = false) {
   const response = await page.request.post("/api/v1/imports", {
     multipart: {
       file: { name, mimeType: "application/octet-stream", buffer },
-      local_ips: tiny ? "10.0.0.1" : "172.18.19.4",
+      ...(omitLocalIp ? {} : { local_ips: tiny ? "10.0.0.1" : "172.18.19.4" }),
     },
   });
   expect(response.status()).toBe(202);
@@ -225,6 +225,43 @@ test("P2.0 工作区支持拖动、键盘调整及刷新恢复", async ({ page }
     path: "../artifacts/p20-workspace-desktop.png",
     fullPage: true,
   });
+});
+
+test("缺少本机 IP 时说明原因，临时重算远端饼图并恢复历史统计", async ({ page }) => {
+  const capture = await seed(page, false, true);
+  await page.goto("/node/local?tab=analysis");
+  await page.getByRole("tab", { name: "协议分布与 Top N", exact: true }).click();
+  const charts = page.locator(".insight-chart");
+  await expect(charts.nth(1)).toContainText("未记录本机 IP");
+  await expect(charts.nth(2)).toContainText("无法确定远端");
+  await expect(charts.locator("canvas")).toHaveCount(1);
+  const input = page.getByLabel("临时本机 IP", { exact: true });
+  const calculate = page.getByRole("button", { name: "临时重算", exact: true });
+  await input.fill("bad");
+  await calculate.click();
+  await expect(page.locator(".insight-addresses [role=alert]")).toContainText("无效的 IP");
+  await input.fill("172.18.19.4");
+  await calculate.click();
+  await expect(charts.locator("canvas")).toHaveCount(3);
+  await expect(page.getByRole("img", { name: "远端主机 Top N 饼图" })).toBeVisible();
+  await expect(page.getByRole("img", { name: "远端端口 Top N 饼图" })).toBeVisible();
+  await expect(charts.nth(2).locator(".chart-legend")).toContainText("TCP/443");
+  await page.getByLabel("统计指标", { exact: true }).selectOption("packets");
+  await expect(charts.nth(2).locator(".chart-legend")).toContainText("1,108 包");
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "导出远端端口 Top N CSV" }).click();
+  expect(readFileSync((await (await download).path())!, "utf8")).toContain("temporary_local_ips");
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
+  const mobilePng = page.waitForEvent("download");
+  await page.getByRole("button", { name: "导出远端主机 Top N PNG" }).click();
+  const png = readFileSync((await (await mobilePng).path())!);
+  expect(png.readUInt32BE(16)).toBeGreaterThan(1500);
+  await page.getByRole("button", { name: "恢复原统计", exact: true }).click();
+  await expect(charts.locator("canvas")).toHaveCount(1);
+  await expect(charts.nth(2)).toContainText("无法确定远端");
+  const original = await page.request.get(`/api/v1/captures/${capture.id}/insights`);
+  expect((await original.json()).remote_packet_count).toBe(0);
 });
 
 test("P2.0 饼图柱状图、图例、缩放平移、PNG CSV 和筛选错误状态", async ({

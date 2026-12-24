@@ -11,6 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend.monitor.capture import capture_interfaces
+from backend.monitor.monitor import MonitorService
 from backend.config import Settings
 from backend.main import create_app
 from conftest import frame, write_pcap
@@ -165,6 +166,56 @@ def wait(client, job_id, statuses=("completed", "paused"), seconds=30):
             return value
         time.sleep(0.05)
     pytest.fail(str(value))
+
+
+def test_address_upgrade_respects_manual_choices():
+    legacy = {"parameters": '{"local_ips": []}', "local_ips": "[]", "local_ip_status": None}
+    assert MonitorService._automatic_addresses(legacy)
+    assert not MonitorService._automatic_addresses({**legacy, "local_ips": '["10.0.0.1"]'})
+    assert not MonitorService._automatic_addresses({**legacy, "local_ip_status": '{"mode":"manual","reason":"manual_empty"}'})
+    assert MonitorService._automatic_addresses({**legacy, "local_ips": '["10.0.0.1"]', "local_ip_status": '{"mode":"auto"}'})
+
+
+def test_legacy_monitor_resolves_addresses_before_first_resumed_segment(tmp_path, tshark, monkeypatch):
+    from pathlib import Path
+
+    addresses = ["10.0.0.1", "2001:db8::1"]
+    monkeypatch.setattr("backend.monitor.monitor.capture_interfaces",
+                        lambda _: [{"name": "test0", "addresses": addresses}])
+
+    class Process:
+        returncode = 0
+
+        def __init__(self, command, **kwargs):
+            base = Path(command[command.index("-w") + 1])
+            path = base.with_name(base.stem + "_00001_20261211000000.pcapng")
+            write_pcap(path, [
+                (1.0, frame(), None),
+                (2.0, frame("2001:db8::2", "2001:db8::1", 53, 50000, "UDP"), None),
+            ])
+            self.stdout = io.StringIO(str(path) + "\n")
+
+        def poll(self):
+            return 0
+
+    settings = Settings(data_dir=tmp_path / "legacy", mode="agent", agent_token=TOKEN, tshark_path=tshark)
+    with TestClient(create_app(settings)) as client:
+        client.headers["Authorization"] = "Bearer " + TOKEN
+        client.app.state.monitor.process_factory = Process
+        job_id = str(uuid4())
+        with client.app.state.database.connect() as c:
+            c.execute(
+                "INSERT INTO monitor_jobs (id,request_id,parameters,interface,profile,local_ips,source_label,status,created_at,process_starts)"
+                " VALUES (?,?,?,'test0','all','[]','','interrupted',?,1)",
+                (job_id, str(uuid4()), '{"local_ips": []}', time.time()),
+            )
+        client.post(f"/api/v1/monitor/jobs/{job_id}/resume").raise_for_status()
+        job = wait(client, job_id)
+        assert job["local_ips"] == addresses and job["local_ip_status"]["mode"] == "auto"
+        assert job["direction_statistics"]["unknown_packets"] == 0
+        stats = client.get(f"/api/v1/analysis/monitors/{job_id}/insights").raise_for_status().json()
+        assert {r["name"] for r in stats["remote_hosts"]} == {"10.0.0.2", "2001:db8::2"}
+        assert {r["name"] for r in stats["remote_ports"]} == {"TCP/443", "UDP/53"}
 
 
 def test_bounded_queue_pause_exactly_once_and_mutual_exclusion(

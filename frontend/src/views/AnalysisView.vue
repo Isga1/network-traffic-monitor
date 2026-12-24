@@ -666,6 +666,8 @@ import TrafficChart from "@/components/analysis/TrafficChart.vue";
               v-else-if="analysisTab === 'insights'"
               :key="sourceNodeId + capture.capture_id"
               :capture-id="capture.capture_id"
+              :interface-name="capture.interface"
+              :index-ready="capture.packet_index_status === 'ready'"
               :api-prefix="apiPrefix"
               :source-name="sourceName"
               :query-base="monitorQueryBase"
