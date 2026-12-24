@@ -47,7 +47,7 @@ test("存储查询超时后退避，清理请求可从已受理任务恢复", as
     return route.fulfill({ json: task });
   });
   await page.clock.install();
-  await page.goto("/");
+  await page.goto("/admin/analysis");
   await page.getByRole("button", { name: "存储策略", exact: true }).click();
   const storage = page.getByRole("region", { name: "存储策略" });
   const refresh = storage.getByRole("button", { name: "刷新状态" });
@@ -93,7 +93,7 @@ test("L2 校准失败时保留旧值并显示独立的 L3 统计", async ({ page
       },
     },
   }}));
-  await page.goto("/");
+  await page.goto("/admin/analysis");
   await page.getByRole("button", { name: "存储策略", exact: true }).click();
   const panel = page.getByRole("region", { name: "存储策略" });
   await expect(panel.getByText(/L2 总量.*上次统计，仅供参考/)).toBeVisible();
@@ -114,7 +114,7 @@ test("分层清理先预览，确认后只提交对应计划", async ({ page }) 
     submitted.push(route.request().postDataJSON());
     await route.fulfill({ status: 202, json: { task_id: "sample", state: "completed", phase: "finished" } });
   });
-  await page.goto("/");
+  await page.goto("/admin/analysis");
   await page.getByRole("button", { name: "存储策略", exact: true }).click();
   const panel = page.getByRole("region", { name: "存储策略" });
   await panel.getByText("分层清理 L2", { exact: true }).click();

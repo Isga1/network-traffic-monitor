@@ -7,6 +7,7 @@ import {
   bytes,
   date,
   captureStates,
+  nodeStates,
   APIError,
   type NodeInfo,
   type CaptureOptions,
@@ -15,6 +16,7 @@ import {
 } from "../../api/index";
 import LocalIpPicker from "../analysis/LocalIpPicker.vue";
 import { localIpPayload, localIpReason, type LocalIpMode } from "../../local-addresses";
+const props = defineProps<{ initialNode?: string }>();
 const emit = defineEmits<{
   nodesChanged: [nodes: NodeInfo[]];
   openCapture: [captureId: string, nodeId: string];
@@ -85,14 +87,6 @@ const message = (reason: unknown) =>
   reason instanceof Error ? reason.message : "节点操作失败";
 const path = (suffix: string, nodeId = selected.value) =>
   `/nodes/${nodeId}${suffix}`;
-const reachability: Record<string, string> = {
-  online: "在线",
-  offline: "离线",
-  timeout: "连接超时",
-  unauthorized: "令牌无效",
-  invalid: "服务不兼容",
-  unknown: "待检查",
-};
 async function refreshNodes() {
   busy.value = true;
   try {
@@ -100,7 +94,10 @@ async function refreshNodes() {
     if (disposed) return;
     nodes.value = data.items;
     emit("nodesChanged", data.items);
-    if (!selected.value && data.items[0]) await select(data.items[0].node_id);
+    if (!selected.value && data.items[0]) {
+      const initial = data.items.find(node => node.node_id === props.initialNode);
+      await select((initial ?? data.items[0]).node_id);
+    }
   } catch (reason) {
     error.value = message(reason);
   } finally {
@@ -273,6 +270,7 @@ let polling = false;
 let healthPoll: ReturnType<typeof setInterval> | undefined;
 onMounted(async () => {
   await refreshNodes();
+  if (disposed) return;
   healthPoll = setInterval(async () => {
     try {
       const data = await request<{ items: NodeInfo[] }>("/nodes?refresh=false");
@@ -391,7 +389,7 @@ onUnmounted(() => {
             ><span
               class="badge"
               :class="node.reachability === 'online' ? 'green' : 'amber'"
-              >{{ reachability[node.reachability] || node.reachability }}</span
+              >{{ nodeStates[node.reachability] || node.reachability }}</span
             ></span
           ><span class="node-address">{{
             node.transport === "wss"

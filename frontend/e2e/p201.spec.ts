@@ -45,7 +45,7 @@ async function openPackets(page: Page) {
 }
 async function ready(page: Page) {
   const capture = await seed(page);
-  await page.goto("/");
+  await page.goto("/admin/analysis");
   await openPackets(page);
   return capture;
 }
@@ -315,7 +315,7 @@ test("P2.0.1 无可靠匹配清除旧字段，只锁定目标字节", async ({ p
   await page.route(`**/api/v1/captures/${capture.id}/packets/1`, (r) =>
     r.fulfill({ json: detail }),
   );
-  await page.goto("/");
+  await page.goto("/admin/analysis");
   await openPackets(page);
   await page.getByRole("button", { name: "选择字节 26", exact: true }).click();
   await expect(page.locator(".selected-field code")).toHaveText("ip.src");
@@ -337,7 +337,7 @@ test("P2.0.1 切换包和批次清除锁定与预览，小屏 Tooltip 留在视�
 }) => {
   const a = await seed(page);
   await seed(page);
-  await page.goto("/");
+  await page.goto("/admin/analysis");
   await openPackets(page);
   await page.getByRole("button", { name: "选择字节 26", exact: true }).click();
   await page.getByRole("button", { name: "选择字节 27", exact: true }).hover();
@@ -349,7 +349,7 @@ test("P2.0.1 切换包和批次清除锁定与预览，小屏 Tooltip 留在视�
   await expect(page.locator(".hex-bytes .highlighted")).toHaveCount(0);
   await expect(page.getByRole("tooltip")).toHaveCount(0);
   await page.getByRole("button", { name: "选择字节 26", exact: true }).click();
-  await page.getByRole("button", { name: "历史批次", exact: true }).click();
+  await page.getByRole("button", { name: "批次管理", exact: true }).click();
   await page
     .locator(".history-panel tbody tr")
     .filter({ hasText: a.name })
@@ -391,7 +391,7 @@ test("P2.0.1 切换节点清除选中与悬停状态", async ({ page }) => {
       (n: { base_url: string }) => n.base_url === configs[0].url,
     ),
     b = nodes.find((n: { base_url: string }) => n.base_url === configs[1].url);
-  await page.goto("/");
+  await page.goto("/admin/analysis");
   await page.getByLabel("数据来源", { exact: true }).selectOption(a.node_id);
   await expect(page.locator(".metric-value").first()).toContainText("1,379");
   await openPackets(page);

@@ -27,7 +27,7 @@ const geoLabel = computed(() => {
 .ip-label { display: inline-flex; align-items: baseline; gap: 4px; min-width: 0; flex-wrap: wrap; }
 .ip-address { overflow-wrap: anywhere; text-align: left; }
 .ip-label small.ip-note { max-width: 20ch; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin: 0; }
-.ip-label small.ip-trust { color: #136c56; margin: 0; }
-.ip-label small.ip-watch { color: #8a4d1f; margin: 0; }
-.ip-label small.ip-geo { max-width: 24ch; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin: 0; color: #3b5b50; }
+.ip-label small.ip-trust { color: var(--green); margin: 0; }
+.ip-label small.ip-watch { color: var(--warning); margin: 0; }
+.ip-label small.ip-geo { max-width: 24ch; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin: 0; color: var(--secondary); }
 </style>

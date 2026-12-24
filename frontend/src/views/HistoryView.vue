@@ -12,6 +12,7 @@ import Icon from "@/components/common/AppIcon.vue";
 import EmptyState from "@/components/ui/empty/EmptyState.vue";
 import PageControls from "@/components/common/PageControls.vue";
 import SortHeader from "@/components/common/SortHeader.vue";
+defineProps<{ readonly?: boolean }>();
 </script>
 
 <template>
@@ -31,7 +32,13 @@ import SortHeader from "@/components/common/SortHeader.vue";
           <p v-if="removalNotice" class="notice success" role="status">
             {{ removalNotice }}
           </p>
-          <div class="batch-toolbar">
+          <div v-if="readonly" class="batch-toolbar">
+            <span>当前节点 · {{ sourceName }}</span>
+            <RouterLink class="text-button" :to="{ name: 'history', query: sourceNodeId ? { node: sourceNodeId } : {} }">
+              前往后台管理批次<Icon name="arrow" :size="14" />
+            </RouterLink>
+          </div>
+          <div v-else class="batch-toolbar">
             <span>已选 {{ historySelection.size }} / {{ captureSelectionLimit }} 个批次 · {{ sourceName }} · 跨页保留</span>
             <button class="button small" type="button" :disabled="!historySelection.size || historyExportBusy" @click="exportHistory">
               {{ historyExportBusy ? "正在归档…" : "导出所选抓包" }}
@@ -53,7 +60,7 @@ import SortHeader from "@/components/common/SortHeader.vue";
             <table>
               <thead>
                 <tr>
-                  <th class="batch-checkbox"><input type="checkbox" aria-label="选择当前页批次"
+                  <th v-if="!readonly" class="batch-checkbox"><input type="checkbox" aria-label="选择当前页批次"
                     :checked="fullHistoryPage" :indeterminate="historyPageSelected > 0 && !fullHistoryPage"
                     :disabled="!selectableHistory.length || historyExportBusy"
                     @change="checkHistory($event, selectableHistory)" /></th>
@@ -67,7 +74,7 @@ import SortHeader from "@/components/common/SortHeader.vue";
               </thead>
               <tbody>
                 <tr v-for="item in history.items" :key="item.capture_id">
-                  <td class="batch-checkbox"><input v-if="item.analysis_kind !== 'monitor'" type="checkbox"
+                  <td v-if="!readonly" class="batch-checkbox"><input v-if="item.analysis_kind !== 'monitor'" type="checkbox"
                     :aria-label="`选择批次 ${item.filename}`" :checked="historySelection.has(item.capture_id)"
                     :disabled="historyExportBusy" @change="checkHistory($event, [item])" /></td>
                   <td>
@@ -128,7 +135,7 @@ import SortHeader from "@/components/common/SortHeader.vue";
                       查看分析<Icon name="arrow" :size="15" />
                     </button>
                     <div
-                      v-if="item.analysis_kind !== 'monitor'"
+                      v-if="!readonly && item.analysis_kind !== 'monitor'"
                       class="history-actions"
                     >
                       <button

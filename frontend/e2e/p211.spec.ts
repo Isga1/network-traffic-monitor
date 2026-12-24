@@ -138,7 +138,7 @@ test("P2.1.1 自动刷新保留分页、物理报文定位、筛选、字段和�
     if (refreshes === 1) await new Promise<void>((resolve) => { releaseSummary = resolve; });
     return r.fulfill({ json: { ...summary, data_version: version } });
   });
-  await page.goto("/");
+  await page.goto("/admin/analysis");
   await expect.poll(() => Boolean(releaseSummary) && flowQueries.length > 0 && trafficQueries.length > 0).toBe(true);
   releaseSummary?.();
   await expect(page.getByLabel("分析时间范围")).toHaveValue("300");

@@ -1,0 +1,46 @@
+.status-spinning { animation: spin 1.3s linear infinite; }
+.status-notice {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 20px;
+  margin: 20px var(--page-padding) 0;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.status-notice h1 { font-size: 18px; }
+.status-notice a, .status-notice button { color: var(--green); flex-shrink: 0; }
+.storage-meters p, .detail-title, .detail-title h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.storage-meters p { font-size: 13px; color: var(--secondary); }
+.detail-section { min-width: 0; overflow-wrap: anywhere; padding: 24px; }
+.detail-section h2 { font-size: 17px; font-weight: 650; }
+.detail-section .storage-meters { margin: 18px 0; }
+.detail-title { justify-content: space-between; flex-wrap: wrap; }
+.storage-meters { display: grid; gap: 13px; }
+.storage-meters strong { margin-left: auto; font-size: 12px; font-weight: 550; }
+.meter-track { height: 6px; margin-top: 7px; border-radius: 9px; background: var(--line); overflow: hidden; }
+.meter-track i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(100deg, #0cbaa2, #23d2b1);
+  transition: width .4s;
+}
+.meter-track.disk i { background: linear-gradient(100deg, #509bf9, #8b8af9); }
+.meter-track.unsafe i { background: #ed6e76; }
+.status-muted { color: var(--muted); font-size: 14px; line-height: 1.6; }
+.detail-section > .status-muted { margin-top: 14px; }
+.trend-section .traffic-chart { margin-top: 16px; }
+.trend-meta { display: flex; gap: 5px 16px; flex-wrap: wrap; }
+.trend-meta span:first-child { margin-right: auto; }
+.trend-section .segmented button { font-size: 13px; }
+.trend-section .chart-tooltip { flex-wrap: wrap; }
+@media (max-width: 739px) {
+  .trend-meta span:first-child { flex-basis: 100%; }
+  .detail-section { padding: 18px; }
+}

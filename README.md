@@ -52,6 +52,10 @@ powershell -ExecutionPolicy Bypass -File .\scripts\start.ps1
 
 首次运行会创建虚拟环境、安装缺失的后端依赖、安装并构建前端。访问 **http://127.0.0.1:8765**，接口文档位于 **http://127.0.0.1:8765/docs**。修改前端后使用 `-Rebuild`，更换端口使用 `-Port 8080`。按 Ctrl+C 停止服务。
 
+首页只展示节点卡片。可按在线、离线和收藏筛选，点击星标置顶节点，按 `/` 或 `Ctrl+K` 搜索。打开卡片后，可在节点概览、持续监控、流量分析和历史批次之间切换。概览保留存储用量与流量趋势，点击最近记录直接查看该批次的分析。按 `[` 或 `]` 可切换节点。
+
+右上角「后台管理」集中提供节点管理、告警规则、存储策略、离线导入、批次管理和主题设置。主题默认跟随系统，顶栏可直接切换亮色与暗夜，后台「主题与外观」可调整卡片尺寸、背景与动画。外观和收藏保存在当前浏览器中。首页、详情和后台沿用同一登录保护。
+
 仅提供 API 时可运行 `scripts/start.ps1 -NoWeb`，这会关闭前端托管并跳过前端构建，API 继续可用。
 
 也可以手动运行（PowerShell）：
@@ -141,7 +145,7 @@ Linux 的回环设备通常为 `lo`；应使用 `/api/v1/capture/interfaces` 返
 
 ## 使用与验收
 
-1. 点击“导入抓包文件”，选择 `document/testdata/tcp-baseline.pcapng`。
+1. 从首页进入「后台管理」的「离线导入」，点击「导入抓包文件」并选择 `document/testdata/tcp-baseline.pcapng`。
 2. 本机 IP 可填 `172.18.19.4`，用于识别包的入站和出站方向；来源标签可自定义。
 3. 上传返回后，后台经过 `queued → analyzing → completed`，页面自动打开结果。任务页可查看失败原因与已读取包数。
 4. 样例应显示 **1,379 包、36 组双向会话、597,372 字节**，覆盖 60 个 UTC 秒桶。全部包均纳入统计。
@@ -344,7 +348,8 @@ backend/auth.py, panel_auth.py       根级独立鉴权模块
 frontend/src/                        Vue 3 + Tailwind CSS v4 Glassmorphism 面板
   router/                            路由与页面元信息
   stores/workspace.ts                Pinia 跨页面共享工作区状态（来源、批次、上传、轮询）
-  views/                             按路由拆分的页面（分析、历史、任务、节点、规则、监控、存储）
+  views/                             节点状态页和按路由拆分的后台页面
+  components/status/                 节点卡片、详情与趋势图
   components/layout/                 侧边栏、顶栏与登录外壳
   components/analysis/               流量分析、曲线、IP、协议与告警组件
   components/packets/                包列表、协议树、Hex 与着色组件

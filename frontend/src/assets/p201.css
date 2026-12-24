@@ -7,18 +7,18 @@
   overflow-anchor: none;
 }
 .selection-kind {
-  color: #247451;
+  color: var(--green);
   font-weight: 600;
   font-size: 10px;
 }
 .selection-kind.unlocked {
-  color: #8a9c90;
+  color: var(--muted);
 }
 .packet-inspector .byte-candidates {
   height: 116px;
   min-height: 116px;
   overflow: hidden;
-  color: #6d8576;
+  color: var(--secondary);
 }
 .packet-inspector .byte-candidates > span {
   font-size: 10px;
@@ -29,9 +29,9 @@
   overscroll-behavior: contain;
 }
 .candidate-list .button[aria-pressed="true"] {
-  background: #e4f3ea;
-  border-color: #6aa98b;
-  color: #206d4a;
+  background: var(--selected);
+  border-color: var(--green);
+  color: var(--green);
 }
 .candidate-list .same-precision {
   border-style: solid;
@@ -46,8 +46,8 @@
   box-shadow: inset 2px 0 #dfbd76;
 }
 .protocol-scroll .selected.field-preview {
-  background: #e0f1e7;
-  color: #176f50;
+  background: var(--selected);
+  color: var(--green);
   outline: 2px solid #d8a447;
   outline-offset: -2px;
 }

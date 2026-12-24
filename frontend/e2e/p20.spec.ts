@@ -55,8 +55,8 @@ async function seed(page: Page, tiny = false) {
 
 test("P2.0 本地原包清理与整批删除有独立确认和反馈", async ({ page }) => {
   const capture = await seed(page);
-  await page.goto("/");
-  await page.getByRole("button", { name: "历史批次", exact: true }).click();
+  await page.goto("/admin/analysis");
+  await page.getByRole("button", { name: "批次管理", exact: true }).click();
   const row = page
     .locator(".history-panel tbody tr")
     .filter({ hasText: capture.name });
@@ -97,7 +97,7 @@ test("P2.0 本地原包清理与整批删除有独立确认和反馈", async ({ 
 
 test("P2.0 字节反向候选、位字段和不可定位字段", async ({ page }) => {
   await seed(page);
-  await page.goto("/");
+  await page.goto("/admin/analysis");
   await page.getByRole("tab", { name: /数据包浏览/ }).click();
   await expect(
     page.getByRole("button", { name: "选择字节 26", exact: true }),
@@ -127,7 +127,7 @@ test("P2.0 字节反向候选、位字段和不可定位字段", async ({ page }
 
 test("P2.0 末页仅一条记录、筛选后翻页和窄屏滚动稳定", async ({ page }) => {
   await seed(page, true);
-  await page.goto("/");
+  await page.goto("/admin/analysis");
   await page.getByRole("tab", { name: /数据包浏览/ }).click();
   await expect(page.locator(".packet-table tbody tr")).toHaveCount(20);
   const list = page.locator(".packet-list");
@@ -170,7 +170,7 @@ test("P2.0 末页仅一条记录、筛选后翻页和窄屏滚动稳定", async 
 
 test("P2.0 工作区支持拖动、键盘调整及刷新恢复", async ({ page }) => {
   await seed(page);
-  await page.goto("/");
+  await page.goto("/admin/analysis");
   await page.getByRole("tab", { name: /数据包浏览/ }).click();
   await expect(page.locator(".hex-row").first()).toBeVisible();
   const listHandle = page.getByRole("separator", {
@@ -242,7 +242,7 @@ test("P2.0 饼图柱状图、图例、缩放平移、PNG CSV 和筛选错误状�
       external.push(url.href);
   });
   const capture = await seed(page);
-  await page.goto("/");
+  await page.goto("/admin/analysis");
   await page
     .getByRole("tab", { name: "协议分布与 Top N", exact: true })
     .click();
@@ -374,7 +374,7 @@ test("P2.0 节点协议统计切换时忽略旧来源的迟到响应", async ({ 
   const captureB = (
     await (await page.request.get(`/api/v1/nodes/${b.node_id}/captures`)).json()
   ).items[0];
-  await page.goto("/");
+  await page.goto("/admin/analysis");
   await page.getByLabel("数据来源", { exact: true }).selectOption(a.node_id);
   await expect(page.locator(".metric-value").first()).toContainText("1,379");
   await page
@@ -463,8 +463,8 @@ test("P2.0 节点批次清理、失败反馈及重试不影响其他数据", asy
     })
   ).json();
   const root = `/api/v1/nodes/${node.node_id}/captures/${done.capture_id}`;
-  await page.goto("/");
-  await page.getByRole("button", { name: "历史批次", exact: true }).click();
+  await page.goto("/admin/analysis");
+  await page.getByRole("button", { name: "批次管理", exact: true }).click();
   await page.getByLabel("数据来源", { exact: true }).selectOption(node.node_id);
   const row = page.locator(".history-panel tbody tr").filter({ hasText: name });
   await row.getByRole("button", { name: "清理原包", exact: true }).click();

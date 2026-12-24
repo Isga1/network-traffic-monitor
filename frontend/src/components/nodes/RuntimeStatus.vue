@@ -81,6 +81,11 @@ onMounted(detect);
 
 <style scoped>
 .runtime-panel { padding: 16px 20px; margin-bottom: 16px; overflow-wrap: anywhere; }
-.runtime-top { display: flex; align-items: center; justify-content: space-between; }
+.runtime-top { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.runtime-top button { color: var(--green); }
+.runtime-top input { max-width: 100%; }
+.runtime-top label { min-width: 0; }
+.runtime-top h2 { font-size: 16px; }
+.runtime-panel summary { cursor: pointer; }
 .runtime-panel p { margin: 6px 0; font-size: 13px; }
 </style>

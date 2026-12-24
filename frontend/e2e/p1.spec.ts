@@ -43,7 +43,7 @@ test.describe("P1 两个独立本机 Agent", () => {
   }
 
   test("登记节点、跨节点包查询、快速切换与离线隔离", async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/admin/analysis");
     await page.getByRole("button", { name: "节点管理", exact: true }).click();
     const ids: string[] = [];
     for (const agent of agents) {
@@ -143,7 +143,7 @@ test.describe("P1 两个独立本机 Agent", () => {
 
   test("Web 管理节点规则与历史评估保留规则快照", async ({ page }) => {
     const [a, b] = await ensureNodes(page);
-    await page.goto("/");
+    await page.goto("/admin/analysis");
     await page.getByRole("button", { name: "告警规则", exact: true }).click();
     await expect(
       page.getByLabel("数据来源").locator(`option[value="${a}"]`),
@@ -230,7 +230,7 @@ test.describe("P1 两个独立本机 Agent", () => {
     const before = (
       await (await page.request.get(`/api/v1/nodes/${b}/capture/jobs`)).json()
     ).total;
-    await page.goto("/");
+    await page.goto("/admin/analysis");
     await page.getByRole("button", { name: "节点管理", exact: true }).click();
     await page
       .getByRole("button", { name: `选择节点 ${agents[0]!.name}`, exact: true })

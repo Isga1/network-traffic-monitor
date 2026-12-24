@@ -2,35 +2,35 @@
   display: flex;
   gap: 28px;
   margin: 0 0 20px;
-  border-bottom: 1px solid #e1e9e4;
+  border-bottom: 1px solid var(--line);
 }
 .analysis-tabs > button {
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 8px 2px 13px;
-  color: #80978a;
+  color: var(--muted);
   font-size: 12px;
   border-bottom: 2px solid transparent;
   margin-bottom: -1px;
 }
 .analysis-tabs > button.active {
-  color: #167c61;
-  border-color: #167c61;
+  color: var(--green);
+  border-color: var(--green);
   font-weight: 600;
 }
 .analysis-tabs > button > span {
   font-size: 9px;
   border-radius: 4px;
   padding: 2px 6px;
-  background: #eaf3ed;
+  background: var(--soft);
   font-weight: 400;
 }
 .flow-packet-link {
   display: block;
   margin: 6px 0 0;
   padding: 0;
-  color: #608c75;
+  color: var(--green);
   font-size: 8px;
   white-space: nowrap;
 }
@@ -69,7 +69,7 @@
   align-items: center;
   gap: 8px;
   font-size: 9px;
-  color: #879b8e;
+  color: var(--muted);
   padding-top: 4px;
 }
 .packet-time-range label {
@@ -83,7 +83,7 @@
 }
 .packet-time-range > span:last-child {
   margin-left: auto;
-  color: #96a89c;
+  color: var(--muted);
   font-size: 8px;
 }
 .packet-table {
@@ -112,27 +112,27 @@
   padding-top: 10px;
   padding-bottom: 10px;
   cursor: pointer;
-  color: #304c40;
+  color: var(--ink);
 }
-.packet-table .text-button { color: #164d3a; }
+.packet-table .text-button { color: var(--green); }
 .packet-table tbody tr {
   background-color: var(--packet-row-color, transparent);
 }
 .packet-table tbody tr:hover {
-  background-color: #f0f5f2;
+  background-color: var(--hover);
 }
 .packet-table tbody tr:focus-within {
   outline: 1px solid #26765c;
   outline-offset: -1px;
 }
 .packet-table tbody tr.selected {
-  background: #edf7f0;
+  background: var(--selected);
 }
 .packet-table tr.selected td:first-child {
   box-shadow: inset 3px 0 #258264;
 }
 .packet-table .packet-color-reason {
-  color: #344c43;
+  color: var(--ink);
 }
 .packet-color-toolbar label,
 .packet-color-legend li {
@@ -190,7 +190,7 @@
   align-items: center;
   justify-content: center;
   gap: 13px;
-  color: #8aa394;
+  color: var(--muted);
 }
 .packet-state strong {
   font-size: 14px;
@@ -208,14 +208,14 @@
 .packet-inspector-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  border-top: 1px solid #e8eee9;
+  border-top: 1px solid var(--line);
 }
 .protocol-pane,
 .bytes-pane {
   min-width: 0;
 }
 .protocol-pane {
-  border-right: 1px solid #e8eee9;
+  border-right: 1px solid var(--line);
 }
 .packet-inspector h3 {
   display: flex;
@@ -225,12 +225,12 @@
   font-size: 11px;
   margin: 0;
   padding: 14px 18px;
-  background: #fafcfb;
-  color: #64836f;
+  background: var(--solid);
+  color: var(--secondary);
   font-weight: 500;
 }
 .packet-inspector h3 > span {
-  color: #97ac9e;
+  color: var(--muted);
   font-size: 8px;
   font-weight: 400;
 }
@@ -244,7 +244,7 @@
   margin: 0;
   font-size: 10px;
   line-height: 1.7;
-  color: #5e7d69;
+  color: var(--secondary);
 }
 .protocol-pane > .protocol-tree {
   max-height: 520px;
@@ -261,11 +261,11 @@
 }
 .protocol-tree summary:hover,
 .tree-leaf:hover {
-  background: #f1f7f3;
+  background: var(--hover);
 }
 .protocol-tree .selected {
-  background: #e0f1e7;
-  color: #176f50;
+  background: var(--selected);
+  color: var(--green);
 }
 .tree-leaf {
   display: block;
@@ -289,7 +289,7 @@
 .hex-heading {
   font-size: 8px;
   letter-spacing: 0.7px;
-  color: #8ea598;
+  color: var(--muted);
   padding: 8px 0 12px;
 }
 .hex-scroll {
@@ -303,14 +303,14 @@
   min-width: 440px;
 }
 .hex-offset {
-  color: #a0b1a6;
+  color: var(--muted);
 }
 .hex-bytes {
   display: flex;
   align-items: center;
   gap: 5px;
   white-space: nowrap;
-  color: #5c7e68;
+  color: var(--secondary);
 }
 .hex-bytes > span {
   width: 13px;
@@ -324,7 +324,7 @@
 .hex-ascii {
   white-space: pre;
   letter-spacing: 0.5px;
-  color: #94a899;
+  color: var(--muted);
 }
 .hex-ascii > span {
   border-radius: 2px;
@@ -339,9 +339,9 @@
   justify-content: space-between;
   gap: 8px;
   padding: 12px 0;
-  color: #8da596;
+  color: var(--muted);
   font-size: 8px;
-  border-top: 1px solid #eef3ef;
+  border-top: 1px solid var(--line);
   margin-top: 7px;
 }
 .selected-field {
@@ -349,9 +349,9 @@
   align-items: flex-start;
   flex-wrap: wrap;
   gap: 8px;
-  border-top: 1px solid #e9eeeb;
+  border-top: 1px solid var(--line);
   padding: 12px 18px;
-  color: #8ca394;
+  color: var(--muted);
   font-size: 9px;
   line-height: 1.8;
 }
@@ -360,7 +360,7 @@
   margin-top: 1px;
 }
 .selected-field code {
-  color: #3c8863;
+  color: var(--green);
 }
 @media (max-width: 1300px) {
   .packet-inspector-grid {
@@ -368,7 +368,7 @@
   }
   .protocol-pane {
     border-right: 0;
-    border-bottom: 1px solid #e8eee9;
+    border-bottom: 1px solid var(--line);
   }
   .protocol-pane > .protocol-tree {
     max-height: 340px;

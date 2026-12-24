@@ -62,7 +62,7 @@ test("包列表、协议树、真实字节、字段定位、筛选与会话联�
       });
     },
   );
-  await page.goto("/");
+  await page.goto("/admin/analysis");
   await expect(page.locator(".metric-value").first()).toContainText("1,379");
   await page.getByRole("tab", { name: /数据包浏览/ }).click();
   await expect(page.locator(".packet-table tbody tr")).toHaveCount(20);
@@ -149,7 +149,7 @@ test("包列表、协议树、真实字节、字段定位、筛选与会话联�
 
 test("原包过期时说明包查询不可用并保留汇总入口", async ({ page }) => {
   await seedCapture(page);
-  await page.goto("/");
+  await page.goto("/admin/analysis");
   await expect(page.locator(".metric-value").first()).toContainText("1,379");
   await page.route(/\/api\/v1\/captures\/[^/]+\/packets\?/, (route) =>
     route.fulfill({

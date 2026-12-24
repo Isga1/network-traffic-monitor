@@ -15,7 +15,7 @@ withDefaults(defineProps<{ label?: string; rows?: number; compact?: boolean }>()
 </template>
 <style scoped>
 .state-panel { padding: 24px; display: grid; gap: 18px; }
-.state-loading-head { display: flex; align-items: center; gap: 10px; font-size: 12px; color: #4f6d62; }
+.state-loading-head { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--secondary); }
 .state-skeleton-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
 .state-skeleton { height: 74px; }
 </style>

@@ -13,7 +13,7 @@ test("IP 备注、全结果信任筛选与同一范围下钻", async ({ page }) 
   const session = await output.json();
   await expect.poll(async () => (await (await page.request.get(`/api/v1/imports/${session.import_id}`)).json()).status)
     .toBe("completed");
-  await page.goto("/");
+  await page.goto("/admin/analysis");
   await page.getByRole("tab", { name: "IP 维度" }).click();
   const table = page.getByRole("table", { name: "IP 统计" });
   const first = table.locator("tbody tr").first();

@@ -1,6 +1,6 @@
 import { defineStore } from "pinia";
 import { useRoute, useRouter } from "vue-router";
-import type { ViewName } from "../router/names";
+import { detailTab, type ViewName } from "../router/names";
 import { offlineLevel, offlineReason, type OfflineMode } from "../offline-analysis";
 import { localIpReason, unknownDirection } from "../local-addresses";
 import {
@@ -28,6 +28,7 @@ import {
   bytes,
   date,
   directions,
+  monitorStates,
   states,
   type Capture,
   type HistoryCapture,
@@ -45,12 +46,18 @@ const route = useRoute();
 
 const router = useRouter();
 
-const routeView = ref<ViewName>((route.name as ViewName) || "analysis");
+const routeView = ref<ViewName>(route.name === "detail" ? "analysis" : route.name as ViewName);
 const view = computed<ViewName>({
   get: () => routeView.value,
   set: (value) => {
+    if (disposed) return;
     routeView.value = value;
-    if (route.name !== value) void router.push({ name: value });
+    if (route.name === "detail" && detailTab(value) !== "overview") {
+      if (route.query.tab !== value) void router.replace({ query: { tab: value } });
+    } else if (route.name !== value) {
+      const node = value === "monitor" ? monitorNodeId.value : sourceNodeId.value;
+      void router.push({ name: value, query: node ? { node } : {} });
+    }
   },
 });
 function navigate(name: ViewName) {
@@ -114,7 +121,7 @@ function restoreMonitorNode() {
 }
 
 watch(captureNodes, () => {
-  if (view.value === "monitor") restoreMonitorNode();
+  if (route.name !== "detail" && view.value === "monitor") restoreMonitorNode();
 });
 
 function openContinuous() {
@@ -134,31 +141,10 @@ const apiPrefix = computed(() =>
   sourceNodeId.value ? `/nodes/${sourceNodeId.value}` : "",
 );
 
-const pageTitle = computed(
-  () =>
-    ({
-      analysis: sourceNodeId.value ? "节点流量分析" : "离线流量分析",
-      history: "历史批次",
-      tasks: "导入任务",
-      nodes: "节点管理",
-      rules: "告警规则",
-      monitor: "持续监控",
-      storage: "存储策略",
-    })[view.value],
+const pageTitle = computed(() =>
+  route.name === "analysis" ? (sourceNodeId.value ? "节点流量分析" : "离线流量分析") : route.meta.title,
 );
-
-const pageDescription = computed(
-  () =>
-    ({
-      analysis: "从每一个数据包，读懂网络的运行轨迹。",
-      history: "回看每次采集，随时继续分析。",
-      tasks: "追踪本地文件导入进度，查看解析结果。",
-      nodes: "连接采集节点，统一管理网络观测。",
-      rules: "用明确的阈值，定位流量变化。",
-      monitor: "连续观察节点流量，追踪分段、延迟与采集缺口。",
-      storage: "查看容量、保留目标和磁盘水位。",
-    })[view.value],
-);
+const pageDescription = computed(() => route.meta.description);
 
 const scoped = (path: string, nodeId = sourceNodeId.value) =>
   (nodeId ? `/nodes/${nodeId}` : "") + path;
@@ -192,6 +178,8 @@ async function switchSource(nodeId: string) {
   trafficVersion++;
   historyVersion++;
   sourceNodeId.value = nodeId;
+  if (route.name !== "detail" && route.query.node && route.query.node !== nodeId)
+    void router.replace({ query: { ...route.query, node: nodeId || undefined } });
   historySort.value = null;
   selectedId.value = "";
   capture.value = null;
@@ -424,15 +412,6 @@ const jobs = ref<Page<ImportJob>>({
 
 const capture = ref<Capture | null>(null),
   selectedId = ref("");
-
-const monitorStates: Record<string, string> = {
-  running: "实时更新",
-  paused: "已暂停",
-  completed: "已停止",
-  interrupted: "重启中断",
-  queued: "等待启动",
-  stopping: "正在结束",
-};
 
 const analysisKind = ref<"capture" | "monitor">("capture"),
   scopeTick = ref(0),
@@ -817,6 +796,7 @@ async function selectCapture(
   nodeId = sourceNodeId.value,
   kind?: "capture" | "monitor",
 ) {
+  if (disposed) return;
   const version = ++summaryVersion;
   cancelAnalysis();
   scopeRequest++;
@@ -1028,6 +1008,10 @@ function dropFile(event: DragEvent) {
 }
 
 async function openUpload() {
+  if (route.name === "detail") {
+    view.value = "tasks";
+    return;
+  }
   previousFocus = document.activeElement as HTMLElement;
   showUpload.value = true;
   uploadError.value = "";
@@ -1134,8 +1118,12 @@ async function refresh() {
   loading.value = true;
   await run(async () => {
     health.value = await fetchHealth();
+    if (disposed) return;
     connectionError.value = "";
-    await Promise.all([loadHistory(), loadJobs()]);
+    const offline = view.value === "nodes" && nodes.value.some(node =>
+      node.node_id === sourceNodeId.value && node.reachability !== "online",
+    );
+    await Promise.all([offline ? undefined : loadHistory(), loadJobs()]);
     if (
       !selectedId.value &&
       history.value.items[0] &&
@@ -1160,7 +1148,8 @@ async function pollJobs() {
       if (currentJob.value?.import_id === id) {
         currentJob.value = job;
         if (job.status === "completed" && job.capture_id) {
-          if (!showUpload.value) await selectCapture(job.capture_id, "");
+          if (!showUpload.value && ["analysis", "history", "tasks"].includes(view.value))
+            await selectCapture(job.capture_id, "");
           await Promise.all([loadHistory(0), loadJobs(0)]);
         }
       }
@@ -1204,8 +1193,23 @@ async function pollJobs() {
 
 async function initialize() {
   disposed = false;
+  const nodeId = route.query.node;
+  if (typeof nodeId === "string" && nodeId) {
+    // Only a registered node may become the API prefix of a detail link.
+    await run(() => loadNodes(false));
+    if (disposed || route.query.node !== nodeId) return;
+    const source = nodes.value.find(node => node.node_id === nodeId);
+    if (!source) {
+      error.value ||= "节点不存在或已移除";
+      await router.replace({ name: "nodes" });
+      return;
+    }
+    sourceNodeId.value = nodeId;
+    if (source.health?.capture_ready) chooseMonitorNode(nodeId);
+  }
   await refresh();
-  void loadNodes().catch(() => {});
+  if (disposed) return;
+  if (!sourceNodeId.value && view.value !== "nodes") void loadNodes().catch(() => {});
   const restored = jobs.value.items.find((job) =>
     ["queued", "analyzing"].includes(job.status),
   );
@@ -1220,7 +1224,8 @@ function dispose() {
 watch(
   () => route.name,
   (name) => {
-    const current = (name as ViewName) || "analysis";
+    if (!name || name === "detail" || name === "home") return;
+    const current = name as ViewName;
     routeView.value = current;
     if (current === "history") void run(() => loadHistory());
     else if (current === "tasks") void run(() => loadJobs());

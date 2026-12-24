@@ -23,6 +23,7 @@ const release = ref<{
 } | null>(null);
 const updateCommand = computed(() => placement.value === "local" ? release.value?.local_update_command : release.value?.update_command);
 let timer: ReturnType<typeof setInterval> | undefined;
+let disposed = false;
 async function create() {
   busy.value = true;
   error.value = "";
@@ -96,9 +97,10 @@ onMounted(async () => {
   } catch (e) {
     error.value = e instanceof Error ? e.message : "发行版尚未配置";
   }
-  timer = setInterval(() => emit("changed"), 5000);
+  if (!disposed) timer = setInterval(() => emit("changed"), 5000);
 });
 onUnmounted(() => {
+  disposed = true;
   command.value = "";
   clearInterval(timer);
 });
