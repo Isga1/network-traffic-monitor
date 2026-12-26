@@ -11,7 +11,7 @@ from ..core.analyzer import AnalysisError
 from ..core.dissection import PacketDissector
 from ..storage.db import Database
 from ..http_utils import APIError, IPSide
-from ..local_addresses import capture_ip_condition
+from ..ingest.local_addresses import capture_ip_condition
 from ..analysis.book import annotate_page
 from ..models import Direction, PacketDetail, PacketSummary, SortedPage
 from ..query_order import PACKET_SORT, order_sql, sort_echo

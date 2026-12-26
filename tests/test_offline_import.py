@@ -4,7 +4,7 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
-from backend import offline_import
+from backend.ingest import offline_import
 from backend.http_utils import utc
 from backend.main import create_app
 from backend.packets.index import PacketStage

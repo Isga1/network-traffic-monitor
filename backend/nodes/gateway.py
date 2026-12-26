@@ -11,9 +11,9 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl
 
 from ..http_utils import APIError, utc
-from ..client_http import challenge_message, tls_context, user_agent
+from ..auth.client import challenge_message, tls_context, user_agent
 from ..monitor.capture_api import StartCapture
-from ..alerts import RuleBody
+from ..ingest.alerts import RuleBody
 from ..monitor.monitor import StartMonitor
 from ..storage.storage import StoragePolicyUpdate
 from ..analysis.book import annotate_page, trust_filter

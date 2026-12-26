@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 
 from backend.config import Settings
 from backend.main import create_app
-from backend.service import maintain_storage
+from backend.ingest.service import maintain_storage
 from conftest import frame, import_file, write_pcap
 
 
@@ -204,7 +204,7 @@ def test_retention_quota_and_restart_recovery(settings, baseline):
 
 
 def test_async_status_hides_uncommitted_capture(client, baseline, monkeypatch):
-    from backend import offline_import
+    from backend.ingest import offline_import
     analyze = offline_import.analyze_capture
     entered, release = threading.Event(), threading.Event()
 

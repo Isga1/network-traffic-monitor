@@ -1,5 +1,5 @@
 from conftest import frame, import_file, write_pcap
-from backend.service import maintain_storage
+from backend.ingest.service import maintain_storage
 
 
 def add_rule(client, **changes):

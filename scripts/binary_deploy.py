@@ -22,7 +22,7 @@ from contextlib import closing
 from pathlib import Path
 
 from backend import BUILD_ID, VERSION
-from backend.client_http import challenge_message, tls_context, user_agent
+from backend.auth.client import challenge_message, tls_context, user_agent
 from backend.listeners import listen_host, listeners
 from scripts.deployment import Deployment, atomic, checked_database, clone, validate_tree
 

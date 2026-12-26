@@ -319,7 +319,16 @@ P1 浏览器测试需要两个独立本机 Agent。通过 `P1_AGENT_CONFIG` 指�
 ```text
 backend/main.py                      FastAPI 接口与前端托管
 backend/config.py, models.py         配置、查询模型等独立基础模块
-backend/service.py, offline_import.py 导入任务编排与离线解析（根级独立模块）
+backend/ingest/                      导入任务编排、地址归属与告警
+  service.py, offline_import.py     导入任务编排与离线解析
+  alerts.py, local_addresses.py     告警规则与评估、采集地址归属
+  flow_queries.py                   基于包的流统计
+backend/auth/                        鉴权与出站客户端
+  agent.py, panel.py, client.py     Agent 令牌、面板会话与客户端 TLS/标识
+backend/geo/                         GeoIP 模块
+  geoip.py, update.py               MMDB 富化与数据集更新
+backend/exports/                     导出模块
+  __init__.py, pcap.py              受控归档与 PCAPNG 帧复制
 backend/core/                        共享分析核心
   analyzer.py                       无存储依赖的 TShark 流式解析与聚合
   dissection.py                     单包协议树与原始字节的按需查询
@@ -345,8 +354,6 @@ backend/analysis/                    跨窗口查询与分析子系统
 backend/nodes/                       节点管理子系统
   gateway.py, enrollment.py         节点登记、探测、代理与注册凭据
   link.py, releases.py              出站链路 RPC 与版本发布管理
-backend/alerts.py, geoip.py          根级独立功能模块（告警、GeoIP）
-backend/auth.py, panel_auth.py       根级独立鉴权模块
 frontend/src/                        Vue 3 + Tailwind CSS v4 Glassmorphism 面板
   router/                            路由与页面元信息
   stores/workspace.ts                Pinia 跨页面共享工作区状态（来源、批次、上传、轮询）

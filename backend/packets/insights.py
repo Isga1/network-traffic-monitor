@@ -5,7 +5,7 @@ from typing import Literal
 from fastapi import APIRouter, Query
 
 from ..http_utils import APIError, normalize_ip
-from ..local_addresses import canonical_ips
+from ..ingest.local_addresses import canonical_ips
 from ..models import Direction
 from .api import packet_boundary
 

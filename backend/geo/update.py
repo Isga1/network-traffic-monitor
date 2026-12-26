@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from urllib.request import build_opener, HTTPRedirectHandler, HTTPSHandler, Request
 
-from .client_http import tls_context, user_agent
+from ..auth.client import tls_context, user_agent
 from .geoip import LocalDataset, MAX_DATASET_BYTES, PRODUCTS
 
 

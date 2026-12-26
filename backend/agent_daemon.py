@@ -15,7 +15,7 @@ from websockets.asyncio.client import connect
 from websockets.exceptions import InvalidStatus
 
 from . import BUILD_ID, VERSION
-from .client_http import challenge_message, tls_context, user_agent
+from .auth.client import challenge_message, tls_context, user_agent
 from .config import Settings
 from .http_utils import APIError
 from .nodes.link import RPCPeer, allowed, MAX_BODY

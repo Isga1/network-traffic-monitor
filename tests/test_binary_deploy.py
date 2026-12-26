@@ -236,7 +236,7 @@ def test_enrollment_identifies_client_and_reports_cloudflare_challenge(monkeypat
 
 
 def test_tls_prefers_rocky_system_store_and_respects_explicit_ca(tmp_path, monkeypatch):
-    from backend import client_http
+    from backend.auth import client as client_http
 
     host_ca = tmp_path / "ca-bundle.crt"
     host_ca.touch()

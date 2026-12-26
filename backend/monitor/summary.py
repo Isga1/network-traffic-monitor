@@ -3,7 +3,7 @@ import json
 import time
 from uuid import uuid4
 
-from ..alerts import evaluate_capture
+from ..ingest.alerts import evaluate_capture
 from ..core.analyzer import AnalysisError, analyze_capture
 from ..detection.features import for_capture, store_features
 from ..storage.storage import publish_rollups

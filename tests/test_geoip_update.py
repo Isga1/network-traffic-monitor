@@ -2,7 +2,7 @@ import gzip
 
 import pytest
 
-from backend import geoip_update
+from backend.geo import update as geoip_update
 
 
 def test_official_metadata_uses_mmdb_checksum():

@@ -6,7 +6,7 @@ from collections import Counter
 from fastapi.testclient import TestClient
 
 from backend.main import create_app
-from backend.service import maintain_storage
+from backend.ingest.service import maintain_storage
 from conftest import frame, import_file, write_pcap
 
 

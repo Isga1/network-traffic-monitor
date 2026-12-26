@@ -5,7 +5,7 @@ import ssl
 import sys
 from pathlib import Path
 
-from . import VERSION
+from .. import VERSION
 
 LINUX_CA_FILES = (
     "/etc/pki/tls/certs/ca-bundle.crt",

@@ -21,7 +21,7 @@ from .adaptive_capture import AdaptiveCapture, SUMMARY_MODES
 from .capture import CaptureService, capture_interfaces
 from .counters import InterfaceCounters
 from ..http_utils import APIError, utc
-from ..local_addresses import addresses_for_capture, canonical_ips, direction_statistics
+from ..ingest.local_addresses import addresses_for_capture, canonical_ips, direction_statistics
 from .coverage import CoverageBusy, CoverageRecorder, traffic_window
 from ..storage.sqlite_writer import busy
 from ..storage.capacity import accounting, version

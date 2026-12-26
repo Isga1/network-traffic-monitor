@@ -7,7 +7,7 @@ from decimal import Decimal
 
 from ..core.analyzer import AnalysisError, analyze_capture
 from ..http_utils import APIError
-from ..local_addresses import capture_local_addresses
+from ..ingest.local_addresses import capture_local_addresses
 from .api import packet_summary
 from .index import PACKET_COLUMNS, PACKET_VALUES
 from ..query_order import ip_key

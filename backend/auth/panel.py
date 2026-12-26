@@ -12,7 +12,7 @@ from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, Field
 from starlette.responses import JSONResponse
 
-from .http_utils import APIError
+from ..http_utils import APIError
 
 COOKIE = "monitor_session"
 

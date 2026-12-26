@@ -1,6 +1,6 @@
 """Packet-based flow counts for both physical and logical capture windows."""
 
-from .http_utils import utc
+from ..http_utils import utc
 
 
 def window_flows(where):

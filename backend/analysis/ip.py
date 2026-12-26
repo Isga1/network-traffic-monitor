@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from .query import run_analysis
 from ..http_utils import APIError, utc
-from ..local_addresses import capture_local_addresses
+from ..ingest.local_addresses import capture_local_addresses
 from .book import Trust, annotate_page, exact_ip, trust_filter
 from ..packets.api import packet_boundary
 from ..query_order import order_sql, sort_echo

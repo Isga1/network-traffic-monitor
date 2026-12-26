@@ -17,8 +17,8 @@ from uuid import uuid4
 from ..config import Settings
 from ..storage.db import Database
 from ..http_utils import APIError, utc
-from ..local_addresses import addresses_for_capture, canonical_ips
-from ..service import ImportService
+from ..ingest.local_addresses import addresses_for_capture, canonical_ips
+from ..ingest.service import ImportService
 
 logger = logging.getLogger(__name__)
 

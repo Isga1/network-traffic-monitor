@@ -7,7 +7,7 @@ from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
 
 from ..http_utils import utc
-from ..local_addresses import direction_statistics
+from ..ingest.local_addresses import direction_statistics
 from ..models import HistoryPage
 from ..query_order import HISTORY_SORT, order_sql, sort_echo
 

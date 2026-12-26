@@ -13,7 +13,7 @@ from pathlib import Path
 
 from backend.config import Settings
 from backend.storage.db import Database
-from backend.service import ImportService
+from backend.ingest.service import ImportService
 from backend.storage.storage import StorageManager
 
 

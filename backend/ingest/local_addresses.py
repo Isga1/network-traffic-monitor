@@ -3,7 +3,7 @@ import ipaddress
 import json
 from functools import lru_cache
 
-from .http_utils import APIError, ip_condition, normalize_ip
+from ..http_utils import APIError, ip_condition, normalize_ip
 
 
 def canonical_ips(values):

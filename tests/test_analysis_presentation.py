@@ -5,7 +5,7 @@ from uuid import uuid4
 import httpx
 from fastapi.testclient import TestClient
 
-from backend.geoip import IPEnricher, PRODUCTS
+from backend.geo.geoip import IPEnricher, PRODUCTS
 from backend.nodes.link import allowed
 from backend.main import create_app
 from conftest import frame, import_file, write_pcap

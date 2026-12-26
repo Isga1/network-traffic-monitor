@@ -50,7 +50,7 @@ def main(role):
                                   str(Path(os.environ["MONITOR_DATA_DIR"]) / "geoip" / (kind + ".mmdb")))
         if sys.argv[1:2] == ["--geoip"]:
             import argparse
-            from backend.geoip_update import download, install, update, MAX_DATASET_BYTES
+            from backend.geo.update import download, install, update, MAX_DATASET_BYTES
 
             parser = argparse.ArgumentParser()
             parser.add_argument("kind", choices=["country", "asn"])

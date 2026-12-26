@@ -151,7 +151,7 @@ def create_enrollment_router(app):
                     "注册凭据无效、已使用或已过期，请生成新的凭据",
                 )
             if row["local_only"]:
-                from ..panel_auth import loopback
+                from ..auth.panel import loopback
                 from urllib.parse import urlsplit
                 expected = urlsplit(settings.panel_local_url).netloc
                 if (not expected or not loopback(request.scope) or request.headers.get("host") != expected

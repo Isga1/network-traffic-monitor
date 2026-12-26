@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse
 
 from .. import BUILD_ID, VERSION
 from ..http_utils import APIError
-from ..client_http import user_agent
+from ..auth.client import user_agent
 
 PACKAGES = {arch: f"monitor-agent-{VERSION}-linux-{arch}.tar.gz" for arch in ("amd64", "arm64")}
 REPOSITORY = "Isga1/network-traffic-monitor"

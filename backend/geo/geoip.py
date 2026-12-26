@@ -15,7 +15,7 @@ import maxminddb
 from fastapi import APIRouter, Request
 from maxminddb.errors import InvalidDatabaseError
 
-from .http_utils import utc
+from ..http_utils import utc
 
 logger = logging.getLogger(__name__)
 MAX_DATASET_BYTES = 64 * 1024**2
@@ -162,8 +162,8 @@ class IPEnricher:
 def create_geoip_router(enricher):
     import asyncio
     from starlette.concurrency import run_in_threadpool
-    from . import geoip_update
-    from .http_utils import APIError
+    from . import update
+    from ..http_utils import APIError
 
     router = APIRouter(prefix="/api/v1/geoip", tags=["本地 IP 地理信息"])
     update_lock = asyncio.Lock()
@@ -185,7 +185,7 @@ def create_geoip_router(enricher):
             updates[kind] = {"state": "updating"}
             try:
                 if remote:
-                    result = await run_in_threadpool(geoip_update.update, kind, dataset.path)
+                    result = await run_in_threadpool(update.update, kind, dataset.path)
                 else:
                     checksum = request.headers.get("x-mmdb-sha256")
                     if checksum and not re.fullmatch(r"[0-9a-fA-F]{64}", checksum):
@@ -197,7 +197,7 @@ def create_geoip_router(enricher):
                             if len(body) + len(chunk) > MAX_DATASET_BYTES:
                                 raise ValueError("MMDB file exceeds the size limit")
                             body.extend(chunk)
-                    result = await run_in_threadpool(geoip_update.install, kind, dataset.path, bytes(body), sha256=checksum)
+                    result = await run_in_threadpool(update.install, kind, dataset.path, bytes(body), sha256=checksum)
                 await run_in_threadpool(enricher.batch)
             except Exception as error:
                 updates[kind] = {"state": "failed", "at": datetime.now(timezone.utc).isoformat(),
