@@ -9,50 +9,7 @@ from backend.analysis.ip import IPQuery, aggregate_ips
 from backend.monitor.stats import Window
 from backend.analysis.workspace import MonitorScope
 from conftest import frame, import_file, write_pcap
-
-
-def session(client, tmp_path, local_ips=("10.0.0.1",)):
-    job_id = str(uuid4())
-    with client.app.state.database.connect() as c:
-        c.execute(
-            "INSERT INTO monitor_jobs (id,request_id,parameters,interface,profile,local_ips,source_label,status,created_at) VALUES (?,?,'{}','test0','all','[\"10.0.0.1\"]','Unified','completed',?)",
-            (job_id, str(uuid4()), time.time()),
-        )
-    captures = []
-    for i, records in enumerate(
-        (
-            [(100.0, frame(), None), (101.0, frame(flags=16), None)],
-            [
-                (110.0, frame(), None),
-                (
-                    111.0,
-                    frame(
-                        source="10.0.0.2",
-                        destination="10.0.0.1",
-                        source_port=443,
-                        destination_port=50000,
-                        flags=16,
-                    ),
-                    None,
-                ),
-            ],
-        )
-    ):
-        capture = import_file(
-            client, write_pcap(tmp_path / f"{i}.pcap", records), local_ips=local_ips
-        )["capture_id"]
-        captures.append(capture)
-        with client.app.state.database.connect() as c:
-            c.execute(
-                "UPDATE captures SET monitor_id=?,segment_index=? WHERE id=?",
-                (job_id, i + 1, capture),
-            )
-            c.execute(
-                "INSERT INTO monitor_segments (id,monitor_id,sequence,capture_id,source_path,status,closed_at) VALUES (?,?,?,?,?,'parsing',?)",
-                (str(uuid4()), job_id, i + 1, capture, capture, time.time()),
-            )
-            publish_segment(c, capture)
-    return job_id, captures
+from support import session
 
 
 def test_temporary_monitor_ips_bypass_rollups_and_isolate_cached_ranges(client, tmp_path):

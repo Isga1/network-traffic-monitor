@@ -30,7 +30,7 @@ def test_retention_intervals_are_independent_of_plot_and_filter_counts():
 
 def test_packet_expiry_precedes_flow_expiry_and_keeps_leases(client, tmp_path):
     import time
-    from test_workspace import session
+    from support import session
     from backend.storage.capacity import ledger_bytes, table_bytes
     job, ids = session(client, tmp_path)
     store, db = client.app.state.storage, client.app.state.database
@@ -61,7 +61,7 @@ def test_packet_expiry_precedes_flow_expiry_and_keeps_leases(client, tmp_path):
         assert c.execute("SELECT 1 FROM storage_events WHERE layer='L2b'").fetchone()
 
 def test_aggregate_queries_after_packet_retirement(client, tmp_path):
-    from test_workspace import session
+    from support import session
     job, ids = session(client, tmp_path)
     root = "/api/v1/analysis/monitors/" + job
     original = client.get(root + "/insights").json()
@@ -87,7 +87,7 @@ def test_aggregate_queries_after_packet_retirement(client, tmp_path):
     assert client.get(root + "/insights?port=1").status_code == 410
 
 def test_explicit_replay_is_bounded_cached_and_never_republishes(client,tmp_path,monkeypatch):
-    from test_workspace import session
+    from support import session
     import backend.packets.replay as replay
     job, ids = session(client,tmp_path)
     db = client.app.state.database
@@ -138,7 +138,7 @@ def test_explicit_replay_is_bounded_cached_and_never_republishes(client,tmp_path
 
 
 def test_alert_evidence_uses_event_intersections_across_pages(client, tmp_path):
-    from test_workspace import session
+    from support import session
     job, ids = session(client, tmp_path)
     url = "/api/v1/analysis/monitors/" + job + "/alerts"
     assert client.get(url).json()["participation"]["status"] == "unknown"

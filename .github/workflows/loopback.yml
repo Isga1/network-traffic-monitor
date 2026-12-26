@@ -29,10 +29,10 @@ jobs:
         run: |
           uname -m
           sudo runuser -u "$USER" -g wireshark -- env RUN_LIVE_CAPTURE_TESTS=1 "$PWD/.venv/bin/python" -m pytest -v -rs --junitxml=live.xml \
-            tests/test_agent.py::test_real_dumpcap_duration_stop_and_bytes \
-            tests/test_monitor.py::test_native_continuous_rotation_surpasses_timed_limit \
-            tests/test_monitor_coverage.py::test_native_idle_rotation_and_pause_resume_share_workspace_curve \
-            tests/test_compact.py::test_compact_live_rotation
+            tests/monitor/test_agent.py::test_real_dumpcap_duration_stop_and_bytes \
+            tests/monitor/test_monitor.py::test_native_continuous_rotation_surpasses_timed_limit \
+            tests/monitor/test_monitor_coverage.py::test_native_idle_rotation_and_pause_resume_share_workspace_curve \
+            tests/storage/test_compact.py::test_compact_live_rotation
           python3 - <<'PY'
           import xml.etree.ElementTree as ET
           report = ET.parse("live.xml")

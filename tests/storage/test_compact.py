@@ -9,7 +9,7 @@ from backend.storage.compact import migrate_copy
 from backend.main import create_app
 from backend.storage.capacity import table_bytes, ledger_bytes
 from conftest import import_file
-from test_workspace import session
+from support import session
 
 
 def test_compact_migration_and_restart(settings, tmp_path, baseline):
@@ -90,7 +90,7 @@ def test_compact_bounded_dictionary_keeps_literal_addresses_and_non_ip(tmp_path)
 @pytest.mark.skipif(os.getenv("RUN_LIVE_CAPTURE_TESTS") != "1", reason="Native dumpcap acceptance")
 @pytest.mark.parametrize("rotation", ["size", "duration"])
 def test_compact_live_rotation(tmp_path, tshark, rotation):
-    import test_monitor
+    from support import run_native_rotation
     from backend.storage.db import Database
     from backend.storage.storage import StoragePolicy
 
@@ -109,7 +109,7 @@ def test_compact_live_rotation(tmp_path, tshark, rotation):
         with db.read() as c:
             assert balance == table_bytes(c)
 
-    test_monitor.run_native_rotation(tmp_path, tshark, rotation, before_capture=establish_baseline)
+    run_native_rotation(tmp_path, tshark, rotation, before_capture=establish_baseline)
     with db.read() as c:
         assert ledger_bytes(c) == table_bytes(c)
         assert c.execute("SELECT COUNT(*) FROM packet_data").fetchone()[0] > 0
