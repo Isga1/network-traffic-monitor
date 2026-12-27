@@ -140,7 +140,7 @@ def test_offline_migration_handoff_is_single_use(settings, tmp_path, extra_commi
     output = tmp_path / "candidate.sqlite3"
     # Exercise the real offline converter with the same SQLite build as the test.
     import runpy
-    converter = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/compact-packets.py"))
+    converter = runpy.run_path(str(Path(__file__).resolve().parents[2] / "scripts/compact-packets.py"))
     result = converter["build"](backup, output)
     with closing(sqlite3.connect(output)) as c:
         assert c.execute("SELECT used_bytes FROM storage_l2_ledger").fetchone()[0] == result["used"]

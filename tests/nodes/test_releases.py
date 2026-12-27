@@ -106,7 +106,7 @@ def test_release_templates_and_package_share_version(tmp_path):
     import runpy
     import tarfile
 
-    root = Path(__file__).resolve().parents[1]
+    root = Path(__file__).resolve().parents[2]
     for name in ("package.json", "package-lock.json"):
         assert json.loads((root / "frontend" / name).read_text(encoding="utf8"))["version"] == VERSION
     build = runpy.run_path(str(root / "scripts/legacy/build-agent-release.py"))["build"]
@@ -129,7 +129,7 @@ def test_native_panel_package_and_role_guard(tmp_path):
     import sys
     import tarfile
 
-    root = Path(__file__).resolve().parents[1]
+    root = Path(__file__).resolve().parents[2]
     build = runpy.run_path(str(root / "scripts/legacy/build-agent-release.py"))["build"]
     # Supply an isolated mock web build, even in backend-only CI.
     import shutil

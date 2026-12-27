@@ -642,7 +642,7 @@ def test_capacity_audit_resolves_compressed_path_inside_lease(settings, monkeypa
     import struct
     from backend.core.pcap import block, compress_capture
 
-    verify = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/benchmark-capacity.py"))["verify_files"]
+    verify = runpy.run_path(str(Path(__file__).resolve().parents[2] / "scripts/benchmark-capacity.py"))["verify_files"]
     db, store = fixture_store(settings)
     try:
         original = settings.data_dir / "original.pcapng"
