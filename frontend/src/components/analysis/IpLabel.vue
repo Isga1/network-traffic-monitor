@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import type { AddressGeo, AddressNote } from "../../api/index";
+import type { AddressGeo, AddressNote } from "@/types";
+
 const props = defineProps<{ ip: string; note?: AddressNote; geo?: AddressGeo }>();
 const emit = defineEmits<{ edit: [ip: string] }>();
 const kinds = { unknown: "归属未知", private: "私有地址", loopback: "回环地址", link_local: "链路本地",

@@ -370,7 +370,7 @@ backend/nodes/                       节点管理子系统
   link.py, releases.py              出站链路 RPC 与版本发布管理
 frontend/src/                        Vue 3 + Tailwind CSS v4 Glassmorphism 面板
   router/                            路由与页面元信息
-  stores/workspace.ts                Pinia 跨页面共享工作区状态（来源、批次、上传、轮询）
+  stores/workspace.ts, workspace/    组合 Pinia 工作区状态，按来源、批次、上传和分析等业务拆分
   views/                             节点状态页和按路由拆分的后台页面
   components/status/                 节点卡片、详情与趋势图
   components/layout/                 侧边栏、顶栏与登录外壳
@@ -379,8 +379,13 @@ frontend/src/                        Vue 3 + Tailwind CSS v4 Glassmorphism 面�
   components/monitor/, nodes/, rules/, storage/, capture/  各业务领域组件
   components/ui/                     shadcn-vue 风格基础组件（Button、Card、Badge、Alert、Skeleton 等）
   components/states/                 统一加载态与错误态
-  api/, types/                       按领域拆分的 API 请求、格式化与类型定义
-  composables/                       轮询、分页与异步请求复用逻辑
+  api/client.ts                      HTTP 请求、错误处理、超时与查询参数序列化
+  api/                               按业务组织的节点、采集、监控、分析、规则和存储等请求
+  types/                             请求、响应与业务数据类型
+  utils/analysis/, utils/packets/    时间窗口、地址归属、离线分析、字段定位与着色
+  utils/                             数值与时间格式化、状态文案、文件导出和主题工具
+  composables/                       轮询、分页、排序与异步请求复用逻辑
 tests/                               后端真实解析集成测试
+frontend/tests/                      前端请求和业务工具单元测试
 frontend/e2e/                        浏览器验收
 ```

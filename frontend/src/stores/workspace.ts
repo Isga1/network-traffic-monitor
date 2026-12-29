@@ -1,30 +1,14 @@
-﻿import { defineStore } from "pinia";
 import { useRoute, useRouter } from "vue-router";
-import { offlineLevel, offlineReason } from "../offline-analysis";
-import { localIpReason, unknownDirection } from "../local-addresses";
-import { checkedPage, nextSort, usePageSize } from "../table-query";
-import { batchStates, captureSelectionLimit, exportArchive } from "../batch-files";
-import {
-  APIError,
-  request,
-  query,
-  querySignal,
-  newRequestId as importRequestId,
-  number,
-  bytes,
-  date,
-  directions,
-  monitorStates,
-  states,
-} from "../api/index";
+import { createAnalysis } from "./workspace/analysis";
 import type { WorkspaceContext } from "./workspace/context";
+import { createHistory } from "./workspace/history";
+import { createNodes } from "./workspace/nodes";
+import { createSession } from "./workspace/session";
 import { createShared } from "./workspace/shared";
 import { createUi } from "./workspace/ui";
-import { createNodes } from "./workspace/nodes";
-import { createAnalysis } from "./workspace/analysis";
-import { createHistory } from "./workspace/history";
-import { createSession } from "./workspace/session";
 import { createUploads } from "./workspace/uploads";
+
+﻿import { defineStore } from "pinia";
 
 export const useWorkspaceStore = defineStore("workspace", () => {
   const route = useRoute();
@@ -54,27 +38,6 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     ...history,
     ...session,
     ...uploads,
-    APIError,
-    request,
-    query,
-    querySignal,
-    importRequestId,
-    number,
-    bytes,
-    date,
-    directions,
-    monitorStates,
-    states,
-    offlineLevel,
-    offlineReason,
-    localIpReason,
-    unknownDirection,
-    checkedPage,
-    nextSort,
-    usePageSize,
-    batchStates,
-    captureSelectionLimit,
-    exportArchive,
   };
 });
 

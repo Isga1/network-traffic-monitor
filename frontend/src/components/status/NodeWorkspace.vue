@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { defineAsyncComponent, watch } from "vue";
-import type { HistoryCapture, NodeInfo } from "@/api";
 import { panelId } from "@/composables/useNodeStatus";
 import { useWorkspaceSession } from "@/composables/useWorkspaceSession";
+import type { HistoryCapture, NodeInfo } from "@/types";
 import ErrorState from "@/components/states/ErrorState.vue";
 import AddressBookEditor from "@/components/analysis/AddressBookEditor.vue";
 

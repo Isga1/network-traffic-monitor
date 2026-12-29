@@ -1,13 +1,20 @@
 import { computed, reactive, ref, watch } from "vue";
 import {
-  localInput,
-  trafficGrain,
-  type AxisRange,
-  type TimeRange,
-} from "../../analysis-time";
-import { request, query, querySignal, type Capture, type Flow, type Page, type TrafficPage } from "../../api/index";
-import { usePagination } from "../../composables/usePagination";
-import { checkedPage, nextSort, type Sort } from "../../table-query";
+  analysisPath,
+  fetchAnalysis,
+  fetchFlows,
+  fetchTraffic,
+  monitorAnalysisPath,
+  monitorSummaryPath,
+} from "@/api/analysis";
+import { querySignal } from "@/api/client";
+import { fetchMonitorVersion } from "@/api/monitor";
+import { nodePrefix } from "@/api/nodes";
+import { usePagination } from "@/composables/usePagination";
+import { checkedPage, nextSort, type Sort } from "@/composables/useTableQuery";
+import type { Capture, Flow, Page, TrafficPage } from "@/types";
+import type { AxisRange, TimeRange } from "@/types/analysis";
+import { localInput, trafficGrain } from "@/utils/analysis/time";
 import type { WorkspaceContext } from "./context";
 
 export function createAnalysis(ctx: WorkspaceContext) {
@@ -42,7 +49,7 @@ export function createAnalysis(ctx: WorkspaceContext) {
   let loadedFlowTick = -1;
 
   const analysisRoot = (id = selectedId.value) =>
-    analysisKind.value === "monitor" ? `/analysis/monitors/${id}` : `/captures/${id}`;
+    analysisKind.value === "monitor" ? monitorAnalysisPath(id) : analysisPath("", id);
   const monitorQueryBase = computed(() =>
     analysisKind.value === "monitor" ? analysisRoot() : undefined,
   );
@@ -98,7 +105,7 @@ export function createAnalysis(ctx: WorkspaceContext) {
   }
 
   function monitorSummary(id = selectedId.value) {
-    return analysisRoot(id) + query({ ...timeParams(), light: "true" });
+    return monitorSummaryPath(analysisRoot(id), timeParams());
   }
 
   async function refreshScope(
@@ -124,10 +131,7 @@ export function createAnalysis(ctx: WorkspaceContext) {
       node === ctx.sourceNodeId.value && ctx.view.value === "analysis";
     try {
       if (automatic && capture.value?.data_version !== undefined) {
-        const version = await request<{ data_version: number; status: string }>(
-          ctx.scoped(`/monitor/jobs/${id}?light=true`, node),
-          { signal: querySignal(signal) },
-        );
+        const version = await fetchMonitorVersion(nodePrefix(node), id, { signal: querySignal(signal) });
         if (!current()) return;
         if (version.data_version === ctx.scopeDataVersion) {
           scopeError.value = "";
@@ -138,7 +142,7 @@ export function createAnalysis(ctx: WorkspaceContext) {
       if (resetPage) rangeRevision.value++;
       else scopeTick.value++;
       const work = [
-        request<Capture>(ctx.scoped(monitorSummary(id), node), { signal: querySignal(signal) }).then(
+        fetchAnalysis(ctx.scoped(monitorSummary(id), node), { signal: querySignal(signal) }).then(
           (result) => {
             if (current()) {
               capture.value = result;
@@ -183,22 +187,15 @@ export function createAnalysis(ctx: WorkspaceContext) {
       const side = appliedFilters.ip === ctx.ipDrill.value ? ctx.ipDrillSide.value : "any";
       const windowed = analysisKind.value === "capture" && !!(time.start || time.end || side !== "any");
       const data = await checkedPage(
-        (pageOffset) =>
-          request<Page<Flow>>(
-            ctx.scoped(
-              `${analysisRoot(id)}/flows${query({
-                ...filter,
-                ...time,
-                ip_side: side === "any" ? "" : side,
-                windowed: windowed ? "true" : "",
-                limit: flowSize.value,
-                offset: pageOffset,
-                ...sort,
-              })}`,
-              nodeId,
-            ),
-            { signal: querySignal(signal) },
-          ),
+        (pageOffset) => fetchFlows(ctx.scoped(analysisRoot(id), nodeId), {
+          ...filter,
+          ...time,
+          ip_side: side === "any" ? "" : side,
+          windowed: windowed ? "true" : "",
+          limit: flowSize.value,
+          offset: pageOffset,
+          ...sort,
+        }, { signal: querySignal(signal) }),
         offset,
         sort,
       );
@@ -247,19 +244,13 @@ export function createAnalysis(ctx: WorkspaceContext) {
     if (traffic.value?.interval_seconds !== grain) offset = 0;
     if (!automatic) trafficLoading.value = true;
     try {
-      const data = await request<TrafficPage>(
-        ctx.scoped(
-          `${analysisRoot(id)}/traffic${query({
-            ...time,
-            direction: trafficDirection.value,
-            limit: 3600,
-            offset,
-            interval_seconds: grain,
-          })}`,
-          nodeId,
-        ),
-        { signal: querySignal(signal) },
-      );
+      const data = await fetchTraffic(ctx.scoped(analysisRoot(id), nodeId), {
+        ...time,
+        direction: trafficDirection.value,
+        limit: 3600,
+        offset,
+        interval_seconds: grain,
+      }, { signal: querySignal(signal) });
       if (
         id === selectedId.value &&
         nodeId === ctx.sourceNodeId.value &&
@@ -343,7 +334,7 @@ export function createAnalysis(ctx: WorkspaceContext) {
       const monitor = analysisKind.value === "monitor";
       const windowQueries = monitor ? Promise.allSettled([loadFlows(), loadTraffic()]) : null;
       try {
-        const data = await request<Capture>(
+        const data = await fetchAnalysis(
           ctx.scoped(monitor ? monitorSummary(id) : analysisRoot(id), nodeId),
           { signal: querySignal(signal) },
         );

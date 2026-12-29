@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createFieldIndex, containsByte } from "../src/packet-fields.ts";
-import type { ProtocolNode } from "../src/api.ts";
+import { createFieldIndex, containsByte } from "../src/utils/packets/fields.ts";
+import type { ProtocolNode } from "../src/types/index.ts";
 
 function field(
   name: string,

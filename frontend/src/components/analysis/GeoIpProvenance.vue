@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import type { GeoIpStatus } from "../../api/index";
+import type { GeoIpStatus } from "@/types";
 
 const props = defineProps<{ datasets?: GeoIpStatus | null }>();
 const entries = computed(() => {

@@ -1,32 +1,9 @@
-import type { Direction, PacketSummary } from "./api/index";
+import type { PacketSummary } from "@/types";
+import type { PacketColorRule, PacketColorSettings, TcpFlag } from "@/types/coloring";
 
-export const tcpFlagBits = { FIN: 1, SYN: 2, RST: 4, PSH: 8, ACK: 16, URG: 32, ECE: 64, CWR: 128 };
-export type TcpFlag = keyof typeof tcpFlagBits;
+export const tcpFlagBits = { FIN: 1, SYN: 2, RST: 4, PSH: 8, ACK: 16, URG: 32, ECE: 64, CWR: 128 } satisfies Record<TcpFlag, number>;
 export const tcpFlagNames = Object.keys(tcpFlagBits) as TcpFlag[];
 
-export interface ColorConditions {
-  protocol: string | null;
-  source_ip: string | null;
-  destination_ip: string | null;
-  source_port: number | null;
-  destination_port: number | null;
-  direction: Direction | null;
-  min_length: number | null;
-  max_length: number | null;
-  tcp_flags: TcpFlag[];
-}
-
-export interface PacketColorRule {
-  name: string;
-  enabled: boolean;
-  color: string;
-  conditions: ColorConditions;
-}
-export interface PacketColorSettings {
-  enabled: boolean;
-  revision: number;
-  rules: PacketColorRule[];
-}
 export const maxColorRules = 24;
 export const emptyColorSettings = (): PacketColorSettings => ({ enabled: true, revision: 0, rules: [] });
 

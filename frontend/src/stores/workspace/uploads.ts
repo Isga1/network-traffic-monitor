@@ -1,13 +1,10 @@
 import { computed, nextTick, ref } from "vue";
 import type { RouteLocationNormalizedLoaded } from "vue-router";
-import {
-  APIError,
-  request,
-  bytes,
-  newRequestId as importRequestId,
-  type ImportJob,
-} from "../../api/index";
-import type { OfflineMode } from "../../offline-analysis";
+import { APIError, newRequestId as importRequestId } from "@/api/client";
+import { uploadCapture } from "@/api/imports";
+import type { ImportJob } from "@/types";
+import type { OfflineMode, UploadOptions } from "@/types/offline";
+import { bytes } from "@/utils/format";
 import type { WorkspaceContext } from "./context";
 
 export interface UploadEntry {
@@ -24,13 +21,7 @@ export function createUploads(ctx: WorkspaceContext, route: RouteLocationNormali
   const uploadBusy = ref(false);
   const uploadError = ref("");
   const uploadEntries = ref<UploadEntry[]>([]);
-  const uploadOptions = ref<{
-    label: string;
-    ips: string[];
-    networks: string[];
-    mode: OfflineMode;
-    reclaim: boolean;
-  } | null>(null);
+  const uploadOptions = ref<UploadOptions | null>(null);
   const uploadReady = computed(() =>
     uploadEntries.value.filter(
       (entry) => !entry.validation && !entry.error && !entry.job,
@@ -142,20 +133,8 @@ export function createUploads(ctx: WorkspaceContext, route: RouteLocationNormali
       for (const entry of entries) {
         entry.uploading = true;
         entry.error = "";
-        const data = new FormData();
-        data.append("file", entry.file);
-        data.append("request_id", entry.requestId);
-        data.append("source_label", options.label);
-        options.ips.forEach((ip) => data.append("local_ips", ip));
-        options.networks.forEach((network) => data.append("local_networks", network));
-        data.append("analysis_mode", options.mode);
-        data.append("reclaim_metadata", String(options.reclaim));
         try {
-          entry.job = await request<ImportJob>("/imports", {
-            method: "POST",
-            body: data,
-            signal: AbortSignal.timeout(180000),
-          });
+          entry.job = await uploadCapture(entry.file, entry.requestId, options);
         } catch (reason) {
           if (reason instanceof APIError && reason.code === "INVALID_IP") invalidIpCount++;
           entry.error = ctx.message(reason);

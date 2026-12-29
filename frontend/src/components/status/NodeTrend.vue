@@ -1,8 +1,12 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef, watch } from "vue";
 import { ChartNoAxesCombined } from "@lucide/vue";
-import { APIError, bytes, number, querySignal, request, type HistoryCapture, type TrafficPage } from "@/api";
+import { computed, ref, shallowRef, watch } from "vue";
+import { analysisPath, fetchTraffic } from "@/api/analysis";
+import { APIError, querySignal } from "@/api/client";
+import { monitorPath } from "@/api/monitor";
 import { statusPrefix } from "@/composables/useNodeStatus";
+import type { HistoryCapture, TrafficPage } from "@/types";
+import { bytes, number } from "@/utils/format";
 import TrafficChart from "@/components/analysis/TrafficChart.vue";
 
 const props = defineProps<{ nodeId: string; capture: HistoryCapture }>();
@@ -14,17 +18,16 @@ const monitoring = computed(() => props.capture.analysis_kind === "monitor");
 
 async function readTraffic(signal: AbortSignal) {
   const capture = props.capture;
-  const root = statusPrefix(props.nodeId) + (monitoring.value ? "/monitor/jobs/" : "/captures/");
-  const path = root + encodeURIComponent(capture.capture_id) + "/traffic";
+  const prefix = statusPrefix(props.nodeId);
+  const id = encodeURIComponent(capture.capture_id);
+  const root = monitoring.value ? monitorPath(prefix, id) : analysisPath(prefix, id);
   const duration = Date.parse(capture.end_time ?? "") - Date.parse(capture.start_time ?? "");
   const limit = 300;
   // The packet archive can outlive its fine-grained aggregates.
   for (const interval of [1, 60, 3600]) {
     if (!monitoring.value && interval < 3600 && duration >= limit * interval * 1000) continue;
     try {
-      const page = await request<TrafficPage>(
-        path + `?limit=${limit}&interval_seconds=${interval}`, { signal: querySignal(signal) },
-      );
+      const page = await fetchTraffic(root, { limit, interval_seconds: interval }, { signal: querySignal(signal) });
       return { ...page, interval_seconds: interval };
     } catch (reason) {
       if (monitoring.value || !(reason instanceof APIError) || reason.status !== 410 || interval === 3600)

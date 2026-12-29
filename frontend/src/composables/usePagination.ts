@@ -1,4 +1,4 @@
-import { usePageSize } from "../table-query";
+import { usePageSize } from "@/composables/useTableQuery";
 
 /** Persisted page size plus offset helpers shared by list views. */
 export function usePagination(list: string, fallback = 10) {

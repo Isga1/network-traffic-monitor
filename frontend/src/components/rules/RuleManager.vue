@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref, watch } from "vue";
+import { deleteAlertRule, fetchAlertRules, saveAlertRule } from "@/api/alerts";
+import type { AlertRule } from "@/types";
+import { number } from "@/utils/format";
+import { directions } from "@/utils/labels";
 import Icon from "../common/AppIcon.vue";
-import { request, number, directions, type AlertRule } from "../../api/index";
 const props = defineProps<{ apiPrefix: string; sourceName: string }>();
 const rules = ref<AlertRule[]>([]),
   error = ref(""),
@@ -25,9 +28,7 @@ async function load() {
   const current = ++version;
   error.value = "";
   try {
-    const data = await request<{ items: AlertRule[] }>(
-      `${props.apiPrefix}/alert-rules`,
-    );
+    const data = await fetchAlertRules(props.apiPrefix);
     if (current === version) rules.value = data.items;
   } catch (reason) {
     if (current === version) error.value = message(reason);
@@ -53,14 +54,7 @@ async function save() {
   busy.value = true;
   error.value = "";
   try {
-    await request(
-      `${props.apiPrefix}/alert-rules${editing.value ? "/" + editing.value : ""}`,
-      {
-        method: editing.value ? "PUT" : "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(form),
-      },
-    );
+    await saveAlertRule(props.apiPrefix, editing.value, form);
     showForm.value = false;
     await load();
   } catch (reason) {
@@ -72,11 +66,7 @@ async function save() {
 async function toggle(rule: AlertRule) {
   busy.value = true;
   try {
-    await request(`${props.apiPrefix}/alert-rules/${rule.rule_id}`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...body(rule), enabled: !rule.enabled }),
-    });
+    await saveAlertRule(props.apiPrefix, rule.rule_id, { ...body(rule), enabled: !rule.enabled });
     await load();
   } catch (reason) {
     error.value = message(reason);
@@ -87,9 +77,7 @@ async function toggle(rule: AlertRule) {
 async function remove(rule: AlertRule) {
   busy.value = true;
   try {
-    await request(`${props.apiPrefix}/alert-rules/${rule.rule_id}`, {
-      method: "DELETE",
-    });
+    await deleteAlertRule(props.apiPrefix, rule.rule_id);
     await load();
   } catch (reason) {
     error.value = message(reason);

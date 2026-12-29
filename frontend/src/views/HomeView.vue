@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { computed, nextTick, ref } from "vue";
 import { useEventListener } from "@vueuse/core";
+import { computed, nextTick, ref } from "vue";
 import { useRouter } from "vue-router";
+import { describeNode, panelId, type NodeSnapshot } from "@/composables/useNodeStatus";
+import { useThemeStore } from "@/stores/theme";
+import type { NodeInfo } from "@/types";
 import Icon from "@/components/common/AppIcon.vue";
 import NodeCard from "@/components/status/NodeCard.vue";
-import { useThemeStore } from "@/stores/theme";
-import type { NodeInfo } from "@/api";
-import { describeNode, panelId, type NodeSnapshot } from "@/composables/useNodeStatus";
 
 const router = useRouter();
 const theme = useThemeStore();

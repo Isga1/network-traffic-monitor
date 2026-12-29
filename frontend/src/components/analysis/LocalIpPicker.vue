@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import type { CaptureInterface } from "../../api/index";
-import { localIpReason, type LocalIpMode } from "../../local-addresses";
+import type { CaptureInterface } from "@/types";
+import type { LocalIpMode } from "@/types/addresses";
+import { localIpReason } from "@/utils/analysis/local-addresses";
 
 defineProps<{ selectedInterface?: CaptureInterface; disabled?: boolean }>();
 const mode = defineModel<LocalIpMode>("mode", { required: true });

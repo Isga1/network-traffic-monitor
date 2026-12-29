@@ -1,89 +1,24 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
-import { APIError, request, bytes, date, newRequestId, querySignal } from "../../api/index";
+import { APIError, newRequestId, querySignal } from "@/api/client";
+import {
+  cancelCleanup,
+  fetchMaintenance,
+  fetchStorage,
+  previewCleanup,
+  startCleanup,
+  startMaintenance,
+  updateStorage,
+} from "@/api/storage";
+import type {
+  CleanupPreview,
+  MaintenanceTask,
+  StoragePolicy as Policy,
+  StorageStatus as Status,
+} from "@/types/storage";
+import { bytes, date } from "@/utils/format";
+
 const props = defineProps<{ apiPrefix: string }>();
-interface Policy {
-  raw_quota_bytes: number;
-  full_hours: number;
-  truncated_days: number;
-  truncate_bytes: number;
-  metadata_days: number;
-  flow_days?: number | null;
-  flow_soft_quota_percent?: number;
-  metadata_quota_bytes: number;
-  seconds_days: number;
-  minutes_days: number;
-  hours_days: number;
-}
-interface LayerStatus {
-  state: "fresh" | "stale" | "refreshing" | "failed";
-  measured_at: string | null;
-  exact: boolean | null;
-  retry_seconds: number;
-  error: { message: string } | null;
-}
-interface Status {
-  policy: Policy;
-  usage: {
-    used_bytes: number;
-    reserved_bytes: number;
-    accounted_bytes: number;
-    metadata_bytes: number | null;
-    flow_bytes?: number | null;
-    packet_bytes?: number | null;
-    retained_spans?: Record<string, [string | null, string | null, number]>;
-    retained_windows?: Record<string, { indexed_seconds: number | null; estimated_seconds: number | null }>;
-    metadata_accounting?: string;
-    aggregate_bytes: number | null;
-    protected_bytes: number;
-    database_bytes: number;
-  };
-  layers: { layer: string; files: number; bytes: number }[];
-  disk: {
-    free_bytes: number; free_ratio: number; safe: boolean;
-    min_free_bytes?: number; resume_free_bytes?: number; resume_safe?: boolean;
-  };
-  pending_operations: number;
-  reclamation?: {
-    batches: number; released_bytes: number; bytes_per_second: number | null;
-    delete_ms: { p95_ms: number; max_ms: number } | null;
-    rollbacks: number; attempts: number; rollback_ratio: number | null;
-  };
-  capacity?: {
-    state: "fresh" | "stale" | "refreshing" | "failed";
-    stale: boolean;
-    measured_at: string | null;
-    layers?: Record<"l2" | "l3", LayerStatus>;
-    metadata_live?: boolean;
-    metadata_at?: string | null;
-    metadata_exact?: boolean | null;
-    attempted_at: string | null;
-    error: { message: string } | null;
-  };
-  maintenance?: MaintenanceTask | null;
-  watermarks?: { high_bytes: number; low_bytes: number; growth_bytes: number; estimated_seconds: number | null };
-  last_cleanup: string | null;
-  last_error: string | null;
-  events: { id: number; reason: string; message: string; created_at: number }[];
-}
-interface MaintenanceTask {
-  task_id: string;
-  state: "queued" | "running" | "completed" | "failed" | "interrupted";
-  phase: string;
-  capacity_safe: boolean | null;
-  cancel_requested?: boolean;
-  targeted_cleanup?: boolean;
-  cleanup?: { removed: number; skipped: number; released_bytes: number; outcome?: string } | null;
-  error: string | null;
-}
-interface CleanupPreview {
-  preview_id: string;
-  batches: number;
-  oldest: string | null;
-  newest: string | null;
-  cutoff: string;
-  estimated_bytes: number | null;
-}
 const layer = ref("packets");
 const cleanupMode = ref("before");
 const cutoff = ref("");
@@ -118,7 +53,7 @@ function retentionDuration(seconds: number) {
   return Math.round(seconds) + " 秒";
 }
 const capacityBytes = (value: number | null) => value === null ? "待统计" : bytes(value);
-const root = props.apiPrefix + "/storage";
+const prefix = props.apiPrefix;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let read: AbortController | undefined;
 let write: AbortController | undefined;
@@ -156,12 +91,12 @@ async function load() {
   const options = { signal: querySignal(controller.signal) };
   try {
     if (pending) {
-      const updated = await request<MaintenanceTask>(root + "/maintenance/" + pending.task_id, options);
+      const updated = await fetchMaintenance(prefix, pending.task_id, options);
       if (controller.signal.aborted) return;
       task.value = updated;
       delay = activeTask.value ? 1500 : 0;
     } else {
-      const data = await request<Status>(root, options);
+      const data = await fetchStorage(prefix, options);
       if (controller.signal.aborted) return;
       applyStatus(data);
       if (activeTask.value || data.capacity?.state === "refreshing") delay = 1500;
@@ -205,12 +140,7 @@ async function save() {
   if (!form.value || busy.value) return;
   const signal = startWrite();
   try {
-    const data = await request<Status>(root, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(form.value),
-      signal: querySignal(signal),
-    });
+    const data = await updateStorage(prefix, form.value, signal);
     if (!signal.aborted) {
       applyStatus(data);
       form.value = { ...data.policy };
@@ -225,10 +155,6 @@ async function save() {
 async function metadataCleanup(action: "preview" | "start" | "cancel") {
   if (busy.value || (action !== "cancel" && activeTask.value)) return;
   const signal = startWrite();
-  const json = (body: object) => ({
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body), signal: querySignal(signal),
-  });
   try {
     if (action === "preview") {
       preview.value = undefined;
@@ -236,15 +162,14 @@ async function metadataCleanup(action: "preview" | "start" | "cancel") {
       const body = { layer: layer.value, mode: cleanupMode.value,
         before: cleanupMode.value === "before" ? new Date(cutoff.value).toISOString() : undefined,
         target_bytes: cleanupMode.value === "target" ? Math.round(targetMib.value * 1048576) : undefined };
-      preview.value = await request<CleanupPreview>(root + "/metadata/preview", json(body));
+      preview.value = await previewCleanup(prefix, body, signal);
     } else if (action === "start" && preview.value) {
       metadataRequestId ??= newRequestId();
-      task.value = await request<MaintenanceTask>(root + "/maintenance",
-        json({ request_id: metadataRequestId, preview_id: preview.value.preview_id }));
+      task.value = await startCleanup(prefix, metadataRequestId, preview.value.preview_id, signal);
       preview.value = undefined;
       metadataRequestId = undefined;
     } else if (action === "cancel" && task.value) {
-      task.value = await request<MaintenanceTask>(root + "/maintenance/" + task.value.task_id + "/cancel", json({}));
+      task.value = await cancelCleanup(prefix, task.value.task_id, signal);
     }
   } catch (e) {
     if (!signal.aborted) error.value = { action: "cleanup", message: e instanceof Error ? e.message : "分层清理失败" };
@@ -257,12 +182,7 @@ async function cleanup() {
   const signal = startWrite();
   cleanupRequestId ??= newRequestId();
   try {
-    const data = await request<MaintenanceTask | Status>(root + "/maintenance", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ request_id: cleanupRequestId }),
-      signal: querySignal(signal),
-    });
+    const data = await startMaintenance(prefix, cleanupRequestId, signal);
     if (signal.aborted) return;
     cleanupRequestId = undefined;
     if ("task_id" in data) task.value = data;

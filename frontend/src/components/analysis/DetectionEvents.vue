@@ -1,22 +1,16 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
-import { APIError, date, number, query, querySignal, request, type Page } from "../../api/index";
-import { actionNames, detectionNames, evidenceReasons, severityNames, type DetectionEvaluation, type DetectionEvent, type DetectionMetric, type DetectionPreset, type DetectionSeverity } from "../../detection-ui";
-import type { TimeRange } from "../../analysis-time";
-import { checkedPage, usePageSize } from "../../table-query";
+import { APIError, querySignal } from "@/api/client";
+import { evaluateEvents, fetchEvents, fetchPresets } from "@/api/detection";
+import { checkedPage, usePageSize } from "@/composables/useTableQuery";
+import type { TimeRange } from "@/types/analysis";
+import type { DetectionEvent, DetectionPreset, EvaluationResult, EventPage } from "@/types/detection";
+import { actionNames, detectionNames, evidenceReasons, severityNames } from "@/utils/detection";
+import { date, number } from "@/utils/format";
 import PageControls from "../common/PageControls.vue";
 
-const props = defineProps<{ root: string; scope: TimeRange; tick: number; revision: number }>();
+const props = defineProps<{ apiPrefix: string; root: string; scope: TimeRange; tick: number; revision: number }>();
 const emit = defineEmits<{ evidence: [event: DetectionEvent]; rules: [] }>();
-type EvaluationCoverage = { status: string; reason: string };
-type Visibility = { http_requests: number; http_responses: number; encrypted_web: number };
-type EvaluationResult = {
-  changed_windows: number; limited: boolean; evaluation_coverage?: EvaluationCoverage;
-  evaluation_rules?: DetectionEvaluation[]; dry_run?: boolean; visibility?: Visibility;
-  preview?: { rule_name: string; metric: DetectionMetric; action: string; window_start: string;
-    source_ip: string; peer_ip: string | null; port: number | null; observed: number; severity: DetectionSeverity | null }[];
-};
-type EventPage = Page<DetectionEvent> & { evaluation_coverage?: EvaluationCoverage | null; evaluation_rules?: DetectionEvaluation[]; evaluation_range?: TimeRange | null; evaluation_visibility?: Visibility | null; runtime: { pending: number; skipped: number; failed: number } };
 const page = ref<EventPage>(), busy = ref(false), error = ref(""), notice = ref("");
 const presets = ref<DetectionPreset[]>();
 const profile = ref("");
@@ -39,9 +33,8 @@ async function load(offset = 0, automatic = false) {
   const active = controller = new AbortController();
   if (!automatic) busy.value = true;
   try {
-    const result = await checkedPage((position) => request<EventPage>(
-      props.root + "/events" + query({ ...props.scope, limit: size.value, offset: position }),
-      { signal: querySignal(active.signal) },
+    const result = await checkedPage((position) => fetchEvents(
+      props.root, { ...props.scope, limit: size.value, offset: position }, { signal: querySignal(active.signal) },
     ), offset);
     if (current === generation) {
       page.value = result as EventPage;
@@ -57,9 +50,8 @@ async function load(offset = 0, automatic = false) {
   }
 }
 async function loadPresets() {
-  const root = props.root.replace(/\/(?:analysis\/monitors|captures)\/[^/]+$/, "");
   try {
-    presets.value = (await request<{ items: DetectionPreset[] }>(root + "/detection/presets")).items;
+    presets.value = (await fetchPresets(props.apiPrefix)).items;
   } catch {
     presets.value = undefined;
   }
@@ -73,10 +65,7 @@ async function evaluate(dryRun = false) {
   trial.value = undefined;
   try {
     const rules = dryRun ? presets.value?.find((item) => item.id === profile.value)?.rules : undefined;
-    const result = await request<EvaluationResult>(props.root + "/events/evaluate", {
-      method: "POST", headers: { "Content-Type": "application/json" }, signal: querySignal(active.signal),
-      body: JSON.stringify({ start: props.scope.start || null, end: props.scope.end || null, dry_run: dryRun, rules }),
-    });
+    const result = await evaluateEvents(props.root, props.scope, dryRun, rules, querySignal(active.signal));
     if (active.signal.aborted) return;
     if (dryRun) {
       trial.value = result;

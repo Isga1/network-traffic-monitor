@@ -1,19 +1,16 @@
 <script setup lang="ts">
 import { storeToRefs } from "pinia";
+import { defineAsyncComponent } from "vue";
+import { coveragePath } from "@/api/analysis";
 import { useWorkspaceStore } from "@/stores/workspace";
-const store = useWorkspaceStore();
-const {
-  view, analysisTab, ipOpened, ipDrill, ipDrillSide, eventDrill, addressEditor, nodes, sourceNodeId, monitorNodeId, captureNodes, monitorPrefix, sourceName, apiPrefix, pageTitle, pageDescription, packetFlowId, recentCaptures, removalTarget, removalNotice, historySelection, historyReport, historySelectionError, historyExportBusy, health, connectionError, error, history, selectableHistory, historyPageSelected, fullHistoryPage, jobs, capture, selectedId, analysisKind, scopeTick, rangeRevision, windowPreset, autoRefresh, monitorQueryBase, analysisRange, scopeRefreshState, scopeError, fixedHistory, chartRange, brushing, chartSelection, loading, captureLoading, flowLoading, trafficLoading, flows, flowSize, historySize, flowSort, historySort, traffic, unfilteredFlowCount, filters, appliedFilters, range, appliedRange, trafficDirection, metric, showUpload, uploadBusy, uploadError, uploadEntries, uploadOptions, uploadReady, fileInput, sourceLabel, localIps, offlineMode, reclaimMetadata, dragging, currentJob, modal, pending, activeFilters, duration, peak, visiblePackets, shownFlowCount, trafficGrainOverride, trafficInterval,
-} = storeToRefs(store);
-const {
-  navigate, recentMonitorNodes, chooseMonitorNode, restoreMonitorNode, openContinuous, scoped, historyVersion, sourceGeneration, nodeRegistryVersion, loadNodes, updateNodes, switchSource, openAnalysis, openRemoteCapture, openIps, drillIp, showEvidence, returnEvents, addressSaved, showPackets, historySelectionVersion, openRemoval, afterRemoval, selectHistory, checkHistory, exportHistory, monitorStates, analysisRoot, updateWindow, scopeRequest, scopeDataVersion, scopeController, flowController, trafficController, cancelAnalysis, monitorSummary, refreshScope, openMonitor, previousFocus, polling, disposed, summaryVersion, flowVersion, trafficVersion, timezone, message, loadHistory, loadJobs, run, timeParams, rangeKey, loadedFlowRange, loadedFlowTick, loadFlows, loadTraffic, selectCapture, applyFilters, resetFilters, applyRange, commitSelection, selectTimeline, pinViewport, interactTimeline, changePreset, resumeLive, sortFlows, sortHistory, chooseFiles, fileChange, dropFile, openUpload, closeUpload, trapFocus, upload, retryUpload, openImport, refresh, pollJobs, initialize, dispose, APIError, request, query, querySignal, importRequestId, number, bytes, date, directions, states, offlineLevel, offlineReason, localIpReason, unknownDirection, checkedPage, nextSort, usePageSize, batchStates, captureSelectionLimit, exportArchive,
-} = store;
 import type { Direction } from "@/types";
+import { localIpReason, unknownDirection } from "@/utils/analysis/local-addresses";
+import { offlineLevel, offlineReason } from "@/utils/analysis/offline";
+import { bytes, date, number } from "@/utils/format";
+import { directions, monitorStates } from "@/utils/labels";
 import LoadingState from "@/components/states/LoadingState.vue";
 import EmptyState from "@/components/ui/empty/EmptyState.vue";
 import CaptureAlerts from "@/components/analysis/CaptureAlerts.vue";
-import { defineAsyncComponent } from "vue";
-const CaptureInsights = defineAsyncComponent(() => import("@/components/analysis/CaptureInsights.vue"));
 import CoverageBanner from "@/components/capture/CoverageBanner.vue";
 import DetectionEvents from "@/components/analysis/DetectionEvents.vue";
 import GeoIpProvenance from "@/components/analysis/GeoIpProvenance.vue";
@@ -25,6 +22,24 @@ import PageControls from "@/components/common/PageControls.vue";
 import ParticipationNote from "@/components/analysis/ParticipationNote.vue";
 import SortHeader from "@/components/common/SortHeader.vue";
 import TrafficChart from "@/components/analysis/TrafficChart.vue";
+
+const store = useWorkspaceStore();
+const {
+  view, analysisTab, ipOpened, ipDrill, ipDrillSide, eventDrill, addressEditor, sourceNodeId,
+  sourceName, apiPrefix, packetFlowId, health, capture, selectedId, analysisKind, scopeTick,
+  rangeRevision, windowPreset, autoRefresh, monitorQueryBase, analysisRange, scopeRefreshState,
+  scopeError, fixedHistory, chartSelection, loading, captureLoading, flowLoading, trafficLoading,
+  flows, flowSize, flowSort, traffic, filters, range, appliedRange, trafficDirection, metric,
+  activeFilters, duration, peak, visiblePackets, shownFlowCount, trafficGrainOverride,
+  trafficInterval,
+} = storeToRefs(store);
+const {
+  scoped, openIps, drillIp, showEvidence, returnEvents, showPackets, analysisRoot, refreshScope,
+  timezone, run, timeParams, loadFlows, loadTraffic, applyFilters, resetFilters, applyRange,
+  selectTimeline, interactTimeline, changePreset, resumeLive, sortFlows, openUpload,
+} = store;
+
+const CaptureInsights = defineAsyncComponent(() => import("@/components/analysis/CaptureInsights.vue"));
 </script>
 
 <template>
@@ -129,7 +144,7 @@ import TrafficChart from "@/components/analysis/TrafficChart.vue";
             <CoverageBanner
               v-if="capture.coverage"
               :coverage="capture.coverage"
-              :detail-path="analysisKind === 'monitor' ? scoped(analysisRoot() + '/coverage' + query(timeParams())) : undefined"
+              :detail-path="analysisKind === 'monitor' ? coveragePath(scoped(analysisRoot()), timeParams()) : undefined"
             />
             <section class="metrics" aria-label="批次摘要">
               <article class="metric-card">
@@ -688,7 +703,7 @@ import TrafficChart from "@/components/analysis/TrafficChart.vue";
               @evaluated="capture.alert_count = $event"
             />
             <DetectionEvents v-else-if="analysisTab === 'events'" :key="sourceNodeId + capture.capture_id"
-              :root="scoped(analysisRoot())" :scope="analysisRange" :tick="scopeTick" :revision="rangeRevision"
+              :root="scoped(analysisRoot())" :api-prefix="apiPrefix" :scope="analysisRange" :tick="scopeTick" :revision="rangeRevision"
               @evidence="showEvidence" @rules="view = 'rules'" />
           </template>
 </template>

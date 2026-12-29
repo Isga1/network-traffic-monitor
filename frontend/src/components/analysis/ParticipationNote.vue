@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import type { Participation } from "../../api/index";
+import type { Participation } from "@/types";
+
 defineProps<{ evidence?: Participation; empty?: boolean }>();
 const sources: Record<string,string> = {
   buckets: "流量时间桶", flows: "分段会话与边界报文", ips: "IP · 会话与报文",

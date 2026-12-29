@@ -1,7 +1,8 @@
+import type { ColorConditions } from "../src/types/coloring.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { PacketSummary } from "../src/api.ts";
-import { emptyColorSettings, newColorRule, packetColorMatcher, type ColorConditions } from "../src/packet-coloring.ts";
+import type { PacketSummary } from "../src/types/index.ts";
+import { emptyColorSettings, newColorRule, packetColorMatcher } from "../src/utils/packets/coloring.ts";
 
 const packet: PacketSummary = {
   capture_id: "sample", packet_id: 1, timestamp: "2026-01-01T00:00:00Z", timestamp_epoch: "1767225600",

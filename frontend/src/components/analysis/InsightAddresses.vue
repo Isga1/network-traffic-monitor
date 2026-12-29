@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { onUnmounted, ref } from "vue";
-import { number, querySignal, request, type CaptureOptions } from "../../api/index";
-import { localIpReason } from "../../local-addresses";
+import { fetchCaptureOptions } from "@/api/captures";
+import { querySignal } from "@/api/client";
+import { localIpReason } from "@/utils/analysis/local-addresses";
+import { number } from "@/utils/format";
 import Icon from "../common/AppIcon.vue";
 
 const props = defineProps<{
@@ -25,7 +27,7 @@ async function fillAddresses() {
   reading.value = true;
   message.value = "";
   try {
-    const options = await request<CaptureOptions>(props.apiPrefix + "/capture/interfaces", {
+    const options = await fetchCaptureOptions(props.apiPrefix, {
       signal: querySignal(controller.signal),
     });
     const item = options.items.find((entry) => entry.name === props.interfaceName);

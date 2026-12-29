@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { number } from "../../api/index";
-import { pageSizes } from "../../table-query";
+import { pageSizes } from "@/composables/useTableQuery";
+import { number } from "@/utils/format";
+
 const props = defineProps<{
   page: { offset: number; total: number; limit: number };
   size: number;

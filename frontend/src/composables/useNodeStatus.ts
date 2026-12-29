@@ -1,24 +1,23 @@
-import { computed, ref, shallowReactive, shallowRef, watch, type Ref } from "vue";
 import { useDocumentVisibility } from "@vueuse/core";
-import {
-  bytes, fetchHealth, fetchNodes, request, querySignal, nodeStates,
-  type HistoryCapture, type NodeInfo, type Page,
-} from "@/api";
+import { computed, ref, shallowReactive, shallowRef, watch, type Ref } from "vue";
+import { fetchHistoryPage } from "@/api/captures";
+import { querySignal } from "@/api/client";
+import { fetchMonitorJobs } from "@/api/monitor";
+import { fetchNodes, nodePrefix } from "@/api/nodes";
+import { fetchStorage } from "@/api/storage";
+import { fetchHealth } from "@/api/system";
+import type { HistoryCapture, NodeInfo, Page } from "@/types";
+import type { JobListItem } from "@/types/monitor";
+import type { StorageStatus } from "@/types/storage";
+import { bytes } from "@/utils/format";
+import { nodeStates } from "@/utils/labels";
 import { usePolling } from "./usePolling";
 
 export const panelId = "local";
-export const statusPrefix = (id: string) => id === panelId ? "" : `/nodes/${encodeURIComponent(id)}`;
+export const statusPrefix = (id: string) => id === panelId ? "" : nodePrefix(encodeURIComponent(id));
 
-interface StorageSummary {
-  policy: { raw_quota_bytes: number };
-  usage: { accounted_bytes: number; used_bytes: number; database_bytes: number };
-  disk: { free_ratio: number; free_bytes: number; safe: boolean; resume_safe?: boolean };
-}
-
-interface MonitorSummary {
-  status: string;
-  source_label?: string;
-}
+type StorageSummary = Pick<StorageStatus, "policy" | "usage" | "disk">;
+type MonitorSummary = Pick<JobListItem, "status" | "source_label">;
 
 export interface NodeSnapshot {
   monitor?: MonitorSummary;
@@ -70,9 +69,9 @@ async function readSnapshot(id: string, detail: boolean, signal: AbortSignal): P
   const root = statusPrefix(id);
   const options = { signal: querySignal(signal) };
   const [history, storage, monitors] = await Promise.allSettled([
-    request<Page<HistoryCapture>>(`${root}/captures?limit=${detail ? 5 : 1}&include_monitors=true`, options),
-    request<StorageSummary>(root + "/storage", options),
-    id === panelId ? undefined : request<Page<MonitorSummary>>(root + "/monitor/jobs?limit=5", options),
+    fetchHistoryPage(root, { limit: detail ? 5 : 1, include_monitors: "true" }, options),
+    fetchStorage(root, options),
+    id === panelId ? undefined : fetchMonitorJobs(root, 5, options),
   ]);
   const snapshot: NodeSnapshot = {};
   if (history.status === "fulfilled") snapshot.history = history.value;

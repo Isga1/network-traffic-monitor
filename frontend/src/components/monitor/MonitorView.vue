@@ -1,21 +1,33 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import { fetchCaptureOptions } from "@/api/captures";
+import { APIError, querySignal } from "@/api/client";
 import {
-  request,
-  query,
-  querySignal,
-  APIError,
-  bytes,
-  date,
-  type CaptureOptions,
-  type Page,
-  type TrafficPoint,
-} from "../../api/index";
+  controlMonitor,
+  fetchInterfaceTraffic,
+  fetchMonitorJob,
+  fetchMonitorJobs,
+  fetchMonitorTraffic,
+  fetchSegments,
+  fetchSummarySamples,
+  setRecoveryPolicy,
+  startMonitor,
+} from "@/api/monitor";
+import type { CaptureOptions, TrafficPoint } from "@/types";
+import type { LocalIpMode } from "@/types/addresses";
+import type {
+  InterfaceTraffic,
+  JobListItem,
+  MonitorJob as Job,
+  MonitorSegment as Segment,
+  SummarySample,
+  Timing,
+} from "@/types/monitor";
+import { localIpPayload, localIpReason, unknownDirection } from "@/utils/analysis/local-addresses";
+import { bytes, date } from "@/utils/format";
 import LiveTrafficChart from "../analysis/LiveTrafficChart.vue";
 import TrafficChart from "../analysis/TrafficChart.vue";
 import LocalIpPicker from "../analysis/LocalIpPicker.vue";
-import { localIpPayload, localIpReason, unknownDirection, type LocalIpMode, type LocalIpStatus,
-  type DirectionStatistics } from "../../local-addresses";
 function capacityCount(counters: Record<string, number>, suffix: string) {
   return Object.entries(counters).reduce((total, [key, value]) =>
     key.endsWith("." + suffix) ? total + value : total, 0);
@@ -31,105 +43,6 @@ const emit = defineEmits<{
   openMonitor: [jobId: string];
   deploy: [];
 }>();
-interface Timing {
-  samples: number;
-  latest_ms: number;
-  average_ms: number;
-  p95_ms: number;
-  p99_ms?: number;
-  max_ms?: number;
-  over_period?: number;
-}
-interface Job {
-  data_version?: number;
-  local_ips: string[];
-  local_ip_status?: LocalIpStatus | null;
-  direction_statistics?: DirectionStatistics | null;
-  adaptive_summary?: boolean;
-  analysis_mode?: string;
-  analysis_reason?: string | null;
-  adaptive?: { probing: boolean; retry_seconds: number; observed_arrival_seconds: number; latest_processing_seconds: number | null } | null;
-  lost_segments?: number;
-  failed_segments?: number;
-  queue_pauses?: number;
-  performance?: {
-    stages: Record<string, Timing>;
-    background: Record<string, Timing>;
-    segments: number;
-    segment_seconds?: number;
-    processing?: Timing | null;
-    capacity_counters?: Record<string, number>;
-    slow_operations?: {
-      at: string;
-      scope: "segment" | "background";
-      stage: string;
-      duration_ms: number;
-      sequence: number | null;
-      segment_id?: string;
-      pending_at_finish?: number;
-    }[];
-    packets_per_second: number | null;
-    bytes_per_second: number | null;
-  };
-  recovery_policy: { on_restart?: boolean; on_pressure?: boolean };
-  resume_attempts: number;
-  next_resume_at: string | null;
-  recovery_blocker?: string | null;
-  recovery_metadata_target?: number | null;
-  recovery_reclaim?: { state: string; next_attempt_at: string; released_bytes: number } | null;
-  interface?: string;
-  profile?: string;
-  source_label?: string;
-  job_id: string;
-  status: string;
-  pause_reason: string | null;
-  processed_segments: number;
-  processed_packets: number;
-  processed_bytes: number;
-  pending_segments: number;
-  process_starts: number;
-  latest_closed_at: string | null;
-  latest_analyzed_at: string | null;
-  lag_seconds: number | null;
-  tool_statistics: {
-    run_id?: string;
-    process_exited_at?: string;
-    coverage_ended_at?: string;
-    drained_at?: string;
-    drain_ms?: number;
-    resume_gap_ms?: number;
-    unregistered_at_stop?: number;
-    pending_at_stop?: number;
-    heartbeat_retries?: number;
-    available: boolean;
-    received: number | null;
-    dropped: number | null;
-  } | null;
-  events: {
-    id: number;
-    kind: string;
-    message: string;
-    started_at: number;
-    ended_at: number | null;
-  }[];
-}
-interface Segment {
-  local_ips?: string[] | null;
-  local_ip_status?: LocalIpStatus | null;
-  direction_statistics?: DirectionStatistics | null;
-  analysis_mode?: string;
-  analysis_reason?: string | null;
-  coverage_start?: number | null;
-  coverage_end?: number | null;
-  id: string;
-  sequence: number;
-  capture_id: string | null;
-  status: string;
-  packet_count: number;
-  byte_count: number;
-  error: string | null;
-}
-type JobListItem = Pick<Job, "job_id" | "status" | "source_label">;
 const options = ref<CaptureOptions | null>(null),
   jobs = ref<JobListItem[]>([]),
   job = ref<Job | null>(null),
@@ -143,20 +56,15 @@ const options = ref<CaptureOptions | null>(null),
   metric = ref<"packets" | "bytes">("packets"),
   interval = ref(1);
 const counterInterface = ref(""), counterGrain = ref(5), counterError = ref("");
-const counterPage = ref<{
-  items: TrafficPoint[]; interval_seconds: number; coverage_start: string | null; coverage_end: string | null;
-  available: boolean; reason: string | null;
-}>();
+const counterPage = ref<InterfaceTraffic>();
 let counterTimer: ReturnType<typeof setInterval> | undefined;
 let counterRequest: AbortController | undefined;
 async function refreshCounters() {
   if (!counterInterface.value || !options.value?.adaptive_summary || counterRequest || disposed) return;
   const active = counterRequest = new AbortController();
   try {
-    const result = await request<NonNullable<typeof counterPage.value>>(
-      props.apiPrefix + "/monitor/interface-traffic" + query({
-        interface: counterInterface.value, interval_seconds: counterGrain.value, limit: 300,
-      }), { signal: querySignal(active.signal) });
+    const result = await fetchInterfaceTraffic(props.apiPrefix, counterInterface.value, counterGrain.value,
+      { signal: querySignal(active.signal) });
     if (!active.signal.aborted) {
       counterPage.value = result;
       counterError.value = "";
@@ -173,11 +81,6 @@ watch([counterInterface, counterGrain], () => {
   counterPage.value = undefined;
   void refreshCounters();
 });
-type SummarySample = {
-  sequence: number; mode: string; reason?: string; coverage_start: string | null; coverage_end: string | null;
-  counts: Record<string, Record<string, [number, number]>>;
-  overflow: Record<string, [number, number]>; partial: boolean;
-};
 const summarySamples = ref<SummarySample[]>([]), sampleError = ref("");
 const summaryOpen = ref(false);
 const modes: Record<string, string> = { detail: "详细采集", summary: "完整解析摘要", lite: "精简字段摘要" };
@@ -193,7 +96,7 @@ async function loadSamples() {
   if (!id || !summaryOpen.value) return;
   sampleError.value = "";
   try {
-    const result = await request<{items: SummarySample[]}>(props.apiPrefix + "/monitor/jobs/" + id + "/summary-samples");
+    const result = await fetchSummarySamples(props.apiPrefix, id);
     if (!disposed && selected.value === id) summarySamples.value = result.items;
   } catch (reason) {
     if (!disposed && selected.value === id) sampleError.value = reason instanceof Error ? reason.message : "摘要读取失败";
@@ -278,7 +181,7 @@ async function refresh(automatic = false) {
   manualRefresh.value = !automatic;
   try {
     if (!automatic || Date.now() - lastList > 15000) {
-      const data = await request<Page<JobListItem>>(props.apiPrefix + "/monitor/jobs");
+      const data = await fetchMonitorJobs(props.apiPrefix);
       if (!current()) return;
       jobs.value = data.items;
       lastList = Date.now();
@@ -286,8 +189,7 @@ async function refresh(automatic = false) {
     }
     const id = selected.value;
     if (id) {
-      const root = props.apiPrefix + "/monitor/jobs/" + id;
-      const summary = await request<Job>(root);
+      const summary = await fetchMonitorJob(props.apiPrefix, id);
       if (!current() || selected.value !== id) return;
       job.value = summary;
       jobs.value = jobs.value.map((item) => item.job_id === id ? summary : item);
@@ -296,10 +198,8 @@ async function refresh(automatic = false) {
       if (automatic && summary.data_version !== undefined && rendered?.id === id &&
           rendered.version === summary.data_version && rendered.interval === grain) return;
       const [stream, page] = await Promise.all([
-        request<{ items: TrafficPoint[] }>(
-          root + "/traffic?interval_seconds=" + grain,
-        ),
-        request<Page<Segment>>(root + "/segments"),
+        fetchMonitorTraffic(props.apiPrefix, id, grain),
+        fetchSegments(props.apiPrefix, id),
       ]);
       if (current() && selected.value === id && interval.value === grain) {
         points.value = stream.items;
@@ -330,11 +230,7 @@ async function start() {
       ...(options.value?.adaptive_summary ? { adaptive_summary } : {}),
       local_ips: localIpPayload(ipMode.value, form.local_ips),
     };
-    const data = await request<Job>(props.apiPrefix + "/monitor/jobs", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(attempt),
-    });
+    const data = await startMonitor(props.apiPrefix, attempt);
     attempt = null;
     if (!disposed) {
       selected.value = data.job_id;
@@ -354,10 +250,7 @@ async function action(name: string) {
   busy.value = true;
   error.value = "";
   try {
-    await request(
-      props.apiPrefix + "/monitor/jobs/" + job.value.job_id + "/" + name,
-      { method: "POST" },
-    );
+    await controlMonitor(props.apiPrefix, job.value.job_id, name);
     await refresh();
   } catch (e) {
     error.value = e instanceof Error ? e.message : "操作失败";
@@ -378,14 +271,7 @@ async function setRecovery(key: "on_restart" | "on_pressure", value: boolean) {
   busy.value = true;
   error.value = "";
   try {
-    await request(
-      props.apiPrefix + "/monitor/jobs/" + job.value.job_id + "/recovery",
-      {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...job.value.recovery_policy, [key]: value }),
-      },
-    );
+    await setRecoveryPolicy(props.apiPrefix, job.value.job_id, { ...job.value.recovery_policy, [key]: value });
     await refresh();
   } catch (e) {
     error.value = e instanceof Error ? e.message : "保存恢复策略失败";
@@ -396,9 +282,7 @@ async function setRecovery(key: "on_restart" | "on_pressure", value: boolean) {
 onMounted(async () => {
   if (!props.apiPrefix) return;
   try {
-    options.value = await request<CaptureOptions>(
-      props.apiPrefix + "/capture/interfaces",
-    );
+    options.value = await fetchCaptureOptions(props.apiPrefix);
     form.interface = options.value.items[0]?.name || "";
     counterInterface.value = form.interface;
     if (options.value.adaptive_summary) counterTimer = setInterval(() => void refreshCounters(), 5000);

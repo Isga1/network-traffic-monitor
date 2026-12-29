@@ -1,5 +1,6 @@
+import type { LocalIpStatus } from "./addresses";
 import type { Health } from "./capture";
-import type { LocalIpStatus } from "../local-addresses";
+
 export interface NodeInfo {
   transport?: "http" | "wss";
   agent_version?: string | null;
@@ -45,4 +46,14 @@ export interface CaptureOptions {
   items: CaptureInterface[];
   profiles: { name: string; filter: string }[];
   limits: { duration_seconds: number; max_bytes: number };
+}
+
+export interface AgentRelease {
+  version: string;
+  source?: string;
+  update_command: string | null;
+  uninstall_command: string | null;
+  local_update_command: string | null;
+  local_available: boolean;
+  remote_available: boolean;
 }

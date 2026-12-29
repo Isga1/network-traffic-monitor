@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from "vue";
+import { APIError } from "@/api/client";
 import Icon from "@/components/common/AppIcon.vue";
 import GlassBackground from "./GlassBackground.vue";
 import ThemeButton from "./ThemeButton.vue";
-import { APIError, checkCloudflareChallenge } from "../../api/index";
+import * as auth from "@/api/auth";
 const ready = ref(false),
   configured = ref(false),
   required = ref(false),
@@ -22,16 +23,9 @@ function clearError() {
 async function check() {
   clearError();
   try {
-    const response = await fetch("/api/v1/auth/status");
-    checkCloudflareChallenge(response);
-    if (!response.ok) throw new Error("无法读取登录状态");
-    const status = await response.json();
+    const status = await auth.fetchAuthStatus();
     configured.value = status.configured;
-    if (status.required) {
-      const health = await fetch("/api/v1/health");
-      checkCloudflareChallenge(health);
-      required.value = health.status === 401 || health.status === 503;
-    }
+    if (status.required) required.value = await auth.loginRequired();
     ready.value = true;
   } catch (e) {
     showError(e, "无法连接面板");
@@ -41,15 +35,9 @@ async function login() {
   busy.value = true;
   clearError();
   try {
-    const response = await fetch("/api/v1/auth/login", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ password: password.value }),
-    });
+    const response = await auth.submitLogin(password.value);
     password.value = "";
-    checkCloudflareChallenge(response);
-    const body = await response.json();
-    if (!response.ok) throw new Error(body.error?.message || "登录失败");
+    await auth.checkLogin(response);
     required.value = false;
   } catch (e) {
     showError(e, "登录失败");
@@ -63,7 +51,7 @@ function expired() {
   password.value = "";
 }
 async function logout() {
-  await fetch("/api/v1/auth/logout", { method: "POST" });
+  await auth.logout();
   expired();
 }
 onMounted(() => window.addEventListener("monitor-login-required", expired));

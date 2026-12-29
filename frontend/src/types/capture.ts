@@ -1,6 +1,7 @@
-import type { OfflineAnalysis } from "../offline-analysis";
-import type { DirectionStatistics, LocalIpStatus } from "../local-addresses";
-import type { AddressGeo, AddressNote, Direction, Page, Participation } from "./common";
+import type { DirectionStatistics, LocalIpStatus } from "./addresses";
+import type { AddressGeo, AddressNote, Direction, Page } from "./common";
+import type { OfflineAnalysis } from "./offline";
+
 export type { DirectionStatistics, LocalIpStatus };
 export interface Capture {
   analysis_kind?: "capture" | "monitor";

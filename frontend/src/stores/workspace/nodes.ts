@@ -1,7 +1,7 @@
 import { computed, ref, watch } from "vue";
 import type { RouteLocationNormalizedLoaded, Router } from "vue-router";
-import { fetchNodes } from "../../api/nodes";
-import type { NodeInfo } from "../../api/index";
+import { fetchNodes, nodePrefix } from "@/api/nodes";
+import type { NodeInfo } from "@/types";
 import type { WorkspaceContext } from "./context";
 
 export function createNodes(ctx: WorkspaceContext, route: RouteLocationNormalizedLoaded, router: Router) {
@@ -16,7 +16,7 @@ export function createNodes(ctx: WorkspaceContext, route: RouteLocationNormalize
     nodes.value.filter((node) => node.health?.mode === "agent" && node.health.capture_ready),
   );
   const monitorPrefix = computed(() =>
-    monitorNodeId.value ? `/nodes/${monitorNodeId.value}` : "",
+    nodePrefix(monitorNodeId.value),
   );
 
   const recentMonitorNodes = () =>
@@ -60,11 +60,11 @@ export function createNodes(ctx: WorkspaceContext, route: RouteLocationNormalize
       : "本地面板",
   );
   const apiPrefix = computed(() =>
-    sourceNodeId.value ? `/nodes/${sourceNodeId.value}` : "",
+    nodePrefix(sourceNodeId.value),
   );
 
   const scoped = (path: string, nodeId = sourceNodeId.value) =>
-    (nodeId ? `/nodes/${nodeId}` : "") + path;
+    nodePrefix(nodeId) + path;
 
   async function loadNodes(refresh = true) {
     const version = ++nodeRegistryVersion;

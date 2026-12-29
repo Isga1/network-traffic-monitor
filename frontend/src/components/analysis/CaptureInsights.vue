@@ -1,20 +1,15 @@
 <script setup lang="ts">
-import ParticipationNote from "./ParticipationNote.vue";
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import { analysisPath, fetchInsights } from "@/api/analysis";
+import { querySignal } from "@/api/client";
+import type { CaptureInsights, InsightCount } from "@/types";
+import { intersectRanges } from "@/utils/analysis/time";
+import { bytes, number } from "@/utils/format";
+import { directions } from "@/utils/labels";
+import ParticipationNote from "./ParticipationNote.vue";
 import InsightChart from "./InsightChart.vue";
 import InsightAddresses from "./InsightAddresses.vue";
 import Icon from "../common/AppIcon.vue";
-import { intersectRanges } from "../../analysis-time";
-import {
-  bytes,
-  number,
-  query,
-  querySignal,
-  request,
-  directions,
-  type CaptureInsights,
-  type InsightCount,
-} from "../../api/index";
 const props = withDefaults(
   defineProps<{
     captureId: string;
@@ -71,14 +66,9 @@ async function load(preserve = false, addresses = temporaryIps.value) {
       data.value = null;
       throw new Error("筛选时间与趋势选区无交集。");
     }
-    const result = await request<CaptureInsights>(
-      `${props.apiPrefix}${props.queryBase || "/captures/" + props.captureId}/insights${query({
-        ...applied, ...time, metric: metric.value, top_n: topN.value, temporary_local_ips: addresses,
-      })}`,
-      {
-        signal: querySignal(controller.signal),
-      },
-    );
+    const result = await fetchInsights(analysisPath(props.apiPrefix, props.captureId, props.queryBase), {
+      ...applied, ...time, metric: metric.value, top_n: topN.value, temporary_local_ips: addresses,
+    }, { signal: querySignal(controller.signal) });
     if (version === generation && !disposed) {
       if (addresses && !result.temporary_local_ips?.length)
         throw new Error("当前节点不支持临时重算，请更新 Agent。");

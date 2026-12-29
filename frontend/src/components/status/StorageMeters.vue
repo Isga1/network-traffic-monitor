@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed } from "vue";
 import { Database, HardDrive } from "@lucide/vue";
-import { bytes } from "@/api";
+import { computed } from "vue";
 import type { NodeSnapshot } from "@/composables/useNodeStatus";
+import { bytes } from "@/utils/format";
 
 const props = defineProps<{ snapshot?: NodeSnapshot }>();
 const storage = computed(() => props.snapshot?.storage);

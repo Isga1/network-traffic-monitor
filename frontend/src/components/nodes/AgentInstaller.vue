@@ -1,6 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
-import { request, date, type NodeInfo } from "../../api/index";
+import { createEnrollment, fetchAgentRelease, fetchEnrollment, revokeEnrollment } from "@/api/enrollment";
+import { rotateCredentials } from "@/api/nodes";
+import type { NodeInfo } from "@/types";
+import type { AgentRelease } from "@/types/node";
+import { date } from "@/utils/format";
+
 defineProps<{ nodes: NodeInfo[] }>();
 const emit = defineEmits<{ changed: [] }>();
 const placement = ref<"local" | "remote">("remote");
@@ -12,15 +17,7 @@ const name = ref(""),
   notice = ref(""),
   busy = ref(false),
   node = ref("");
-const release = ref<{
-  version: string;
-  source?: string;
-  update_command: string | null;
-  uninstall_command: string | null;
-  local_update_command: string | null;
-  local_available: boolean;
-  remote_available: boolean;
-} | null>(null);
+const release = ref<AgentRelease | null>(null);
 const updateCommand = computed(() => placement.value === "local" ? release.value?.local_update_command : release.value?.update_command);
 let timer: ReturnType<typeof setInterval> | undefined;
 let disposed = false;
@@ -29,14 +26,7 @@ async function create() {
   error.value = "";
   command.value = "";
   try {
-    const data = await request<{ install_command: string; expires_at: string; enrollment_id: string }>(
-      "/enrollments",
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: name.value, transport: "wss", local: placement.value === "local" }),
-      },
-    );
+    const data = await createEnrollment(name.value, placement.value === "local");
     enrollmentId.value = data.enrollment_id;
     command.value = data.install_command;
     expires.value = data.expires_at;
@@ -50,14 +40,13 @@ async function registration(revoke = false) {
   if (revoke && !window.confirm("撤销该凭据，并清理关联的从未连接节点？")) return;
   try {
     error.value = "";
-    const path = "/enrollments/" + enrollmentId.value;
     if (revoke) {
-      await request(path, { method: "DELETE" });
+      await revokeEnrollment(enrollmentId.value);
       notice.value = "凭据已撤销";
       command.value = enrollmentId.value = "";
       emit("changed");
     } else {
-      const result = await request<{ state: string }>(path);
+      const result = await fetchEnrollment(enrollmentId.value);
       const states: Record<string, string> = { pending: "尚未兑换", expired: "已过期", enrolled: "已登记，尚未连接",
         connected: "已建立连接", online: "已完成首次上线", removed: "关联节点已删除" };
       notice.value = states[result.state] || "请查看节点列表";
@@ -79,9 +68,7 @@ async function rotate() {
   error.value = "";
   notice.value = "";
   try {
-    await request("/nodes/" + node.value + "/credentials/rotate", {
-      method: "POST",
-    });
+    await rotateCredentials(node.value);
     notice.value = "凭据已轮换并核实节点健康";
     emit("changed");
   } catch (e) {
@@ -92,7 +79,7 @@ async function rotate() {
 }
 onMounted(async () => {
   try {
-    release.value = await request("/agent-release");
+    release.value = await fetchAgentRelease();
     if (release.value?.local_available && !release.value.remote_available) placement.value = "local";
   } catch (e) {
     error.value = e instanceof Error ? e.message : "发行版尚未配置";

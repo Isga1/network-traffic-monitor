@@ -1,9 +1,12 @@
 <script setup lang="ts">
-import ParticipationNote from "./ParticipationNote.vue";
 import { onUnmounted, reactive, ref, watch } from "vue";
-import { APIError, bytes, date, number, querySignal, request, type IPStats, type Page, type Trust } from "../../api/index";
-import type { TimeRange } from "../../analysis-time";
-import { checkedPage, nextSort, usePageSize, type Sort } from "../../table-query";
+import { queryIps } from "@/api/analysis";
+import { APIError, querySignal } from "@/api/client";
+import { checkedPage, nextSort, usePageSize, type Sort } from "@/composables/useTableQuery";
+import type { Trust } from "@/types";
+import type { IPPage as Result, TimeRange } from "@/types/analysis";
+import { bytes, date, number } from "@/utils/format";
+import ParticipationNote from "./ParticipationNote.vue";
 import IpLabel from "./IpLabel.vue";
 import GeoIpProvenance from "./GeoIpProvenance.vue";
 import PageControls from "../common/PageControls.vue";
@@ -12,7 +15,6 @@ import CoverageBanner from "../capture/CoverageBanner.vue";
 
 const props = defineProps<{ root: string; scope: TimeRange; tick: number; revision: number; active: boolean }>();
 const emit = defineEmits<{ drill: [ip: string, target: "overview" | "packets", side: "remote" | "source" | "destination" | "any"]; edit: [ip: string] }>();
-type Result = Page<IPStats> & { window_packets: number; unassigned_packets: number };
 const page = ref<Result>();
 const view = ref<"remote" | "source" | "destination" | "endpoints">("remote");
 const filter = reactive({ ip: "", trust: "" as Trust | "", min_flows: "", min_packets: "", min_bytes: "" });
@@ -32,14 +34,12 @@ async function load(offset = 0, automatic = false) {
   if (!automatic) busy.value = true;
   try {
     const selection = sort.value;
-    const data = await checkedPage((pageOffset) => request<Result>(props.root + "/ips/query", {
-      signal,
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ view: view.value, ip: applied.ip || null, trust: applied.trust || null,
-        min_flows: applied.min_flows || null, min_packets: applied.min_packets || null, min_bytes: applied.min_bytes || null,
-        start: props.scope.start || null, end: props.scope.end || null, limit: size.value,
-        offset: pageOffset, ...selection }),
-    }), offset, selection);
+    const data = await checkedPage((pageOffset) => queryIps(props.root, {
+      view: view.value, ip: applied.ip || null, trust: applied.trust || null,
+      min_flows: applied.min_flows || null, min_packets: applied.min_packets || null, min_bytes: applied.min_bytes || null,
+      start: props.scope.start || null, end: props.scope.end || null, limit: size.value,
+      offset: pageOffset, ...selection,
+    }, signal), offset, selection);
     if (current === generation) {
       page.value = data as Result;
       error.value = "";

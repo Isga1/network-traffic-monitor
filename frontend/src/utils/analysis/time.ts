@@ -1,5 +1,4 @@
-export interface TimeRange { start: string; end: string }
-export type AxisRange = { start: number; end: number };
+import type { TimeRange } from "@/types/analysis";
 
 export function localInput(iso: string) {
   if (!iso) return "";

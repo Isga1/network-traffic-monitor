@@ -2,8 +2,11 @@
 import { storeToRefs } from "pinia";
 import { onMounted, ref } from "vue";
 import { RouterView, useRoute } from "vue-router";
+import { nodePrefix } from "@/api/nodes";
 import { usePolling } from "@/composables/usePolling";
 import { useWorkspaceSession } from "@/composables/useWorkspaceSession";
+import { number } from "@/utils/format";
+import { states } from "@/utils/labels";
 import AdminLayout from "@/components/layout/AdminLayout.vue";
 import GlassHeader from "@/components/layout/GlassHeader.vue";
 import UploadDialog from "@/components/capture/UploadDialog.vue";
@@ -23,7 +26,7 @@ const {
 } = storeToRefs(store);
 const {
   chooseMonitorNode, switchSource, afterRemoval, addressSaved, openUpload,
-  refresh, pollJobs, initialize, number, states,
+  refresh, pollJobs, initialize,
 } = store;
 
 const refreshing = ref(false);
@@ -159,7 +162,7 @@ onMounted(async () => {
     v-if="removalTarget"
     :captures="removalTarget.captures"
     :batch="removalTarget.batch"
-    :api-prefix="removalTarget.nodeId ? `/nodes/${removalTarget.nodeId}` : ''"
+    :api-prefix="nodePrefix(removalTarget.nodeId)"
     :source-name="removalTarget.source"
     :mode="removalTarget.mode"
     @close="removalTarget = null"

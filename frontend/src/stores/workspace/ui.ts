@@ -1,8 +1,9 @@
 import { computed, ref } from "vue";
 import type { RouteLocationNormalizedLoaded, Router } from "vue-router";
+import type { TimeRange } from "@/types/analysis";
+import type { DetectionEvent } from "@/types/detection";
+import { localInput } from "@/utils/analysis/time";
 import { detailTab, type ViewName } from "../../router/names";
-import type { DetectionEvent } from "../../detection-ui";
-import { localInput, type TimeRange } from "../../analysis-time";
 import type { WorkspaceContext } from "./context";
 
 export function createUi(ctx: WorkspaceContext, route: RouteLocationNormalizedLoaded, router: Router) {

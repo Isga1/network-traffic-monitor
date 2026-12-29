@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { computed } from "vue";
 import { useWindowScroll } from "@vueuse/core";
+import { computed } from "vue";
 import { useRoute } from "vue-router";
-import Icon from "@/components/common/AppIcon.vue";
-import { useThemeStore } from "@/stores/theme";
 import { panelId } from "@/composables/useNodeStatus";
-import type { Health } from "@/api";
+import { useThemeStore } from "@/stores/theme";
+import type { Health } from "@/types";
+import Icon from "@/components/common/AppIcon.vue";
 
 defineProps<{ authenticated?: boolean; health?: Health | null; refreshing: boolean; admin?: boolean }>();
 const emit = defineEmits<{ logout: []; refresh: [] }>();

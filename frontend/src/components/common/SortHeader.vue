@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import type { Sort } from "../../table-query";
+import type { Sort } from "@/composables/useTableQuery";
+
 const props = defineProps<{ columns: { key: string; label: string }[]; sort: Sort | null }>();
 const emit = defineEmits<{ sort: [key: string] }>();
 </script>

@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { nextTick, onMounted, ref } from "vue";
+import { removeCapture, removeCaptures } from "@/api/captures";
+import type { Capture } from "@/types";
+import type { BatchResult } from "@/types/batch";
 import Icon from "../common/AppIcon.vue";
-import { request, type Capture } from "../../api/index";
-import type { BatchResult } from "../../batch-files";
 const props = defineProps<{
   captures: Pick<Capture, "capture_id" | "filename" | "alert_count">[];
   batch: boolean;
@@ -22,20 +23,13 @@ async function confirm() {
   busy.value = true;
   error.value = "";
   try {
-    const root = `${props.apiPrefix}/captures`;
     if (props.batch) {
-      const result = await request<{ mode: "raw" | "batch"; items: BatchResult[] }>(`${root}/batch`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mode: props.mode, capture_ids: props.captures.map((capture) => capture.capture_id) }),
-        signal: AbortSignal.timeout(60000),
-      });
+      const result = await removeCaptures(props.apiPrefix, props.mode, props.captures.map((c) => c.capture_id));
       emit("removed", result.mode, result.items);
     } else {
       const id = props.captures[0]?.capture_id;
-      const result = await request<{ mode: "raw" | "batch" }>(
-        `${root}/${id}${props.mode === "raw" ? "/raw" : ""}`, { method: "DELETE" },
-      );
+      if (!id) return;
+      const result = await removeCapture(props.apiPrefix, props.mode, id);
       emit("removed", result.mode);
     }
   } catch (reason) {

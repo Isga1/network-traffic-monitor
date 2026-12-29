@@ -1,19 +1,4 @@
-export type LocalIpMode = "auto" | "manual";
-
-export interface LocalIpStatus {
-  mode: LocalIpMode;
-  reason: string | null;
-  message?: string;
-}
-
-export interface DirectionStatistics {
-  unknown_packets: number;
-  unknown_bytes: number;
-  accounted_packets: number;
-  accounted_bytes: number;
-  unknown_packet_ratio: number | null;
-  unknown_byte_ratio: number | null;
-}
+import type { DirectionStatistics, LocalIpMode } from "@/types/addresses";
 
 export function localIpPayload(mode: LocalIpMode, input: string): string[] | null {
   if (mode === "auto") return null;

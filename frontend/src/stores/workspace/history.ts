@@ -1,9 +1,12 @@
 import { computed, ref, watch } from "vue";
-import { fetchHistoryPage } from "../../api/captures";
-import { query, request, type HistoryCapture, type Page } from "../../api/index";
-import { usePagination } from "../../composables/usePagination";
-import { checkedPage, nextSort, type Sort } from "../../table-query";
-import { captureSelectionLimit, exportArchive, type BatchResult } from "../../batch-files";
+import { fetchHistoryPage } from "@/api/captures";
+import { exportCaptures } from "@/api/exports";
+import { nodePrefix } from "@/api/nodes";
+import { usePagination } from "@/composables/usePagination";
+import { checkedPage, nextSort, type Sort } from "@/composables/useTableQuery";
+import type { HistoryCapture, Page } from "@/types";
+import type { BatchResult } from "@/types/batch";
+import { captureSelectionLimit, saveArchive } from "@/utils/files";
 import type { WorkspaceContext } from "./context";
 
 export function createHistory(ctx: WorkspaceContext) {
@@ -87,11 +90,7 @@ export function createHistory(ctx: WorkspaceContext) {
     historyReport.value = [];
     removalNotice.value = "";
     try {
-      const items = await exportArchive(
-        ctx.scoped("/captures/export"),
-        { capture_ids: [...labels.keys()] },
-        "captures.zip",
-      );
+      const items = await saveArchive(await exportCaptures(ctx.apiPrefix.value, [...labels.keys()]), "captures.zip");
       if (version === historySelectionVersion)
         historyReport.value = items.map((item) => ({
           ...item,
@@ -156,9 +155,7 @@ export function createHistory(ctx: WorkspaceContext) {
     await ctx.run(async () => {
       await loadHistory();
       if (!ctx.history.value.offset && !historySort.value) return;
-      const latest = await request<Page<HistoryCapture>>(
-        ctx.scoped("/captures?limit=4&include_monitors=true", target.nodeId),
-      );
+      const latest = await fetchHistoryPage(nodePrefix(target.nodeId), { limit: 4, include_monitors: "true" });
       if (target.nodeId === ctx.sourceNodeId.value) recentCaptures.value = latest.items;
     });
   }
@@ -168,18 +165,9 @@ export function createHistory(ctx: WorkspaceContext) {
     const nodeId = ctx.sourceNodeId.value;
     const sort = historySort.value;
     const data = await checkedPage(
-      (pageOffset) =>
-        fetchHistoryPage(
-          ctx.scoped(
-            `/captures${query({
-              limit: historySize.value,
-              offset: pageOffset,
-              include_monitors: "true",
-              ...sort,
-            })}`,
-            nodeId,
-          ),
-        ),
+      (pageOffset) => fetchHistoryPage(nodePrefix(nodeId), {
+        limit: historySize.value, offset: pageOffset, include_monitors: "true", ...sort,
+      }),
       offset,
       sort,
     );

@@ -1,15 +1,26 @@
 <script setup lang="ts">
-import ParticipationNote from "../analysis/ParticipationNote.vue";
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from "vue";
+import { analysisPath } from "@/api/analysis";
+import { APIError, querySignal } from "@/api/client";
+import { exportPackets } from "@/api/exports";
+import { fetchPacketBytes, fetchPacketColors, fetchPacketDetail, fetchPackets, packetPath } from "@/api/packets";
+import { checkedPage, nextSort, usePageSize, type Sort } from "@/composables/useTableQuery";
+import type { Capture, PacketDetail, PacketSummary, Page, ProtocolNode } from "@/types";
+import type { BatchResult } from "@/types/batch";
+import type { PacketColorSettings } from "@/types/coloring";
+import { intersectRanges } from "@/utils/analysis/time";
+import { batchStates, csvField, packetSelectionLimit, saveArchive, saveFile } from "@/utils/files";
+import { date, number } from "@/utils/format";
+import { directions } from "@/utils/labels";
+import { coloringLegend, emptyColorSettings, packetColorMatcher } from "@/utils/packets/coloring";
 import {
-  computed,
-  nextTick,
-  onMounted,
-  onUnmounted,
-  reactive,
-  ref,
-  shallowRef,
-  watch,
-} from "vue";
+  createFieldIndex,
+  sameFieldPrecision,
+  type ByteRange,
+  type IndexedField,
+  type InteractionSource,
+} from "@/utils/packets/fields";
+import ParticipationNote from "../analysis/ParticipationNote.vue";
 import Icon from "../common/AppIcon.vue";
 import ProtocolTree from "./ProtocolTree.vue";
 import HexView from "./HexView.vue";
@@ -20,32 +31,6 @@ import SortHeader from "../common/SortHeader.vue";
 import IpLabel from "../analysis/IpLabel.vue";
 import GeoIpProvenance from "../analysis/GeoIpProvenance.vue";
 import PacketColorEditor from "./PacketColorEditor.vue";
-import { batchStates, csvField, exportArchive, packetSelectionLimit, saveFile, type BatchResult } from "../../batch-files";
-import { coloringLegend, emptyColorSettings, packetColorMatcher, type PacketColorSettings } from "../../packet-coloring";
-import { checkedPage, nextSort, usePageSize, type Sort } from "../../table-query";
-import { intersectRanges } from "../../analysis-time";
-import {
-  createFieldIndex,
-  sameFieldPrecision,
-  type IndexedField,
-  type InteractionSource,
-  type ByteRange,
-} from "../../packet-fields";
-import {
-  APIError,
-  request,
-  requestBytes,
-  query,
-  querySignal,
-  number,
-  date,
-  directions,
-  type Capture,
-  type Page,
-  type PacketSummary,
-  type PacketDetail,
-  type ProtocolNode,
-} from "../../api/index";
 
 const props = withDefaults(
   defineProps<{
@@ -147,7 +132,7 @@ async function loadColorSettings(open = false) {
   colorSettingsBusy.value = open;
   colorSettingsError.value = "";
   try {
-    const settings = await request<PacketColorSettings>("/packet-coloring");
+    const settings = await fetchPacketColors();
     if (current !== colorRequest || disposed) return;
     colorSettings.value = settings;
     if (open) colorEditorOpen.value = true;
@@ -207,12 +192,12 @@ async function exportPacketBytes() {
   if (!anyRetained.value || packetExportBusy.value) return;
   const current = packetExportVersion;
   const selection = [...exportSelection.value.values()].map(({ packet_id, capture_id }) => ({ packet_id, capture_id }));
-  const root = props.queryBase || `/captures/${props.capture.capture_id}`;
+  const root = analysisPath(props.apiPrefix, props.capture.capture_id, props.queryBase);
   packetExportBusy.value = true;
   packetExportError.value = "";
   packetExportReport.value = [];
   try {
-    const result = await exportArchive(`${props.apiPrefix}${root}/packets/export`, { packets: selection }, "selected-packets.zip");
+    const result = await saveArchive(await exportPackets(root, selection), "selected-packets.zip");
     if (current === packetExportVersion) packetExportReport.value = result;
   } catch (reason) {
     if (current === packetExportVersion) packetExportError.value = message(reason);
@@ -482,10 +467,10 @@ async function choose(packet: PacketSummary) {
   bytesError.value = "";
   detailBusy.value = true;
   bytesBusy.value = true;
-  const path = `${props.apiPrefix}/captures/${packet.capture_id}/packets/${packet.packet_id}`;
-  const replayQuery = replay.value ? "?replay=true" : "";
+  const path = packetPath(props.apiPrefix, packet);
+  const replayPacket = replay.value;
   await Promise.allSettled([
-    readPacket(() => request<PacketDetail>(path + replayQuery, { signal }), signal)
+    readPacket(() => fetchPacketDetail(path, replayPacket, signal), signal)
       .then((result) => {
         if (current === detailVersion) detail.value = result;
       })
@@ -496,7 +481,7 @@ async function choose(packet: PacketSummary) {
       .finally(() => {
         if (current === detailVersion) detailBusy.value = false;
       }),
-    readPacket(() => requestBytes(path + "/bytes" + replayQuery, signal), signal)
+    readPacket(() => fetchPacketBytes(path, replayPacket, signal), signal)
       .then((result) => {
         if (current === detailVersion) data.value = result;
       })
@@ -531,9 +516,12 @@ async function load(offset = 0, preserve = false) {
     const sort = sorting.value;
     const result = time.start && time.end && time.start >= time.end
       ? { items: [], total: 0, limit: size.value, offset: 0 }
-      : await checkedPage((pageOffset) => request<Page<PacketSummary>>(
-        `${props.apiPrefix}${props.queryBase || "/captures/" + props.capture.capture_id}/packets${query({ ...applied, ...time, replay: replay.value ? "true" : "", ip_side: applied.ip === props.scopeIp ? props.scopeIpSide : "", limit: size.value, offset: pageOffset, ...sort })}`,
-        { signal },
+      : await checkedPage((pageOffset) => fetchPackets(
+        analysisPath(props.apiPrefix, props.capture.capture_id, props.queryBase),
+        { ...applied, ...time, replay: replay.value ? "true" : "",
+          ip_side: applied.ip === props.scopeIp ? props.scopeIpSide : "",
+          limit: size.value, offset: pageOffset, ...sort },
+        signal,
       ), offset, sort);
     if (current !== version || disposed) return;
     error.value = "";

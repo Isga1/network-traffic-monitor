@@ -1,21 +1,15 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref } from "vue";
+import { fetchCaptureJobs, fetchCaptureOptions, startCapture, stopCapture } from "@/api/captures";
+import { APIError } from "@/api/client";
+import { deleteNode, fetchNodes, nodePrefix, saveNodeInfo } from "@/api/nodes";
+import type { CaptureJob, CaptureOptions, NodeInfo, Page } from "@/types";
+import type { LocalIpMode } from "@/types/addresses";
+import { localIpPayload, localIpReason } from "@/utils/analysis/local-addresses";
+import { bytes, date } from "@/utils/format";
+import { captureStates, nodeStates } from "@/utils/labels";
 import Icon from "../common/AppIcon.vue";
-import {
-  request,
-  query,
-  bytes,
-  date,
-  captureStates,
-  nodeStates,
-  APIError,
-  type NodeInfo,
-  type CaptureOptions,
-  type CaptureJob,
-  type Page,
-} from "../../api/index";
 import LocalIpPicker from "../analysis/LocalIpPicker.vue";
-import { localIpPayload, localIpReason, type LocalIpMode } from "../../local-addresses";
 const props = defineProps<{ initialNode?: string }>();
 const emit = defineEmits<{
   nodesChanged: [nodes: NodeInfo[]];
@@ -85,12 +79,10 @@ try {
 }
 const message = (reason: unknown) =>
   reason instanceof Error ? reason.message : "节点操作失败";
-const path = (suffix: string, nodeId = selected.value) =>
-  `/nodes/${nodeId}${suffix}`;
 async function refreshNodes() {
   busy.value = true;
   try {
-    const data = await request<{ items: NodeInfo[] }>("/nodes");
+    const data = await fetchNodes();
     if (disposed) return;
     nodes.value = data.items;
     emit("nodesChanged", data.items);
@@ -106,10 +98,8 @@ async function refreshNodes() {
 }
 async function loadJobs(offset = jobs.value.offset) {
   if (!selected.value) return;
-  const id = selected.value,
-    data = await request<Page<CaptureJob>>(
-      path(`/capture/jobs${query({ limit: 10, offset })}`, id),
-    );
+  const id = selected.value;
+  const data = await fetchCaptureJobs(nodePrefix(id), offset);
   if (id !== selected.value || disposed) return;
   jobs.value = data;
   if (!trackedJob)
@@ -134,7 +124,7 @@ async function select(id: string) {
   error.value = "";
   loadingOptions.value = true;
   await Promise.allSettled([
-    request<CaptureOptions>(path("/capture/interfaces", id))
+    fetchCaptureOptions(nodePrefix(id))
       .then((data) => {
         if (current !== version) return;
         options.value = data;
@@ -176,14 +166,7 @@ async function saveNode() {
           }
         : {}),
     };
-    const saved = await request<NodeInfo>(
-      editing.value ? `/nodes/${editing.value}` : "/nodes",
-      {
-        method: editing.value ? "PUT" : "POST",
-        body: JSON.stringify(body),
-        headers: { "Content-Type": "application/json" },
-      },
-    );
+    const saved = await saveNodeInfo(editing.value, body);
     showForm.value = false;
     nodeForm.token = "";
     await refreshNodes();
@@ -197,7 +180,7 @@ async function saveNode() {
 async function remove(node: NodeInfo) {
   error.value = "";
   try {
-    await request(`/nodes/${node.node_id}`, { method: "DELETE" });
+    await deleteNode(node.node_id);
     if (selected.value === node.node_id) {
       selected.value = "";
       options.value = null;
@@ -228,11 +211,7 @@ async function start(retry = false) {
           };
     attempts.value[nodeId] = body;
     persistAttempts();
-    const job = await request<CaptureJob>(path("/capture/jobs", nodeId), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
+    const job = await startCapture(nodePrefix(nodeId), body);
     delete attempts.value[nodeId];
     persistAttempts();
     if (nodeId === selected.value) {
@@ -258,7 +237,7 @@ async function stop(job: CaptureJob) {
   actionBusy.value = true;
   error.value = "";
   try {
-    await request(path(`/capture/jobs/${job.job_id}/stop`), { method: "POST" });
+    await stopCapture(nodePrefix(selected.value), job.job_id);
     await loadJobs();
   } catch (reason) {
     error.value = message(reason);
@@ -273,7 +252,7 @@ onMounted(async () => {
   if (disposed) return;
   healthPoll = setInterval(async () => {
     try {
-      const data = await request<{ items: NodeInfo[] }>("/nodes?refresh=false");
+      const data = await fetchNodes(false);
       if (!disposed) {
         nodes.value = data.items;
         emit("nodesChanged", data.items);

@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from "vue";
-import { query, request, type AddressNote, type Trust } from "../../api/index";
+import { deleteAddress, lookupAddress, saveAddress } from "@/api/addresses";
+import type { AddressNote, Trust } from "@/types";
+
 const props = defineProps<{ address: string; nodeId: string; nodeName: string }>();
 const emit = defineEmits<{ close: []; saved: [] }>();
 const modal = ref<HTMLDialogElement>();
@@ -22,9 +24,7 @@ async function load() {
   loading.value = true;
   error.value = "";
   try {
-    const result = await request<{ global: AddressNote | null; node: AddressNote | null }>(
-      "/address-book" + query({ address: form.address.trim(), node_id: props.nodeId }),
-    );
+    const result = await lookupAddress(form.address.trim(), props.nodeId);
     if (turn !== current) return;
     snapshots.value = result;
     fill();
@@ -42,12 +42,11 @@ async function write(remove = false) {
   const node = local.value ? props.nodeId : "";
   try {
     if (remove) {
-      await request("/address-book" + query({ address, node_id: node }), { method: "DELETE" });
+      await deleteAddress(address, node);
     } else {
-      await request("/address-book", {
-        method: "PUT", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ address, node_id: node || null, note: form.note,
-          labels: form.labels.split(/[,，]/).map((label) => label.trim()).filter(Boolean), trust: form.trust }),
+      await saveAddress({
+        address, node_id: node || null, note: form.note, trust: form.trust,
+        labels: form.labels.split(/[,，]/).map((label) => label.trim()).filter(Boolean),
       });
     }
     emit("saved");

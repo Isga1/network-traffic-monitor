@@ -1,11 +1,23 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from "vue";
-import { request, APIError } from "../../api/index";
-import { detectionNames, severityNames, type DetectionMetric, type DetectionPolicy,
-  type DetectionPreset, type DetectionRule } from "../../detection-ui";
+import { APIError } from "@/api/client";
+import {
+  applyDetectionPreset,
+  deleteDetectionRule,
+  fetchDetectionRules,
+  fetchPresets,
+  saveDetectionRule,
+} from "@/api/detection";
+import type {
+  DetectionMetric,
+  DetectionPolicy,
+  DetectionPreset,
+  DetectionRule,
+  SavedDetectionRule as Rule,
+} from "@/types/detection";
+import { detectionNames, severityNames } from "@/utils/detection";
 
 const props = defineProps<{ apiPrefix: string }>();
-type Rule = DetectionRule & { rule_id: string; revision: number; preset?: string };
 const defaults = (): DetectionPolicy => ({
   minimum_samples: 5, duration_seconds: 0, minimum_failure_ratio: 0, baseline_multiplier: 3,
   recovery_ratio: .5, recovery_seconds: 60, suppress_seconds: 120, escalate_after_seconds: 300,
@@ -25,14 +37,13 @@ const rateRule = computed(() => form.metric.endsWith("_spike"));
 const thresholdLabel = computed(() => form.metric === "bytes_spike" ? "最低字节/秒" :
   form.metric === "pps_spike" ? "最低包/秒" : "触发阈值");
 const error = ref(""), notice = ref(""), busy = ref(false);
-const root = () => props.apiPrefix + "/detection";
 const split = (value: string) => value.split(/[,，\s]+/).filter(Boolean);
 const message = (reason: unknown) => reason instanceof APIError && reason.status === 404
   ? "节点未提供此检测策略接口。"
   : reason instanceof Error ? reason.message : "规则请求失败";
 async function load() {
   try {
-    items.value = (await request<{ items: Rule[] }>(root() + "/rules")).items;
+    items.value = (await fetchDetectionRules(props.apiPrefix)).items;
     error.value = "";
   } catch (reason) {
     error.value = message(reason);
@@ -40,7 +51,7 @@ async function load() {
 }
 async function loadPresets() {
   try {
-    presets.value = (await request<{ items: DetectionPreset[] }>(root() + "/presets")).items;
+    presets.value = (await fetchPresets(props.apiPrefix)).items;
   } catch (reason) {
     if (!(reason instanceof APIError && reason.status === 404)) error.value = message(reason);
   }
@@ -67,10 +78,7 @@ async function save() {
   try {
     const payload = presets.value.length ? { ...form, policy: { ...policy, whitelist: split(lists.whitelist),
       scope: { ...policy.scope, sources: split(lists.sources), destinations: split(lists.destinations), ports: split(lists.ports).map(Number) } } } : form;
-    await request(root() + "/rules" + (id.value ? "/" + id.value : ""), {
-      method: id.value ? "PUT" : "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
+    await saveDetectionRule(props.apiPrefix, id.value, payload);
     edit();
     await load();
   } catch (reason) {
@@ -85,7 +93,7 @@ async function applyPreset() {
   error.value = "";
   notice.value = "";
   try {
-    const result = await request<{ created: number }>(root() + "/presets/" + selected.value.id, { method: "POST" });
+    const result = await applyDetectionPreset(props.apiPrefix, selected.value.id);
     notice.value = `新增 ${result.created} 条规则`;
     await load();
   } catch (reason) {
@@ -97,7 +105,7 @@ async function applyPreset() {
 async function remove(rule: Rule) {
   if (!window.confirm(`删除检测规则“${rule.name}”？历史事件会保留其规则快照。`)) return;
   try {
-    await request(root() + "/rules/" + rule.rule_id, { method: "DELETE" });
+    await deleteDetectionRule(props.apiPrefix, rule.rule_id);
     if (id.value === rule.rule_id) edit();
     await load();
   } catch (reason) {

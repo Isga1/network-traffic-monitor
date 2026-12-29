@@ -1,15 +1,9 @@
 <script setup lang="ts">
-import { ref, onMounted } from "vue";
-import { request } from "../../api/index";
+import { onMounted, ref } from "vue";
+import { fetchGeoStatus, fetchRuntime, updateGeoDataset } from "@/api/system";
+import type { Dataset, Runtime } from "@/types/system";
 
-type Tool = { available: boolean; version: string | null; message: string | null };
-type Runtime = {
-  version: string; build?: string; system: string; architecture: string; sqlite: string;
-  data_dir: string; writable: boolean; tshark: Tool; dumpcap: Tool;
-  install_command: string | null; restart_required: boolean;
-};
 const info = ref<Runtime>();
-type Dataset = { state: string; version: string | null; update?: { state: string } };
 const geo = ref<Record<string, Dataset>>();
 const geoAction = ref("");
 const geoLabels: Record<string, string> = { ready: "可用", stale: "旧版可用", unavailable: "未安装或文件无效", disabled: "未配置" };
@@ -18,19 +12,17 @@ const error = ref("");
 async function detect() {
   busy.value = true;
   error.value = "";
-  try { info.value = await request<Runtime>("/runtime"); await loadGeo(); }
+  try { info.value = await fetchRuntime(); await loadGeo(); }
   catch (e) { error.value = e instanceof Error ? e.message : "检测失败"; }
   finally { busy.value = false; }
 }
-async function loadGeo() { geo.value = await request("/geoip/status"); }
+async function loadGeo() { geo.value = await fetchGeoStatus(); }
 async function updateGeo(kind: string, file?: File) {
   if (geoAction.value) return;
   geoAction.value = kind;
   error.value = "";
   try {
-    await request("/geoip/" + kind + (file ? "/import" : "/update"), {
-      method: "POST", body: file, signal: AbortSignal.timeout(125000),
-    });
+    await updateGeoDataset(kind, file);
   } catch (e) { error.value = e instanceof Error ? e.message : "GeoIP 更新失败"; }
   finally {
     geoAction.value = "";

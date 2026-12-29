@@ -1,19 +1,15 @@
 <script setup lang="ts">
-import ParticipationNote from "./ParticipationNote.vue";
 import { onMounted, onUnmounted, ref, watch } from "vue";
+import { evaluateAlerts, fetchAlerts } from "@/api/alerts";
+import { analysisPath } from "@/api/analysis";
+import { querySignal } from "@/api/client";
+import { checkedPage, usePageSize } from "@/composables/useTableQuery";
+import type { Page, TrafficAlert } from "@/types";
+import { date, number } from "@/utils/format";
+import { directions } from "@/utils/labels";
+import ParticipationNote from "./ParticipationNote.vue";
 import Icon from "../common/AppIcon.vue";
 import PageControls from "../common/PageControls.vue";
-import { checkedPage, usePageSize } from "../../table-query";
-import {
-  request,
-  query,
-  querySignal,
-  number,
-  date,
-  directions,
-  type Page,
-  type TrafficAlert,
-} from "../../api/index";
 const props = defineProps<{
   captureId: string;
   apiPrefix: string;
@@ -32,8 +28,7 @@ const data = ref<Page<TrafficAlert>>({
   error = ref(""),
   busy = ref(false),
   notice = ref("");
-const root = () =>
-  `${props.apiPrefix}${props.queryBase || "/captures/" + props.captureId}/alerts`;
+const root = () => analysisPath(props.apiPrefix, props.captureId, props.queryBase);
 let disposed = false;
 const size = usePageSize("alerts", 20);
 let generation = 0;
@@ -53,9 +48,8 @@ async function load(offset = 0, automatic = false) {
     error.value = "";
   }
   try {
-    const result = await checkedPage((pageOffset) => request<Page<TrafficAlert>>(
-      root() + query({ ...props.scopeRange, limit: size.value, offset: pageOffset }),
-      { signal: querySignal(active.signal) },
+    const result = await checkedPage((pageOffset) => fetchAlerts(
+      root(), { ...props.scopeRange, limit: size.value, offset: pageOffset }, { signal: querySignal(active.signal) },
     ), offset);
     if (version === generation && !disposed) {
       if (!props.queryBase && (props.scopeRange?.start || props.scopeRange?.end) && !result.window_applied) {
@@ -78,10 +72,7 @@ async function evaluate() {
   busy.value = true;
   error.value = "";
   try {
-    const result = await request<{ new_alerts: number; total_alerts: number }>(
-      root() + "/evaluate",
-      { method: "POST" },
-    );
+    const result = await evaluateAlerts(root());
     if (disposed) return;
     notice.value = `本次新增 ${number(result.new_alerts)} 条告警，共 ${number(result.total_alerts)} 条`;
     emit("evaluated", result.total_alerts);

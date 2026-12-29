@@ -1,4 +1,4 @@
-import type { AxisRange } from "./analysis-time";
+import type { AxisRange } from "@/types/analysis";
 
 export type BrushPart = "start" | "end" | "move";
 export const clickThreshold = 3;

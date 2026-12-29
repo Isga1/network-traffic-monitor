@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { localInput } from "../src/analysis-time.ts";
-import { trafficBrush } from "../src/traffic-brush.ts";
+import { localInput } from "../src/utils/analysis/time.ts";
+import { trafficBrush } from "../src/utils/analysis/traffic-brush.ts";
 
 const axis = { start: 1000, end: 11000 };
 const brush = trafficBrush(axis, 1000);

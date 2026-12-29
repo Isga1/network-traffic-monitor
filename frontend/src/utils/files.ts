@@ -1,15 +1,7 @@
-import { requestArchive } from "./api/index";
+import type { BatchResult } from "@/types/batch";
 
 export const captureSelectionLimit = 50;
 export const packetSelectionLimit = 200;
-
-export interface BatchResult {
-  capture_id: string;
-  packet_id?: number;
-  status: "completed" | "failed" | "skipped";
-  filename?: string;
-  message?: string;
-}
 
 export const batchStates = { completed: "已完成", failed: "失败", skipped: "已跳过" };
 
@@ -46,8 +38,7 @@ async function readManifest(blob: Blob): Promise<BatchResult[]> {
   throw new Error("无法读取抓包归档中的导出结果");
 }
 
-export async function exportArchive(path: string, body: unknown, filename: string) {
-  const blob = await requestArchive(path, body);
+export async function saveArchive(blob: Blob, filename: string) {
   const items = await readManifest(blob);
   saveFile(blob, filename);
   return items;

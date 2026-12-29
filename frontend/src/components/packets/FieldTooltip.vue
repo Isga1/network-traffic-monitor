@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
-import type { IndexedField, InteractionSource } from "../../packet-fields";
+import type { IndexedField, InteractionSource } from "@/utils/packets/fields";
+
 const props = defineProps<{
   entry: IndexedField | null;
   offset: number | null;

@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import RetentionBands from "./RetentionBands.vue";
 import { computed, onMounted, onUnmounted, ref, shallowRef, useId, watch } from "vue";
-import { bytes, date, number, type TrafficPoint } from "../../api/index";
-import type { AxisRange } from "../../analysis-time";
-import { clickThreshold, trafficBrush, type BrushPart } from "../../traffic-brush";
+import type { TrafficPoint } from "@/types";
+import type { AxisRange } from "@/types/analysis";
+import { clickThreshold, trafficBrush, type BrushPart } from "@/utils/analysis/traffic-brush";
+import { bytes, date, number } from "@/utils/format";
+import RetentionBands from "./RetentionBands.vue";
 const props = defineProps<{
   points: TrafficPoint[];
   metric: "bytes" | "packets";

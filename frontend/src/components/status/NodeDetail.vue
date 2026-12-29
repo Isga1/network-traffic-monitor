@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, shallowRef } from "vue";
 import { useEventListener } from "@vueuse/core";
+import { computed, defineAsyncComponent, shallowRef } from "vue";
 import { useRouter } from "vue-router";
-import { bytes, date, number, monitorStates, type HistoryCapture, type NodeInfo } from "@/api";
 import { describeNode, diskStatus, panelId, type NodeSnapshot } from "@/composables/useNodeStatus";
 import type { detailTab } from "@/router/names";
 import { useThemeStore } from "@/stores/theme";
+import type { HistoryCapture, NodeInfo } from "@/types";
+import { bytes, date, number } from "@/utils/format";
+import { monitorStates } from "@/utils/labels";
 import Icon from "@/components/common/AppIcon.vue";
 import NodeTrend from "./NodeTrend.vue";
 import StorageMeters from "./StorageMeters.vue";

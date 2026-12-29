@@ -1,6 +1,6 @@
 <script setup lang="ts">
+import type { TrafficPoint } from "@/types";
 import TrafficChart from "./TrafficChart.vue";
-import type { TrafficPoint } from "../../api/index";
 defineProps<{
   points: TrafficPoint[];
   interval: number;

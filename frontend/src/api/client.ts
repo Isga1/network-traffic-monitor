@@ -1,12 +1,14 @@
 export class APIError extends Error {
-  constructor(
-    message: string,
-    public code: string,
-    public status: number,
-  ) {
+  code: string;
+  status: number;
+
+  constructor(message: string, code: string, status: number) {
     super(message);
+    this.code = code;
+    this.status = status;
   }
 }
+
 export function checkCloudflareChallenge(response: Response) {
   if (response.headers.get("cf-mitigated")?.trim().toLowerCase() === "challenge") {
     const ray = response.headers.get("cf-ray");
@@ -52,6 +54,20 @@ export async function request<T>(
   });
   return (await (await checked(response)).json()) as T;
 }
+export function requestJSON<T>(
+  path: string,
+  method: "POST" | "PUT" | "PATCH",
+  body: unknown,
+  options?: RequestInit,
+): Promise<T> {
+  return request<T>(path, {
+    ...options,
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
 export const querySignal = (signal: AbortSignal) => AbortSignal.any([signal, AbortSignal.timeout(30000)]);
 export function newRequestId(): string {
   if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
@@ -72,9 +88,9 @@ export async function requestArchive(path: string, body: unknown): Promise<Blob>
     throw new Error("服务没有返回抓包归档");
   return response.blob();
 }
-export function query(
-  values: Record<string, string | number | null | undefined>,
-): string {
+export type Query = Record<string, string | number | null | undefined>;
+
+export function query(values: Query): string {
   const params = new URLSearchParams();
   Object.entries(values).forEach(([key, value]) => {
     if (value !== "" && value != null) params.set(key, String(value));

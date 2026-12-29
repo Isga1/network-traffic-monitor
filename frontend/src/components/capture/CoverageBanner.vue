@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from "vue";
-import type { AnalysisCoverage } from "../../api/index";
-import { date, querySignal, request } from "../../api/index";
+import { fetchCoverage } from "@/api/analysis";
+import { querySignal } from "@/api/client";
+import type { AnalysisCoverage } from "@/types";
+import { date } from "@/utils/format";
+
 const props = defineProps<{ coverage: AnalysisCoverage; detailPath?: string }>();
 const expanded = ref(false), detail = ref<AnalysisCoverage>(), problem = ref("");
 const visible = computed(() => detail.value || props.coverage);
@@ -16,7 +19,7 @@ watch([expanded, () => props.detailPath, () => props.coverage.retention_version,
   controller = new AbortController();
   const { signal } = controller;
   try {
-    const result = await request<AnalysisCoverage>(path, { signal: querySignal(signal) });
+    const result = await fetchCoverage(path, { signal: querySignal(signal) });
     if (!signal.aborted) detail.value = result;
   } catch (reason) {
     if (!signal.aborted) problem.value = reason instanceof Error ? reason.message : "缺口查询失败";

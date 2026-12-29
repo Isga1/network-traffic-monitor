@@ -1,13 +1,3 @@
-export type OfflineMode = "full" | "auto" | "summary";
-
-export interface OfflineAnalysis {
-  requested: OfflineMode;
-  published: "full" | "flows" | "summary" | null;
-  reason: string | null;
-  thresholds: "available" | "unavailable" | null;
-  retained: { packets: boolean; flows: boolean; raw: "L0" | "L1" | null } | null;
-}
-
 export const offlineLevel = { full: "完整明细", flows: "会话明细", summary: "仅摘要" };
 
 const reasons: Record<string, string> = {

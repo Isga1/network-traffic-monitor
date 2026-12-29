@@ -1,11 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { number } from "../../api/index";
-import {
-  containsByte,
-  type ByteRange,
-  type InteractionSource,
-} from "../../packet-fields";
+import { number } from "@/utils/format";
+import { containsByte, type ByteRange, type InteractionSource } from "@/utils/packets/fields";
+
 const props = defineProps<{
   data: Uint8Array;
   selectedRange: ByteRange | null;

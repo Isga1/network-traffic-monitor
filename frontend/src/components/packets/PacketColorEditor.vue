@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
-import { directions, request, type PacketSummary } from "../../api/index";
-import {
-  maxColorRules, newColorRule, packetColorMatcher, tcpFlagNames, type PacketColorSettings,
-} from "../../packet-coloring";
+import { updatePacketColors } from "@/api/packets";
+import type { PacketSummary } from "@/types";
+import type { PacketColorSettings } from "@/types/coloring";
+import { directions } from "@/utils/labels";
+import { maxColorRules, newColorRule, packetColorMatcher, tcpFlagNames } from "@/utils/packets/coloring";
 
 const props = defineProps<{ settings: PacketColorSettings; sample: PacketSummary | null }>();
 const emit = defineEmits<{ close: []; saved: [settings: PacketColorSettings] }>();
@@ -56,9 +57,7 @@ async function save() {
   busy.value = true;
   error.value = "";
   try {
-    const saved = await request<PacketColorSettings>("/packet-coloring", {
-      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload.value),
-    });
+    const saved = await updatePacketColors(payload.value);
     emit("saved", saved);
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : "保存规则失败";

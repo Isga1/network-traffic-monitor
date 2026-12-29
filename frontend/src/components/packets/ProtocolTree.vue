@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import type { ProtocolNode } from "../../api/index";
+import type { ProtocolNode } from "@/types";
+
 defineProps<{
   nodes: ProtocolNode[];
   selected?: ProtocolNode | null;

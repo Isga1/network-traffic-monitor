@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import type { AxisRange } from "../../analysis-time";
+import type { AxisRange } from "@/types/analysis";
+
 const props = defineProps<{
   axis: AxisRange; width: number; left: number; right: number;
   layers: Record<string, [number, number][]>; truncated?: boolean;
