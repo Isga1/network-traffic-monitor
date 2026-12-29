@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 
 from ..http_utils import utc
 from ..ingest.local_addresses import direction_statistics
-from ..models import HistoryPage
+from ..models import CaptureSummary, HistoryPage
 from ..query_order import HISTORY_SORT, order_sql, sort_echo
 
 
@@ -197,12 +197,43 @@ def history_response(db, limit, offset, sort, order, *, include_monitors=True, i
     return response
 
 
-def create_history_router(db):
+def create_history_router(app, completed_capture):
+    db = app.state.database
     router = APIRouter(prefix="/api/v1", tags=["历史批次"])
 
     @router.get("/history", response_model=HistoryPage, response_model_exclude_unset=True)
     def history(limit: int = Query(20, ge=1, le=200), offset: int = Query(0, ge=0),
                 sort: str | None = Query(None, max_length=24), order: str = "desc"):
         return history_response(db, limit, offset, sort, order)
+
+    @router.get("/captures", response_model=HistoryPage, response_model_exclude_unset=True)
+    def list_captures(
+        limit: int = Query(20, ge=1, le=200),
+        offset: int = Query(0, ge=0),
+        include_segments: bool = False,
+        include_monitors: bool = False,
+        sort: str | None = Query(None, max_length=24),
+        order: str = "desc",
+    ):
+        return history_response(db, limit, offset, sort, order,
+                                include_monitors=include_monitors, include_segments=include_segments)
+
+    @router.get("/captures/{capture_id}", response_model=CaptureSummary)
+    def get_capture(capture_id: str):
+        capture = completed_capture(capture_id)
+        policy = app.state.storage.policy()
+        age = time.time() - (capture["completed_at"] or capture["created_at"])
+        return {
+            **capture_summary(capture),
+            "traffic_resolutions": [
+                interval
+                for interval, days in (
+                    (1, policy.seconds_days),
+                    (60, policy.minutes_days),
+                    (3600, policy.hours_days),
+                )
+                if 0 < capture["analysis_traffic_grain"] <= interval and age <= days * 86400
+            ],
+        }
 
     return router

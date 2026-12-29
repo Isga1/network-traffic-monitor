@@ -317,12 +317,14 @@ P1 浏览器测试需要两个独立本机 Agent。通过 `P1_AGENT_CONFIG` 指�
 ## 代码结构
 
 ```text
-backend/main.py                      FastAPI 接口与前端托管
+backend/main.py                      应用装配、中间件、异常处理与前端托管
+backend/system.py                    运行环境与健康检查接口
 backend/config.py, models.py         配置、查询模型等独立基础模块
 backend/ingest/                      导入任务编排、地址归属与告警
+  api.py                            离线导入接口与上传大小限制
   service.py, offline_import.py     导入任务编排与离线解析
   alerts.py, local_addresses.py     告警规则与评估、采集地址归属
-  flow_queries.py                   基于包的流统计
+  flow_queries.py                   基于包的流统计与会话查询接口
 backend/auth/                        鉴权与出站客户端
   agent.py, panel.py, client.py     Agent 令牌、面板会话与客户端 TLS/标识
 backend/geo/                         GeoIP 模块
@@ -351,6 +353,7 @@ backend/packets/                     包级查询子系统
 backend/analysis/                    跨窗口查询与分析子系统
   query.py, workspace.py            分析查询缓存与工作区范围
   ip.py, book.py, history.py        端点统计、IP 标注与历史查询
+  traffic.py                        批次流量聚合查询接口
 backend/nodes/                       节点管理子系统
   gateway.py, enrollment.py         节点登记、探测、代理与注册凭据
   link.py, releases.py              出站链路 RPC 与版本发布管理
