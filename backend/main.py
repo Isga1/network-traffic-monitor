@@ -37,7 +37,8 @@ from .exports import create_export_router
 from .packets.insights import create_insights_router
 from .storage.api import create_storage_router
 from .storage.storage import StorageManager
-from .monitor.monitor import MonitorService, create_monitor_router
+from .monitor.api import create_monitor_router
+from .monitor.monitor import MonitorService
 from .nodes.enrollment import create_enrollment_router
 from .auth.panel import PanelAuthorization, create_auth_router, initialize_admin
 from .nodes.link import LinkHub, create_link_router

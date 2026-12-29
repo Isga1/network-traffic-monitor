@@ -8,6 +8,7 @@ from uuid import UUID
 
 from ..config import Settings
 from ..core.analyzer import AnalysisError, analyze_capture
+from ..monitor.segments import publish_segment
 from ..storage.db import Database
 from ..packets.index import PacketStage
 from .alerts import evaluate_capture
@@ -145,7 +146,6 @@ class ImportService:
                 raise pressure
 
     def analyze_saved(self, capture_id: str, raw_path: str, local_ips: list[str], phases=None, *, mode="detail"):
-        from ..monitor.monitor import publish_segment
         from ..detection.api import protect_new_capture
         from ..core.pcap import interface_statistics
 

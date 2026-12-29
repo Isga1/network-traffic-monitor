@@ -337,7 +337,9 @@ backend/core/                        共享分析核心
   pcap.py                           保留 PCAP/PCAPNG 的有界读写与压缩
 backend/monitor/                     实时采集与持续监控子系统
   capture.py, capture_api.py        Agent 原生网卡与 dumpcap 进程生命周期、任务接口
-  monitor.py, coverage.py           持续监控环、分段发布与覆盖范围
+  monitor.py, api.py                持续监控任务管理与接口
+  ring.py, coverage.py              循环抓包、进程收尾与覆盖范围
+  segments.py, recovery.py          分段处理与发布、故障恢复与重放
   stats.py, summary.py, retention.py 窗口统计、摘要与留存证据
   adaptive_capture.py, counters.py  自适应分段策略与网卡计数器
 backend/storage/                     持久化子系统

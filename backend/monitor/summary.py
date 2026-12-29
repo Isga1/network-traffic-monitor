@@ -7,6 +7,7 @@ from ..ingest.alerts import evaluate_capture
 from ..core.analyzer import AnalysisError, analyze_capture
 from ..detection.features import for_capture, store_features
 from ..storage.publication import publish_rollups
+from .segments import publish_segment
 
 MAX_KEYS = 48
 MAX_SAMPLES = 2048
@@ -49,8 +50,6 @@ class SegmentSketch:
 
 
 def summarize_segment(service, capture_id, raw_path, local_ips, phases, mode):
-    from .monitor import publish_segment
-
     settings, db = service.settings, service.database
     sketch = SegmentSketch()
     features = for_capture(db, capture_id, http=mode != "lite")

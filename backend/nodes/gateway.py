@@ -14,7 +14,7 @@ from ..http_utils import APIError, utc
 from ..auth.client import challenge_message, tls_context, user_agent
 from ..monitor.capture_api import StartCapture
 from ..ingest.alerts import RuleBody
-from ..monitor.monitor import StartMonitor
+from ..monitor.api import StartMonitor
 from ..storage.policy import StoragePolicyUpdate
 from ..analysis.book import annotate_page, trust_filter
 from ..analysis.ip import IPQuery
