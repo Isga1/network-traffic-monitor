@@ -17,7 +17,7 @@ def capture(connection, name):
 
 
 def seed(path, rows):
-    from backend.storage.compact import migrate_copy
+    from backend.storage.migrations import migrate_copy
     from backend.config import Settings
     from backend.storage.db import Database
     from backend.storage.storage import StorageManager

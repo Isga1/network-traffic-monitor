@@ -314,7 +314,7 @@ def main():
         else:
             report = seed(app.state.database, settings, options.seed_batches, options.seed_packets)
             if options.compact_seed:
-                from backend.storage.compact import migrate_copy
+                from backend.storage.migrations import migrate_copy
                 with app.state.database.connect() as c:
                     report["migration"] = migrate_copy(c)
                     c.execute("UPDATE storage_policy SET configuration=json_set(configuration,'$.metadata_quota_bytes',?)",

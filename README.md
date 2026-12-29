@@ -343,13 +343,18 @@ backend/monitor/                     实时采集与持续监控子系统
   stats.py, summary.py, retention.py 窗口统计、摘要与留存证据
   adaptive_capture.py, counters.py  自适应分段策略与网卡计数器
 backend/storage/                     持久化子系统
-  db.py, sqlite_writer.py           SQLite 表结构与单写者连接
+  db.py, sqlite_writer.py           SQLite 连接、读快照、单写者与中断恢复
+  migrations/                       SQLite 建库与升级
+    runner.py, schema.py            启动时迁移顺序、基础表与版本定义
+    upgrades.py, indexes.py         旧库补列、历史数据回填、索引与触发器
+    accounting.py, v15.py           容量计量、版本 15 紧凑表与离线副本转换
   storage.py, policy.py, api.py     存储管理器、配额策略与管理接口
   assets.py, publication.py         原包转换与回收、流量汇总与告警保护
   capacity.py, metadata.py          SQLite 容量核算、元数据写入预算与水位
   status.py                         容量快照与存储状态
   maintenance.py, retention.py      维护任务、元数据清理与分层留存
-  compact.py, removal.py            紧凑格式、删除意图与清理
+  compact.py, compact_codec.py      紧凑格式读写与包字段编解码
+  removal.py                        删除意图与清理
 backend/detection/                   异常检测子系统
   api.py, engine.py                 规则接口、后台评估与事件记录
   features.py, logic.py, policy.py  特征胶囊、判定逻辑与策略模型

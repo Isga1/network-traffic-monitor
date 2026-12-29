@@ -360,7 +360,7 @@ class BinaryDeployment(Deployment):
         print("Restored snapshot; backup of displaced state", dest)
 
     def migrate_database(self, opts):
-        from backend.storage.compact import migrate_copy
+        from backend.storage.migrations import migrate_copy
         from backend.storage.capacity import offline_counter
         if not opts.confirm:
             raise DeploymentError("Migration stops capture and creates a full backup. Specify --confirm.")
