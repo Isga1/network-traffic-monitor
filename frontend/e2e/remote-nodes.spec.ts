@@ -16,7 +16,7 @@ const configPath =
 const agents: AgentConfig[] = existsSync(configPath)
   ? JSON.parse(readFileSync(configPath, "utf8")).agents
   : [];
-test.describe("P1 两个独立本机 Agent", () => {
+test.describe("两个独立本机 Agent", () => {
   test.skip(
     agents.length < 2,
     "设置 P1_AGENT_CONFIG，提供两个本机回环测试 Agent 的配置",

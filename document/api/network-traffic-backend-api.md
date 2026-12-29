@@ -195,7 +195,7 @@ P1 的告警提供只读查询：本地结果使用 `GET /captures/{capture_id}/
 
 选区帧总量优先使用完整分段保存的原始帧计数，边界逐包得到精确计数。过期的边界只有在保留桶能精确表达完整帧口径时才计入。若选区总量无法完整计算，响应中的数值是已知部分，`totals_count_basis=known_captured_frames` 与 `coverage.totals_available=false` 明示该状态。`traffic` 保持曲线的桶粒度与已分析报文口径。
 
-六条分析接口通过 `Server-Timing` 报告本次实际执行的 `segments`、`coverage`、`scan`、`aggregate`、`count`、`sort` 和 `serialize`。节点代理追加 `agent_rpc`，涉及地址簿时另记 Panel 的注释和序列化耗时。查询缓存命中时标记 `cache`。阶段定义见 [P2.2.6 交付](p226-delivery.md)。
+六条分析接口通过 `Server-Timing` 报告本次实际执行的 `segments`、`coverage`、`scan`、`aggregate`、`count`、`sort` 和 `serialize`。节点代理追加 `agent_rpc`，涉及地址簿时另记 Panel 的注释和序列化耗时。查询缓存命中时标记 `cache`。阶段定义见 [P2.2.6 交付](../delivery/p226-delivery.md)。
 
 WSS RPC 使用 UUID 请求 ID 关联双向并发请求。JSON 请求字段为 type=request、id、method、path、params（键值对数组）、body。响应为二进制帧：4 字节大端 JSON 头长度、JSON 头（id/status/白名单 headers）、原始响应 body。最大 body 32 MiB，每端最多 16 个待响应请求、8 个正在执行请求；心跳 10 秒、WebSocket ping 15 秒，读取超时 45 秒，重连按 1–30 秒退避并加抖动。命令默认 3 秒、查询默认 45 秒，可按现有节点超时设置调整。断线会结束待响应请求，后台任务仍由 Agent 本地管理；创建请求超时后沿用业务 request_id 重试。
 
@@ -207,7 +207,7 @@ WSS RPC 使用 UUID 请求 ID 关联双向并发请求。JSON 请求字段为 ty
 
 每点新增 `state`、`reason`、`connect_prev`。`state=observed / zero` 时计数为数字；`pending / gap / expired / unavailable` 时 `packet_count / byte_count` 为 null，已有部分统计可放在 `partial_packet_count / partial_byte_count` 中。客户端必须保留 null 缺口，并遵守 `connect_prev=false`。旧数据没有采集覆盖证据时返回 `observed_partial`，仅展示实测值，不连接、不反推空闲零值。
 
-分段响应新增 `capture_run_id / coverage_start / coverage_end / coverage_source`。覆盖时间与首末报文时间独立，完全没有报文的分段也保留记录；正常闭合、解析完成且相应粒度统计未过期的区间在查询阶段补零，不为每个空闲秒写入持久桶。粗粒度桶跨暂停、待解析或过期区间时同样保留缺口。详细状态及迁移说明见 [持续流量曲线修复交付说明](continuous-traffic-coverage-fix.md)。
+分段响应新增 `capture_run_id / coverage_start / coverage_end / coverage_source`。覆盖时间与首末报文时间独立，完全没有报文的分段也保留记录；正常闭合、解析完成且相应粒度统计未过期的区间在查询阶段补零，不为每个空闲秒写入持久桶。粗粒度桶跨暂停、待解析或过期区间时同样保留缺口。详细状态及迁移说明见 [持续流量曲线修复交付说明](../guides/continuous-traffic-coverage-fix.md)。
 
 发行下载路径更新为 `/releases/0.6.1/{filename}`，Agent 安装与更新命令随版本及校验摘要生成。
 
@@ -217,7 +217,7 @@ WSS RPC 使用 UUID 请求 ID 关联双向并发请求。JSON 请求字段为 ty
 - 任务详情新增 `lost_segments`、`failed_segments` 和 `queue_pauses`，分别统计可确认的轮转文件丢失、解析失败和队列压力暂停。自 0.7.9 起，`tool_statistics` 绑定单次 dumpcap 的 `run_id`。重新入队立即清空旧值，运行中和无法解析工具报告时 `available=false`，`received` 和 `dropped` 均为 null。旧节点无运行标识时面板标为未绑定。已迁移的旧任务从升级后的新事件开始累加这些计数。
 - 工具记录还可返回 `launched_at`、`stop_requested_at`、`process_exited_at`、`coverage_started_at`、`coverage_ended_at`、`drained_at`、`drain_ms`、`ring_files_at_stop`、`unregistered_at_stop`、`pending_at_stop`、`heartbeat_retries` 及 `resume_gap_ms`。时刻均为 UTC。进程退出进入 stopping，最终状态在排空后发布。覆盖以文件证据和最后确认的进程边界为准。恢复前的缺口只有在新文件出现后才闭合。
 - `coverage_write_busy` 表示用于记录覆盖的写入持续受阻，`coverage_failed` 表示停止边界无法确认，`finalization_failed` 表示清算未能写入。守护流程在写库恢复后重放文件。自动恢复需现有策略明确允许、两次连续健康、环形文件和待解析段排空、原包预留与元数据水位满足条件、SQLite 可写。手动暂停和普通 `process_failed` 不触发自动重启。
-- 触顶后的有界提前回收在 `storage_events` 中单列 `metadata_watermark`，与 `metadata_quota`、`metadata_retention` 分开记录。事件的 `capture_id` 标明对应段，`byte_count` 表示释放的 L2 活跃页字节，主文件大小可能保持不变。阈值计算和边界见 [P2.2.8 交付记录](p228-delivery.md)。
+- 触顶后的有界提前回收在 `storage_events` 中单列 `metadata_watermark`，与 `metadata_quota`、`metadata_retention` 分开记录。事件的 `capture_id` 标明对应段，`byte_count` 表示释放的 L2 活跃页字节，主文件大小可能保持不变。阈值计算和边界见 [P2.2.8 交付记录](../delivery/p228-delivery.md)。
 - `performance` 返回本进程最近 128 个分段中属于当前任务的样本，以及节点后台压缩、截断和维护耗时。阶段字段包含 `samples`、`latest_ms`、`average_ms`、`p50_ms`、`p95_ms`、`p99_ms`、`max_ms` 和 `over_period`。最后一项为超过本机 `segment_seconds` 的次数。吞吐量使用解析开始至提交的阶段总耗时，队列深度见 `pending_segments`。
 - `stages.capacity` 包含 `capacity_precheck`、`capacity_page_count`、`capacity_transaction_check`、`capacity_reclaim_wait` 和 `capacity_dbstat`。常态发布不扫描 dbstat。写权等待 `lock_wait`、持有区间 `lock_hold` 在重试时各自累计。计算 `processing` 时排除接收、排队、容量子项及与写入阶段重叠的持锁区间。
 - `background` 按阶段各保留 128 次，包含共享核算 `l2_calibration`、实际扫描 `capacity_dbstat`、回收互斥等待 `retirement_lock_wait`、删除 `capacity_reclaim_delete`、复核 `capacity_recheck`。后台耗时可与分段等待重叠。`capacity_counters` 是节点进程级累计值，按来源区分扫描、复用、加入等待、版本过期及回收。节点有界记录最近 64 个超周期事件，`slow_operations` 最多返回当前任务和后台最近 20 个。重启后重置。
@@ -261,6 +261,6 @@ WSS RPC 使用 UUID 请求 ID 关联双向并发请求。JSON 请求字段为 ty
 
 - `/history`、`/captures?include_monitors=true` 及节点代理返回 `count_basis=cumulative_published_segments` 的监控行。`total_packet_count,total_byte_count,processed_segments` 读取已持久化的累计发布计数。`retained` 提供当前索引、原包文件和聚合层的可用性及数据量。`flow_count` 与逐包分析分类计数为 `null`，完整统计及覆盖通过 `/analysis/monitors/{id}` 查询。
 - `Server-Timing` 提供 `history_sql,task_summary,serialize`。节点响应附加 `agent_rpc`，有健康探测时附加 `agent_probe`。`/monitor/jobs` 列表提供累计量、状态、时间与待解析数，事件和性能记录由 `/monitor/jobs/{id}` 提供。
-- 计数语义、复测方式和同库实测见 [持续监控历史查询性能](monitor-history-query-performance.md)。
+- 计数语义、复测方式和同库实测见 [持续监控历史查询性能](../performance/monitor-history-query-performance.md)。
 
 

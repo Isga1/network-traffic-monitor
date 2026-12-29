@@ -2,7 +2,7 @@
 
 ## A · 核算调度与失效
 
-以 `39ed0c1` 和已有工作区原型为起点。实机 HK、JP 初始均为 Agent 0.7.8、SQLite 3.46.1、schema 13。故障基线及覆盖缺口口径见[根因分析](p228-root-cause-analysis.md)。
+以 `39ed0c1` 和已有工作区原型为起点。实机 HK、JP 初始均为 Agent 0.7.8、SQLite 3.46.1、schema 13。故障基线及覆盖缺口口径见[根因分析](../performance/p228-root-cause-analysis.md)。
 
 schema 14 新增单行核算表和两层变更触发器。L2 包含 packets、flows 及其全部索引和溢出页。L3 统计 traffic_buckets、traffic_rollups、monitor_buckets、alerts 和 capture_insights。级联、普通写入和事务回滚均随库内变更生效。初始化使历史基线失效，schema_version 变化使旧页数不可用。策略变化会重新检查容量条件。没有 dbstat 时展示保守上界。
 

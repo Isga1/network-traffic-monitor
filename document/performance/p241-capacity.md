@@ -61,7 +61,7 @@ python scripts/benchmarks/benchmark-capacity.py --period 4 --rate 50 --seconds 3
 
 ## 试装与局限
 
-工作区 `artifacts/p24/49378972941/` 保存了 [3788db1 双架构构建](https://github.com/Isga1/network-traffic-monitor/actions/runs/49378972941) 的四个程序、安装脚本、SHA256SUMS 和两个自包含离线 tar 包。它们与已发布的 v0.9.1 标签属于不同构建。需要这两项追加保护时使用同一目录中的安装器与二进制，按[本地包安装流程](p24-delivery.md)操作，不能混用其他构建的校验值。升级已部署的 Agent 需要在更新 Panel 后从面板取得对应的升级命令。仅更新 Panel 不改变远程 Agent 的扫描行为。
+工作区 `artifacts/p24/49378972941/` 保存了 [3788db1 双架构构建](https://github.com/Isga1/network-traffic-monitor/actions/runs/49378972941) 的四个程序、安装脚本、SHA256SUMS 和两个自包含离线 tar 包。它们与已发布的 v0.9.1 标签属于不同构建。需要这两项追加保护时使用同一目录中的安装器与二进制，按[本地包安装流程](../delivery/p24-delivery.md)操作，不能混用其他构建的校验值。升级已部署的 Agent 需要在更新 Panel 后从面板取得对应的升级命令。仅更新 Panel 不改变远程 Agent 的扫描行为。
 
 | 本地离线包 | SHA-256 |
 | --- | --- |

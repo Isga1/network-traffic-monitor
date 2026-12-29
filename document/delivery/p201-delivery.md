@@ -1,6 +1,6 @@
 # P2.0.1 交付与验收记录
 
-验收日期：**2026-12-10**。前端版本：**0.4.1**。范围依据 [下一轮工作表](next-iteration-workplan.md) 中新增的“协议字段与字节定位体验优化”。
+验收日期：**2026-12-10**。前端版本：**0.4.1**。范围依据 [下一轮工作表](../plans/next-iteration-workplan.md) 中新增的“协议字段与字节定位体验优化”。
 
 本期只优化逐包交互。后端 API 仍为 0.4.0，OpenAPI 指纹与开工时完全一致；SQLite 仍为 schema v4，没有后端接口、统计口径或存储架构变更。
 
@@ -57,10 +57,10 @@
 - `PacketExplorer.vue`：锁定／预览状态、来源识别、内部定位及生命周期清理。
 - `ProtocolTree.vue`、`HexView.vue`：字段标记、预处理祖先、三向事件及分页规则。
 - `FieldTooltip.vue`、`assets/p201.css`：轻量浮层和独立锁定／预览样式。
-- `frontend/tests/packet-fields.test.ts`、`frontend/e2e/p201.spec.ts`：匹配规则和交互验收；既有 P2.0 用例同步更新。
+- `frontend/tests/packet-fields.test.ts`、`frontend/e2e/packet-field-location.spec.ts`：匹配规则和交互验收；既有 P2.0 用例同步更新。
 
 面板继续运行于 **http://127.0.0.1:8765**。打开任意已完成批次的“数据包浏览”，点击字节即可锁定；移动鼠标查看预览，移开后恢复此前锁定。在后续字节页点击跨页字段不会跳回起始页。
 
 只需更新前端构建即可使用本次补丁；没有新增后台配置、数据库迁移或 API 字段。持续采集、分层存储和后端查询性能优化继续遵循原 P2.1／P2.2 计划。
 
-机器记录：[P2.0.1 验收 JSON](../artifacts/p201-acceptance.json)。截图：[自动定位](../artifacts/p201-auto-selection.png)、[独立 Hover 与候选](../artifacts/p201-hover.png)、[窄屏 Tooltip](../artifacts/p201-mobile-tooltip.png)。运行证据与 Agent 配置仍排除版本控制，不公开节点令牌。
+机器记录：[P2.0.1 验收 JSON](../../artifacts/p201-acceptance.json)。截图：[自动定位](../../artifacts/p201-auto-selection.png)、[独立 Hover 与候选](../../artifacts/p201-hover.png)、[窄屏 Tooltip](../../artifacts/p201-mobile-tooltip.png)。运行证据与 Agent 配置仍排除版本控制，不公开节点令牌。

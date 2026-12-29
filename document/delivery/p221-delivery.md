@@ -38,4 +38,4 @@
 
 真实 TShark 的协议树加 bytes 使用两次解析。1 万包样本首／中／末包的重访中位数分别从 526.94／1,210.35／3,321.42 ms 降至 1.12／2.09／1.28 ms，P95 为 1.23／2.46／1.83 ms。冷查询中位数为 541.96／1,196.28／2,953.31 ms。另一次 10 万同流样本冷查末包约 55 秒，两次子进程分别受已有超时约束。首查仍受文件顺序扫描影响。
 
-128 项、8 MiB 的进程内 LRU 按文件版本缓存已完成的 TShark 输出。读租约、并发上限和输出上限继续生效。复测使用 [基准脚本](../scripts/benchmarks/benchmark-queries.py)，原始结果位于 `artifacts/p221-query-old.json`、`p221-query-new.json`。
+128 项、8 MiB 的进程内 LRU 按文件版本缓存已完成的 TShark 输出。读租约、并发上限和输出上限继续生效。复测使用 [基准脚本](../../scripts/benchmarks/benchmark-queries.py)，原始结果位于 `artifacts/p221-query-old.json`、`p221-query-new.json`。

@@ -2,7 +2,7 @@ import { test, expect } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-test("P2.1.1 自动刷新保留分页、物理报文定位、筛选、字段和布局", async ({
+test("自动刷新保留分页、物理报文定位、筛选、字段和布局", async ({
   page,
 }) => {
   const ids: string[] = [];

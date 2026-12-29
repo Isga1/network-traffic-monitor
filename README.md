@@ -1,44 +1,44 @@
 # 基于 Python 和 Wireshark 的网络流量分析与异常检测系统
 
-**P2.2.8** 已部署到测试节点，C 阶段实负载表现待观测。系统支持离线分析、持续采集、跨分段分析、WSS 主动连接、分层存储和字段与字节联动。Vue 3 + TypeScript 提供中文面板，Python + FastAPI 调用 dumpcap / TShark，各实例独立保存 SQLite 与原包。P2.4 已发布单文件版 **0.9.1**（[安装、迁移与验收](document/p24-delivery.md)），保留 P2.3 源码包（[原生安装与回滚说明](document/p23-delivery.md)），默认 SQLite schema **v14**。
+**P2.2.8** 已部署到测试节点，C 阶段实负载表现待观测。系统支持离线分析、持续采集、跨分段分析、WSS 主动连接、分层存储和字段与字节联动。Vue 3 + TypeScript 提供中文面板，Python + FastAPI 调用 dumpcap / TShark，各实例独立保存 SQLite 与原包。P2.4 已发布单文件版 **0.9.1**（[安装、迁移与验收](document/delivery/p24-delivery.md)），保留 P2.3 源码包（[原生安装与回滚说明](document/delivery/p23-delivery.md)），默认 SQLite schema **v14**。
 
-**0.9.2 候选构建** 增加原生 Panel 回环安装、注册诊断、GeoIP 数据维护、独立的配置与数据备份操作。新建 OneFile 数据库使用 v15，现有库沿用其原结构。详见 [P2.4.2 安装与验收](document/p242-delivery.md)。
+**0.9.2 候选构建** 增加原生 Panel 回环安装、注册诊断、GeoIP 数据维护、独立的配置与数据备份操作。新建 OneFile 数据库使用 v15，现有库沿用其原结构。详见 [P2.4.2 安装与验收](document/delivery/p242-delivery.md)。
 
-**OneFile 安装与运维** 使用 GitHub Release 下载 Panel／Agent 可执行文件。原生安装、更新和 `monitorctl` 管理分别提供入口，支持 IPv4／IPv6、低端口和中英文交互。见[安装、更新与管理](document/onefile-installation.md)。
+**OneFile 安装与运维** 使用 GitHub Release 下载 Panel／Agent 可执行文件。原生安装、更新和 `monitorctl` 管理分别提供入口，支持 IPv4／IPv6、低端口和中英文交互。见[安装、更新与管理](document/guides/onefile-installation.md)。
 
-**持续采集过载保护** 支持切换到有界摘要，并在详细采集暂停时通过独立 Linux 网卡计数维持基础趋势。见[模式、覆盖和恢复策略](document/adaptive-capture.md)。
+**持续采集过载保护** 支持切换到有界摘要，并在详细采集暂停时通过独立 Linux 网卡计数维持基础趋势。见[模式、覆盖和恢复策略](document/guides/adaptive-capture.md)。
 
-**0.9.1** 修复迁移和重启后持续写入导致容量扫描反复失效的问题。L2 账本支持增量追赶，L2 分项和 L3 独立更新并保留最近一次成功统计。参见[容量校准、版本差异和验收](document/p241-capacity.md)。
+**0.9.1** 修复迁移和重启后持续写入导致容量扫描反复失效的问题。L2 账本支持增量追赶，L2 分项和 L3 独立更新并保留最近一次成功统计。参见[容量校准、版本差异和验收](document/performance/p241-capacity.md)。
 
-0.8.1 新增 Debian ARM64 的实机验收、DNF 和 Alpine OpenRC 安装路径。各系统的实测架构、安装前置条件和限制见[多系统兼容性记录](document/p23-platforms.md)。
+0.8.1 新增 Debian ARM64 的实机验收、DNF 和 Alpine OpenRC 安装路径。各系统的实测架构、安装前置条件和限制见[多系统兼容性记录](document/guides/p23-platforms.md)。
 
-**P2.2.9** 在曲线上标记逐包、会话、完整或截断原包及聚合的保留区间。各分析页可展开查看实际统计范围。逐包索引可以先于会话回收，原包尚存时支持对小选区临时解析。小时级报文查询继续使用常驻逐包索引，先筛选再全局排序和分页。紧凑格式 **v15** 仅可显式离线转换，不在启动时迁移。参见[对照数据、回源限制和回滚步骤](document/p229-delivery.md)。
+**P2.2.9** 在曲线上标记逐包、会话、完整或截断原包及聚合的保留区间。各分析页可展开查看实际统计范围。逐包索引可以先于会话回收，原包尚存时支持对小选区临时解析。小时级报文查询继续使用常驻逐包索引，先筛选再全局排序和分页。紧凑格式 **v15** 仅可显式离线转换，不在启动时迁移。参见[对照数据、回源限制和回滚步骤](document/delivery/p229-delivery.md)。
 
-**P2.2.8** 将 L2 页面变化与分段发布原子记账，触顶后按近期写入量提前回收，区分采集停止、排空、覆盖缺口和工具丢包。[安全边界、长测与部署记录](document/p228-delivery.md)
+**P2.2.8** 将 L2 页面变化与分段发布原子记账，触顶后按近期写入量提前回收，区分采集停止、排空、覆盖缺口和工具丢包。[安全边界、长测与部署记录](document/delivery/p228-delivery.md)
 
-**P2.2.7** 在后台刷新存储容量快照，提供清理任务进度并减少容量回收时的索引扫描。[P2.2.7 交付与性能基准](document/p227-delivery.md)
+**P2.2.7** 在后台刷新存储容量快照，提供清理任务进度并减少容量回收时的索引扫描。[P2.2.7 交付与性能基准](document/delivery/p227-delivery.md)
 
-0.7.7 复用完整分段的统计，加速持续监控的 24 小时和 7 天查询。覆盖明细按需展开，曲线按窗口自动选择粒度。[P2.2.6 交付与性能基准](document/p226-delivery.md)
+0.7.7 复用完整分段的统计，加速持续监控的 24 小时和 7 天查询。覆盖明细按需展开，曲线按窗口自动选择粒度。[P2.2.6 交付与性能基准](document/delivery/p226-delivery.md)
 
-0.7.6 将持续监控历史与详细统计解耦，列表分别显示累计采集量与当前留存。 [同库基准与统计口径](document/monitor-history-query-performance.md)
+0.7.6 将持续监控历史与详细统计解耦，列表分别显示累计采集量与当前留存。 [同库基准与统计口径](document/performance/monitor-history-query-performance.md)
 
-报文列表可以管理自定义着色规则。Panel 支持按本地 DB-IP Lite 数据补充国家／地区、ASN 和组织信息。配置、校验与数据文件更新见 [P2.2.5 交付](document/p225-delivery.md)。
+报文列表可以管理自定义着色规则。Panel 支持按本地 DB-IP Lite 数据补充国家／地区、ASN 和组织信息。配置、校验与数据文件更新见 [P2.2.5 交付](document/delivery/p225-delivery.md)。
 
-离线导入支持多文件队列、容量估算、按层降级及原包回源。可用本机 IP 或 CIDR 判断方向。历史批次与报文列表支持跨页选择、导出和逐项结果，报文按协议与 TCP 标志提供默认着色。 [离线容量与分析模式](document/offline-import-capacity.md) · [P2.2.4 交付](document/p224-delivery.md)
+离线导入支持多文件队列、容量估算、按层降级及原包回源。可用本机 IP 或 CIDR 判断方向。历史批次与报文列表支持跨页选择、导出和逐项结果，报文按协议与 TCP 标志提供默认着色。 [离线容量与分析模式](document/guides/offline-import-capacity.md) · [P2.2.4 交付](document/delivery/p224-delivery.md)
 
-扫描与 TCP 状态规则跨分段形成异常事件，支持证据跳转与有界原包保护。 [P2.2.3 交付](document/p223-delivery.md)
+扫描与 TCP 状态规则跨分段形成异常事件，支持证据跳转与有界原包保护。 [P2.2.3 交付](document/delivery/p223-delivery.md)
 
-统一分析按 IP 聚合，并提供节点级备注、信任标记和同一选区下钻。 [P2.2.2 交付](document/p222-delivery.md)
+统一分析按 IP 聚合，并提供节点级备注、信任标记和同一选区下钻。 [P2.2.2 交付](document/delivery/p222-delivery.md)
 
-流量趋势选区可联动会话、报文、协议统计和告警。分析和历史列表支持后端排序与跳页。 [P2.2.1 交付与基准](document/p221-delivery.md)
+流量趋势选区可联动会话、报文、协议统计和告警。分析和历史列表支持后端排序与跳页。 [P2.2.1 交付与基准](document/delivery/p221-delivery.md)
 
-需求依据：[开发工作表](document/network-traffic-workplan.md)、[接口设计](document/network-traffic-backend-api.md)。交付记录：[P0](document/p0-delivery.md)、[P0.5](document/p05-delivery.md)、[P1](document/p1-delivery.md)。三期规则范围已确认采用 Web/API 管理每秒包数、字节数及包方向阈值；应用层请求聚合、邮件和 webhook 后续扩展。
+文档导航：[文档索引](document/README.md)。需求依据：[开发工作表](document/plans/network-traffic-workplan.md)、[接口设计](document/api/network-traffic-backend-api.md)。交付记录：[P0](document/delivery/p0-delivery.md)、[P0.5](document/delivery/p05-delivery.md)、[P1](document/delivery/p1-delivery.md)。三期规则范围已确认采用 Web/API 管理每秒包数、字节数及包方向阈值；应用层请求聚合、邮件和 webhook 后续扩展。
 
-P2.1.2 增加增量容量账本、有界待解析池和分段性能统计。统一工作区按数据版本后台刷新，固定历史窗口可手动查询。部署沿用版本化的 WSS 安装和更新流程。 [P2.1.2 交付与验收](document/p212-delivery.md) · [WSS 安装与运维](document/p211-installation.md)
+P2.1.2 增加增量容量账本、有界待解析池和分段性能统计。统一工作区按数据版本后台刷新，固定历史窗口可手动查询。部署沿用版本化的 WSS 安装和更新流程。 [P2.1.2 交付与验收](document/delivery/p212-delivery.md) · [WSS 安装与运维](document/guides/p211-installation.md)
 
-0.6.1 修复了持续监控低流量曲线：持久化真实采集覆盖，查询时为空闲和全空分段补零；待解析、真实中断与统计过期保持断线。参见 [修复说明](document/continuous-traffic-coverage-fix.md)。旧版 Agent 需更新后才能记录新的覆盖证据，历史未知区间不推测补零。
+0.6.1 修复了持续监控低流量曲线：持久化真实采集覆盖，查询时为空闲和全空分段补零；待解析、真实中断与统计过期保持断线。参见 [修复说明](document/guides/continuous-traffic-coverage-fix.md)。旧版 Agent 需更新后才能记录新的覆盖证据，历史未知区间不推测补零。
 
-此前 [P2.0](document/p20-delivery.md) 与 [P2.0.1](document/p201-delivery.md) 的图表、清理、自动匹配和 Hover 行为继续保留。
+此前 [P2.0](document/delivery/p20-delivery.md) 与 [P2.0.1](document/delivery/p201-delivery.md) 的图表、清理、自动匹配和 Hover 行为继续保留。
 
 ## 启动
 
@@ -74,9 +74,9 @@ Linux 使用 `python3 -m venv .venv` 和 `.venv/bin/python`；通过系统包管
 
 ## 部署与连接 Agent
 
-单文件版 Panel 已内嵌双架构 Agent，按[单文件部署说明](document/p24-delivery.md)配置 HTTPS 后在节点管理中生成命令即可。以下构建步骤仅适用于源码版。
+单文件版 Panel 已内嵌双架构 Agent，按[单文件部署说明](document/delivery/p24-delivery.md)配置 HTTPS 后在节点管理中生成命令即可。以下构建步骤仅适用于源码版。
 
-新 Linux 节点优先使用面板“节点管理”中的一键安装命令：先按 [部署说明](document/p211-installation.md)配置面板管理员密码、HTTPS 和可访问的 `PANEL_PUBLIC_URL`，运行 `python scripts/legacy/build-agent-release.py` 构建发行文件，然后在页面生成并执行安装命令。Agent 自动登记并主动建立 WSS 连接，无需 Agent 入站端口、独立证书、回连地址或 SSH 转发。原包与数据库保存在 Agent 本机。持续监控可直接打开统一分析工作区，并配置重启、压力解除后的自动恢复。
+新 Linux 节点优先使用面板“节点管理”中的一键安装命令：先按 [部署说明](document/guides/p211-installation.md)配置面板管理员密码、HTTPS 和可访问的 `PANEL_PUBLIC_URL`，运行 `python scripts/legacy/build-agent-release.py` 构建发行文件，然后在页面生成并执行安装命令。Agent 自动登记并主动建立 WSS 连接，无需 Agent 入站端口、独立证书、回连地址或 SSH 转发。原包与数据库保存在 Agent 本机。持续监控可直接打开统一分析工作区，并配置重启、压力解除后的自动恢复。
 
 面板通过 NodeGateway 查询 WSS 或 HTTP 节点，不需要节点 SSH 或抓包权限。已有 HTTP 节点可继续使用以下方式。Agent 需要 dumpcap、TShark 和本机抓包权限；Windows 使用 Npcap。
 

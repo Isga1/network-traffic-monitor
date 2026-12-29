@@ -76,7 +76,7 @@ async function scrollState(page: Page) {
   }));
 }
 
-test("P2.0.1 IPv4 任意源地址字节和 TCP 端口自动定位，位字段默认选中并可快速切换", async ({
+test("IPv4 任意源地址字节和 TCP 端口自动定位，位字段默认选中并可快速切换", async ({
   page,
 }) => {
   await ready(page);
@@ -137,7 +137,7 @@ test("P2.0.1 IPv4 任意源地址字节和 TCP 端口自动定位，位字段默
   await expect(page.locator(".selected-field")).toContainText("位索引");
 });
 
-test("P2.0.1 双向 Hover 预览与锁定独立，不请求、不展开、不翻页、不滚动", async ({
+test("双向 Hover 预览与锁定独立，不请求、不展开、不翻页、不滚动", async ({
   page,
 }) => {
   await ready(page);
@@ -205,7 +205,7 @@ test("P2.0.1 双向 Hover 预览与锁定独立，不请求、不展开、不翻
   });
 });
 
-test("P2.0.1 Hex 相邻命中区域连续，字段下划线与单字节描边区分", async ({
+test("Hex 相邻命中区域连续，字段下划线与单字节描边区分", async ({
   page,
 }) => {
   await ready(page);
@@ -259,7 +259,7 @@ test("P2.0.1 Hex 相邻命中区域连续，字段下划线与单字节描边区
   await expect(byte(26)).toHaveCSS("background-color", lockedBackground);
 });
 
-test("P2.0.1 跨页反选保持 Hex 页码，Hover 长字段不跳到起点", async ({
+test("跨页反选保持 Hex 页码，Hover 长字段不跳到起点", async ({
   page,
 }) => {
   await ready(page);
@@ -297,7 +297,7 @@ test("P2.0.1 跨页反选保持 Hex 页码，Hover 长字段不跳到起点", as
   await expect(page.locator(".hex-offset").first()).toHaveText("00000000");
 });
 
-test("P2.0.1 无可靠匹配清除旧字段，只锁定目标字节", async ({ page }) => {
+test("无可靠匹配清除旧字段，只锁定目标字节", async ({ page }) => {
   const capture = await seed(page);
   const response = await page.request.get(
     `/api/v1/captures/${capture.id}/packets/1`,
@@ -332,7 +332,7 @@ test("P2.0.1 无可靠匹配清除旧字段，只锁定目标字节", async ({ p
   await expect(page.locator(".hex-ascii .highlighted")).toHaveCount(1);
 });
 
-test("P2.0.1 切换包和批次清除锁定与预览，小屏 Tooltip 留在视口内", async ({
+test("切换包和批次清除锁定与预览，小屏 Tooltip 留在视口内", async ({
   page,
 }) => {
   const a = await seed(page);
@@ -378,7 +378,7 @@ test("P2.0.1 切换包和批次清除锁定与预览，小屏 Tooltip 留在视�
   });
 });
 
-test("P2.0.1 切换节点清除选中与悬停状态", async ({ page }) => {
+test("切换节点清除选中与悬停状态", async ({ page }) => {
   const configPath =
     process.env.P1_AGENT_CONFIG ||
     fileURLToPath(

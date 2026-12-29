@@ -53,7 +53,7 @@ async function seed(page: Page, tiny = false, omitLocalIp = false) {
   return { id: completed.capture_id as string, name };
 }
 
-test("P2.0 本地原包清理与整批删除有独立确认和反馈", async ({ page }) => {
+test("本地原包清理与整批删除有独立确认和反馈", async ({ page }) => {
   const capture = await seed(page);
   await page.goto("/admin/analysis");
   await page.getByRole("button", { name: "批次管理", exact: true }).click();
@@ -95,7 +95,7 @@ test("P2.0 本地原包清理与整批删除有独立确认和反馈", async ({ 
   ).toBe(200);
 });
 
-test("P2.0 字节反向候选、位字段和不可定位字段", async ({ page }) => {
+test("字节反向候选、位字段和不可定位字段", async ({ page }) => {
   await seed(page);
   await page.goto("/admin/analysis");
   await page.getByRole("tab", { name: /数据包浏览/ }).click();
@@ -125,7 +125,7 @@ test("P2.0 字节反向候选、位字段和不可定位字段", async ({ page }
   });
 });
 
-test("P2.0 末页仅一条记录、筛选后翻页和窄屏滚动稳定", async ({ page }) => {
+test("末页仅一条记录、筛选后翻页和窄屏滚动稳定", async ({ page }) => {
   await seed(page, true);
   await page.goto("/admin/analysis");
   await page.getByRole("tab", { name: /数据包浏览/ }).click();
@@ -168,7 +168,7 @@ test("P2.0 末页仅一条记录、筛选后翻页和窄屏滚动稳定", async 
   });
 });
 
-test("P2.0 工作区支持拖动、键盘调整及刷新恢复", async ({ page }) => {
+test("工作区支持拖动、键盘调整及刷新恢复", async ({ page }) => {
   await seed(page);
   await page.goto("/admin/analysis");
   await page.getByRole("tab", { name: /数据包浏览/ }).click();
@@ -264,7 +264,7 @@ test("缺少本机 IP 时说明原因，临时重算远端饼图并恢复历史�
   expect((await original.json()).remote_packet_count).toBe(0);
 });
 
-test("P2.0 饼图柱状图、图例、缩放平移、PNG CSV 和筛选错误状态", async ({
+test("饼图柱状图、图例、缩放平移、PNG CSV 和筛选错误状态", async ({
   page,
 }) => {
   const errors: string[] = [],
@@ -395,7 +395,7 @@ test("P2.0 饼图柱状图、图例、缩放平移、PNG CSV 和筛选错误状�
   expect(external).toEqual([]);
 });
 
-test("P2.0 节点协议统计切换时忽略旧来源的迟到响应", async ({ page }) => {
+test("节点协议统计切换时忽略旧来源的迟到响应", async ({ page }) => {
   const configPath =
     process.env.P1_AGENT_CONFIG ||
     fileURLToPath(
@@ -445,7 +445,7 @@ test("P2.0 节点协议统计切换时忽略旧来源的迟到响应", async ({ 
   );
 });
 
-test("P2.0 节点批次清理、失败反馈及重试不影响其他数据", async ({ page }) => {
+test("节点批次清理、失败反馈及重试不影响其他数据", async ({ page }) => {
   const configPath =
     process.env.P1_AGENT_CONFIG ||
     fileURLToPath(

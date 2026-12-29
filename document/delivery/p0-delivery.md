@@ -53,6 +53,6 @@
 
 本地面板：**http://127.0.0.1:8765**；OpenAPI 文档：**http://127.0.0.1:8765/docs**。使用 8765 是因为当前 Windows 环境不允许绑定 8000。
 
-启动、配置、接口与复现命令见[项目说明](../README.md)。浏览器验收截图位于 [桌面截图](../artifacts/analysis-desktop.png) 与 [窄屏截图](../artifacts/analysis-mobile.png)，接口计数记录位于 [JSON 验收记录](../artifacts/p0-acceptance.json)。artifacts 和运行数据不进入版本控制，可通过测试重新生成。
+启动、配置、接口与复现命令见[项目说明](../../README.md)。浏览器验收截图位于 [桌面截图](../../artifacts/analysis-desktop.png) 与 [窄屏截图](../../artifacts/analysis-mobile.png)，接口计数记录位于 [JSON 验收记录](../../artifacts/p0-acceptance.json)。artifacts 和运行数据不进入版本控制，可通过测试重新生成。
 
 P0.5 的包列表、协议字段、Hex，以及 P1 的远程采集、多节点、异常规则与告警留待相应阶段。登录方案与应用层统计范围仍按原需求保留为待确认事项。

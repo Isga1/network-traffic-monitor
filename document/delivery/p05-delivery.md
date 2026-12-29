@@ -54,8 +54,8 @@
 
 补建尚未完成返回 `409 / PACKET_INDEX_NOT_READY`；原包已清理返回 `410 / RAW_CAPTURE_EXPIRED`；跨批次会话与不存在的包返回 404。包详情支持独立查询超时配置，最多同时运行两个 TShark 查询，单次输出最多 16 MiB。
 
-访问 **http://127.0.0.1:8765**，在分析页切换“数据包浏览”。启动与配置见[项目说明](../README.md)，完整接口模型见 **http://127.0.0.1:8765/docs**。
+访问 **http://127.0.0.1:8765**，在分析页切换“数据包浏览”。启动与配置见[项目说明](../../README.md)，完整接口模型见 **http://127.0.0.1:8765/docs**。
 
-截图：[桌面包浏览](../artifacts/packets-desktop.png)、[窄屏包浏览](../artifacts/packets-mobile.png)；机器可读记录：[P0.5 验收 JSON](../artifacts/p05-acceptance.json)。artifacts 和运行数据已排除版本控制，可通过测试重新生成。
+截图：[桌面包浏览](../../artifacts/packets-desktop.png)、[窄屏包浏览](../../artifacts/packets-mobile.png)；机器可读记录：[P0.5 验收 JSON](../../artifacts/p05-acceptance.json)。artifacts 和运行数据已排除版本控制，可通过测试重新生成。
 
 后续 P1 的远程采集、多节点、阈值规则与告警仍按原工作表推进；登录和应用层聚合统计范围保留为待确认事项。

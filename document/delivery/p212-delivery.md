@@ -1,6 +1,6 @@
 # P2.1.2 交付与验收
 
-交付日期为 2026-12-12（北京时间）。Panel 和 Agent 版本 0.6.2，SQLite schema v8。 [下一轮工作表](next-iteration-workplan.md)
+交付日期为 2026-12-12（北京时间）。Panel 和 Agent 版本 0.6.2，SQLite schema v8。 [下一轮工作表](../plans/next-iteration-workplan.md)
 
 ## 实现
 
@@ -14,7 +14,7 @@
 | 实时工作区 | 每两秒检查任务版本，仅在变化时更新分析结果。自动刷新保留交互和分页。固定历史窗口可手动查询。现有 SVG 曲线沿用真实时间轴与缺口规则，Tooltip 按时间桶保持定位。 |
 | Linux 网卡 | 使用 `ip -j link show up` 和 dumpcap 枚举结果的交集，再应用白名单。保留启用的回环、虚拟网卡和无 IP 的普通接口。Debian/Ubuntu 安装器包含 `iproute2`。 |
 
-分段性能使用单调时钟，内存保留最近 128 条分段样本。接收覆盖登记和移动闭合文件，排队从提交任务至 Worker 开始。解码扣除暂存写入时间，容量检查合计事务前检查和事务内校验。写锁等待测量 `BEGIN IMMEDIATE`，入库覆盖流和包索引发布，聚合覆盖协议分布、统计和告警，提交单独计时。后台压缩、截断与维护单独采样。 [接口字段](network-traffic-backend-api.md)
+分段性能使用单调时钟，内存保留最近 128 条分段样本。接收覆盖登记和移动闭合文件，排队从提交任务至 Worker 开始。解码扣除暂存写入时间，容量检查合计事务前检查和事务内校验。写锁等待测量 `BEGIN IMMEDIATE`，入库覆盖流和包索引发布，聚合覆盖协议分布、统计和告警，提交单独计时。后台压缩、截断与维护单独采样。 [接口字段](../api/network-traffic-backend-api.md)
 
 ## 性能基准
 
@@ -44,7 +44,7 @@
 
 CPU 和磁盘 I/O 统计来自基准 Python 进程，解析墙钟包含子进程 TShark。磁盘实际读取受系统页缓存影响。常规维护样本避开一次性的启动目录对账，压测结果对应当前 VPS 和样本。
 
-复测可对两个源码树分别设置 `PYTHONPATH`，用相同 Python 运行 `scripts/benchmarks/benchmark-monitor.py document/testdata/tcp-baseline.pcapng`。实测 JSON 位于 `artifacts/p212-benchmark-hk.json` 和 `artifacts/p212-benchmark-jp.json`。 [基准脚本](../scripts/benchmarks/benchmark-monitor.py)
+复测可对两个源码树分别设置 `PYTHONPATH`，用相同 Python 运行 `scripts/benchmarks/benchmark-monitor.py document/testdata/tcp-baseline.pcapng`。实测 JSON 位于 `artifacts/p212-benchmark-hk.json` 和 `artifacts/p212-benchmark-jp.json`。 [基准脚本](../../scripts/benchmarks/benchmark-monitor.py)
 
 ## 实机验收
 
@@ -63,7 +63,7 @@ CPU 和磁盘 I/O 统计来自基准 Python 进程，解析墙钟包含子进程
 
 ## 发行
 
-升级顺序为 Panel、Agent。Panel 构建前端并生成发行文件后，节点管理使用页面生成的更新命令。Agent 原地升级使用既有安装器备份数据库，然后启动并迁移至 v8。 [WSS 安装与运维](p211-installation.md)
+升级顺序为 Panel、Agent。Panel 构建前端并生成发行文件后，节点管理使用页面生成的更新命令。Agent 原地升级使用既有安装器备份数据库，然后启动并迁移至 v8。 [WSS 安装与运维](../guides/p211-installation.md)
 
 安装包位于 `artifacts/releases/monitor-agent-0.6.2.tar.gz`，构建命令为 `python scripts/legacy/build-agent-release.py`。
 

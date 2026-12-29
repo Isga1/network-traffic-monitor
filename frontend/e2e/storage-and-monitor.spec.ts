@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-test("P2.1 存储策略保存、有界校验与窄屏布局", async ({ page }) => {
+test("存储策略保存、有界校验与窄屏布局", async ({ page }) => {
   const original = await (await page.request.get("/api/v1/storage")).json();
   try {
     await page.goto("/admin/analysis");
@@ -54,7 +54,7 @@ test("P2.1 存储策略保存、有界校验与窄屏布局", async ({ page }) =
   }
 });
 
-test("P2.1 实时累计、暂停恢复及节点切换隔离", async ({ page }) => {
+test("实时累计、暂停恢复及节点切换隔离", async ({ page }) => {
   const a = "a0000000-0000-4000-8000-000000000001",
     b = "b0000000-0000-4000-8000-000000000002";
   const jobId = "c0000000-0000-4000-8000-000000000003";
@@ -250,7 +250,7 @@ test("P2.1 实时累计、暂停恢复及节点切换隔离", async ({ page }) =
   ).toBe(true);
 });
 
-test("P2.1.1 一键安装命令可生成和隐藏", async ({ page }) => {
+test("一键安装命令可生成和隐藏", async ({ page }) => {
   await page.goto("/admin/analysis");
   await page.getByRole("button", { name: "节点管理", exact: true }).click();
   await page.getByLabel("安装节点名称", { exact: true }).fill("浏览器安装验收");

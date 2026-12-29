@@ -1,16 +1,16 @@
 # P2.4 单文件交付与运维
 
-> 本文保留 0.9.1 的发布记录。当前 OneFile 下载、安装和管理入口见[OneFile 发布与原生安装](onefile-installation.md)。
+> 本文保留 0.9.1 的发布记录。当前 OneFile 下载、安装和管理入口见[OneFile 发布与原生安装](../guides/onefile-installation.md)。
 
-本文保留 0.9.0 候选版本的原始验收记录。已发布 [v0.9.1](https://github.com/Isga1/network-traffic-monitor/releases/tag/v0.9.1)，使用新版时请查阅[容量修复和对应构建](p241-capacity.md)。私有仓库下请使用已授权下载的文件和本地安装参数，公开下载命令需等仓库开放。
+本文保留 0.9.0 候选版本的原始验收记录。已发布 [v0.9.1](https://github.com/Isga1/network-traffic-monitor/releases/tag/v0.9.1)，使用新版时请查阅[容量修复和对应构建](../performance/p241-capacity.md)。私有仓库下请使用已授权下载的文件和本地安装参数，公开下载命令需等仓库开放。
 
 ## 选择安装方式
 
 | 方式 | 使用场景 | 准备工作 |
 | --- | --- | --- |
 | Linux 单文件 | Ubuntu、Debian 的 amd64 或 arm64 系统 | systemd、Bash、curl、CA 证书、util-linux、可执行的临时目录 |
-| Docker Panel | 已有 Docker 卷或希望容器部署 | 使用 [Compose 说明](../README.md#docker) 初始化密码并挂载 /app/data |
-| 原有源码包 | OpenRC、musl、旧版应用和其他尚未回归的平台 | 沿用 [P2.3](p23-delivery.md) 与[系统兼容记录](p23-platforms.md) |
+| Docker Panel | 已有 Docker 卷或希望容器部署 | 使用 [Compose 说明](../../README.md#docker) 初始化密码并挂载 /app/data |
+| 原有源码包 | OpenRC、musl、旧版应用和其他尚未回归的平台 | 沿用 [P2.3](p23-delivery.md) 与[系统兼容记录](../guides/p23-platforms.md) |
 
 OneFile 内含解释器和应用依赖，目标机无需安装 Python、pip、Node.js 或创建 venv。Panel 内嵌 Web 和两种架构的 Agent。单文件不含 Wireshark 系统工具。Panel 可拒绝安装 TShark，节点管理和远程分析仍可用。Agent 必须通过 TShark、dumpcap、ip、setcap 和实际采集权限检查。
 
@@ -30,7 +30,7 @@ file=monitor-panel-linux-$arch
 sudo bash install-panel.sh --package "$file" --sha256 "$(cut -d' ' -f1 "$file.sha256")"
 ```
 
-若只传一个文件到 Panel 主机，可使用[0.9.1 后续构建的离线包](p241-capacity.md#试装与局限)。下表仅记录旧版 0.9.0 的两个离线 tar 包。先在空目录解包，再运行上面的校验和安装命令。每个包内包含 Panel、安装脚本与校验文件，Agent 的两种架构已嵌入 Panel。离线仅指应用分发，安装系统依赖仍需可用的软件源。
+若只传一个文件到 Panel 主机，可使用[0.9.1 后续构建的离线包](../performance/p241-capacity.md#试装与局限)。下表仅记录旧版 0.9.0 的两个离线 tar 包。先在空目录解包，再运行上面的校验和安装命令。每个包内包含 Panel、安装脚本与校验文件，Agent 的两种架构已嵌入 Panel。离线仅指应用分发，安装系统依赖仍需可用的软件源。
 
 | 工作区离线文件 | SHA-256 |
 | --- | --- |

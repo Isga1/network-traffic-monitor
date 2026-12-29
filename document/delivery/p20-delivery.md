@@ -1,6 +1,6 @@
 # P2.0 交付与验收记录
 
-验收日期：**2026-12-10**。版本：**0.4.0**。依据 [下一轮工作表](next-iteration-workplan.md)，本次完成顺序中的 **P2.0：完善现有功能**。
+验收日期：**2026-12-10**。版本：**0.4.0**。依据 [下一轮工作表](../plans/next-iteration-workplan.md)，本次完成顺序中的 **P2.0：完善现有功能**。
 
 开工 UI 方案已由用户确认，并补充要求支持饼图和柱状图：列表／协议树／Hex 可拖动调整大小；互斥分类按 DNS → HTTP → QUIC → TLS → TCP → UDP → ICMP → ARP → 其他／未知；默认 Top 10，可切换包数／原始帧字节数；导出 PNG 和 CSV。
 
@@ -55,7 +55,7 @@
 | 第 1 包 | 1,115.98 ms | 6（每次查询对 2 次） |
 | 第 100,000 包 | 37,924.89 ms | 6（每次查询对 2 次） |
 
-性能记录：[JSON](../artifacts/p20-packet-benchmark.json)。本次没有宣称解决大文件尾部查询延迟。
+性能记录：[JSON](../../artifacts/p20-packet-benchmark.json)。本次没有宣称解决大文件尾部查询延迟。
 
 ## 验证结果
 
@@ -92,8 +92,8 @@ schema v4 增加 `capture_removals` 与 `capture_insights`，采集任务增加 
 
 ## 运行与交付边界
 
-面板运行于 **http://127.0.0.1:8765**，接口文档为 `/docs`。两个独立本机 Agent 分别为 8766、8767，沿用各自令牌与数据目录，均已在线。可从“历史批次”清理数据，从“数据包浏览”定位字节，从“协议分布与 Top N”查看图表与导出。启动命令及配置见[项目说明](../README.md)。
+面板运行于 **http://127.0.0.1:8765**，接口文档为 `/docs`。两个独立本机 Agent 分别为 8766、8767，沿用各自令牌与数据目录，均已在线。可从“历史批次”清理数据，从“数据包浏览”定位字节，从“协议分布与 Top N”查看图表与导出。启动命令及配置见[项目说明](../../README.md)。
 
 本次未进入 P2.1 的持续监控、轮转、分层存储、磁盘水位和 Linux 安装器，也未进入 P2.2 的新增检测、面板认证和日志关联。本机双 Agent 完成采集及查询验收；跨主机 HTTPS、干净 Linux 主机安装与容器运行不在本次已验收结论中。
 
-机器记录：[P2.0 验收 JSON](../artifacts/p20-acceptance.json)。截图：[双向定位](../artifacts/p20-byte-mapping.png)、[桌面工作区](../artifacts/p20-workspace-desktop.png)、[窄屏末页](../artifacts/p20-workspace-mobile.png)、[饼图](../artifacts/p20-insights-pie.png)、[柱状图](../artifacts/p20-insights-bar.png)、[窄屏图表](../artifacts/p20-insights-mobile.png)、[节点清理确认](../artifacts/p20-node-removal-dialog.png)。运行数据与 `artifacts/` 已排除版本控制；本机 Agent 配置含令牌，不作为公开附件。
+机器记录：[P2.0 验收 JSON](../../artifacts/p20-acceptance.json)。截图：[双向定位](../../artifacts/p20-byte-mapping.png)、[桌面工作区](../../artifacts/p20-workspace-desktop.png)、[窄屏末页](../../artifacts/p20-workspace-mobile.png)、[饼图](../../artifacts/p20-insights-pie.png)、[柱状图](../../artifacts/p20-insights-bar.png)、[窄屏图表](../../artifacts/p20-insights-mobile.png)、[节点清理确认](../../artifacts/p20-node-removal-dialog.png)。运行数据与 `artifacts/` 已排除版本控制；本机 Agent 配置含令牌，不作为公开附件。

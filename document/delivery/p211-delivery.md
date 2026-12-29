@@ -1,6 +1,6 @@
 # P2.1.1 交付与验收
 
-交付日期：2026-12-11（北京时间）。前后端 0.6.0，SQLite v6。依据 [下一轮工作表](next-iteration-workplan.md) 的新增 P2.1.1；不扩展扫描检测、RAG 或通知渠道。
+交付日期：2026-12-11（北京时间）。前后端 0.6.0，SQLite v6。依据 [下一轮工作表](../plans/next-iteration-workplan.md) 的新增 P2.1.1；不扩展扫描检测、RAG 或通知渠道。
 
 ## 交付结果
 
@@ -16,7 +16,7 @@
 | 一键安装 | 版本化公开下载、脚本与包校验、一次性注册兑换、低权限账户、systemd、上线/版本反馈；页面提供更新与卸载命令 |
 | 自动恢复 | 每个任务分别配置重启恢复、压力恢复；连续两次安全水位检查后恢复并退避，手动暂停或停止保持停止，缺口不补零 |
 
-实现入口：[workspace.py](../backend/analysis/workspace.py)、[link.py](../backend/nodes/link.py)、[agent_daemon.py](../backend/agent_daemon.py)、[panel.py](../backend/auth/panel.py)、[releases.py](../backend/nodes/releases.py)。操作说明见 [安装与运维](p211-installation.md)，接口见 [API 文档](network-traffic-backend-api.md)。
+实现入口：[workspace.py](../../backend/analysis/workspace.py)、[link.py](../../backend/nodes/link.py)、[agent_daemon.py](../../backend/agent_daemon.py)、[panel.py](../../backend/auth/panel.py)、[releases.py](../../backend/nodes/releases.py)。操作说明见 [安装与运维](../guides/p211-installation.md)，接口见 [API 文档](../api/network-traffic-backend-api.md)。
 
 ## 实机验收
 

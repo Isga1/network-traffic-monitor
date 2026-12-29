@@ -1,6 +1,6 @@
 # 三期 P1 交付与验收记录
 
-验收日期：2026-12-09。版本：**0.3.0**。范围依据[开发工作表](network-traffic-workplan.md)和[接口设计](network-traffic-backend-api.md)：远程采集、多节点查询、基础流量阈值告警，并复用二期包级查询。
+验收日期：2026-12-09。版本：**0.3.0**。范围依据[开发工作表](../plans/network-traffic-workplan.md)和[接口设计](../api/network-traffic-backend-api.md)：远程采集、多节点查询、基础流量阈值告警，并复用二期包级查询。
 
 用户已确认本期采用 **Web/API 管理基础流量阈值**：每秒包数、每秒字节数及包方向筛选，规则持久化。应用层请求聚合、邮件及 webhook 留待后续扩展。
 
@@ -79,7 +79,7 @@
 | GET | `/captures/{capture_id}/alerts` | 分页查询告警快照 |
 | POST | `/captures/{capture_id}/alerts/evaluate` | 按当前启用规则评估历史秒桶 |
 
-启动、环境变量和 HTTPS 配置详见[项目说明](../README.md)。面板脚本为 `scripts/dev/start.ps1`；Agent 脚本为 `scripts/dev/start-agent.ps1`，须先配置独立 `AGENT_TOKEN`。每个数据目录运行一个服务进程，Uvicorn 使用 `--workers 1`。
+启动、环境变量和 HTTPS 配置详见[项目说明](../../README.md)。面板脚本为 `scripts/dev/start.ps1`；Agent 脚本为 `scripts/dev/start-agent.ps1`，须先配置独立 `AGENT_TOKEN`。每个数据目录运行一个服务进程，Uvicorn 使用 `--workers 1`。
 
 在面板“节点管理”选择在线节点并采集，完成后自动打开对应来源的结果。通过“数据来源”切换节点；“告警规则”管理当前来源的规则，“阈值告警”查询快照或评估历史批次。节点连接失败后，可保留任务 ID 查询状态，或使用原请求重试启动。
 
@@ -90,4 +90,4 @@
 - 应用层请求聚合、邮件/webhook、中心跨节点告警汇总与只能主动连出的 Agent 通道不在本期确认范围。面板登录方案仍待选定；当前面板默认绑定本机，Agent 使用独立令牌。
 - Web/API 为本期操作入口，终端可调用 API；独立 CLI 命令套件未纳入本期交付。
 
-机器记录：[P1 验收 JSON](../artifacts/p1-acceptance.json)。截图：[节点管理](../artifacts/p1-nodes-desktop.png)、[桌面告警](../artifacts/p1-alerts-desktop.png)、[窄屏告警](../artifacts/p1-alerts-mobile.png)、[真实采集包浏览](../artifacts/p1-live-packets.png)。`artifacts/` 和运行数据已排除版本控制，其中本机 Agent 配置含运行令牌，不应作为交付附件公开。
+机器记录：[P1 验收 JSON](../../artifacts/p1-acceptance.json)。截图：[节点管理](../../artifacts/p1-nodes-desktop.png)、[桌面告警](../../artifacts/p1-alerts-desktop.png)、[窄屏告警](../../artifacts/p1-alerts-mobile.png)、[真实采集包浏览](../../artifacts/p1-live-packets.png)。`artifacts/` 和运行数据已排除版本控制，其中本机 Agent 配置含运行令牌，不应作为交付附件公开。

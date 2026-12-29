@@ -1,6 +1,6 @@
 # 0.8.1 候选版多系统部署
 
-[安装、升级、备份与回滚](p23-delivery.md)的角色参数、目录和数据保留约定不变。下载时选择同一版本的 install.sh、软件包和校验清单，核对可信 SHA-256。原生安装需要 root 权限和在线系统仓库、PyPI 访问。旧版 0.8.0 的安装器没有这些新路径。仅凭架构检查通过不能推断系统已通过验收。
+[安装、升级、备份与回滚](../delivery/p23-delivery.md)的角色参数、目录和数据保留约定不变。下载时选择同一版本的 install.sh、软件包和校验清单，核对可信 SHA-256。原生安装需要 root 权限和在线系统仓库、PyPI 访问。旧版 0.8.0 的安装器没有这些新路径。仅凭架构检查通过不能推断系统已通过验收。
 
 ## 安装准备
 
@@ -9,7 +9,7 @@
 - RPM 发行版需要 wireshark-cli、iproute、libcap 等包，安装器自动安装。旧 SQLite 缺少 RETURNING 和 MATERIALIZED 时，在临时目录下载 [SQLite 3.55.0 官方源码](https://www.sqlite.org/2026/sqlite-amalgamation-3550000.zip)，按固定 SHA3-256 校验并用 GCC 编译到该版本的虚拟环境。需要能访问 www.sqlite.org，校验失败即中止。首次安装和保留数据后重装会增加编译时间。宿主机 SQLite 不变。
 - EL9 和 Alibaba Cloud Linux 3 会给服务设置 MONITOR_STREAM_ZSTD=1。原始文件变为 .zst 后，应用通过管道向 TShark 提供流式解压数据。原文件、配额和文件租约沿用原有逻辑。针对 1,379 帧样本验证完整分析、单帧回源、协议树和字节。若系统 TShark 太旧，不建议绕开安装器直接启动。
 - Alpine 使用 musl 和 OpenRC。需要启用与系统版本一致的 main 和 community 仓库，先执行 `apk add --no-cache bash curl ca-certificates tar`，以 root 运行 Bash 安装入口。安装器会安装 Python、virtualenv、捕获工具和编译依赖。默认镜像若缺少 sudo，请去掉示例中的 sudo。使用 `rc-service monitor-agent status` 和 `rc-service monitor-panel status` 查询服务。服务注册到 default 运行级别，启动器按键值读取受保护的配置，切换用户组和服务用户后才运行后端。OpenRC 没有复刻 systemd 的文件系统沙箱。
-- Agent 依靠 dumpcap 文件能力和 wireshark 组。Alibaba Cloud Linux 3 旧版 systemd-run 不接受部分瞬态属性，改用 /run 下的一次性服务执行等价探测。仅在检测到强制 NoNewPrivs 且服务采集因权限失败时，候选单元按[既有兼容规则](p23-delivery.md)移除三项限制并复测。未要求关闭 SELinux 或 AppArmor。
+- Agent 依靠 dumpcap 文件能力和 wireshark 组。Alibaba Cloud Linux 3 旧版 systemd-run 不接受部分瞬态属性，改用 /run 下的一次性服务执行等价探测。仅在检测到强制 NoNewPrivs 且服务采集因权限失败时，候选单元按[既有兼容规则](../delivery/p23-delivery.md)移除三项限制并复测。未要求关闭 SELinux 或 AppArmor。
 
 ## 测试方法
 
