@@ -15,7 +15,7 @@ from .local_addresses import capture_local_addresses
 from ..packets.index import PacketStage
 from ..core.pcap import interface_statistics
 from ..storage.sqlite_writer import busy
-from ..storage.storage import protect_alerts, publish_rollups
+from ..storage.publication import protect_alerts, publish_rollups
 from ..storage.capacity import CalibrationRequired, MetadataPressure, active_page_bytes, confirm_publication, ledger_bytes, metadata_write
 
 logger = logging.getLogger(__name__)

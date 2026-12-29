@@ -5,6 +5,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from .compact import VERSION as COMPACT_VERSION
+from .publication import publish_rollups
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS captures (
@@ -592,8 +593,6 @@ class Database:
                 "CREATE INDEX IF NOT EXISTS captures_monitor_time ON captures(monitor_id,start_time,end_time)"
             )
             if version < 5:
-                from .storage import publish_rollups
-
                 for row in connection.execute(
                     "SELECT id FROM captures WHERE status='completed'"
                 ).fetchall():

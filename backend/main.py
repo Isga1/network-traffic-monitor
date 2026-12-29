@@ -35,7 +35,8 @@ from .ingest.service import ImportService, recover_orphan_files
 from .storage.removal import CaptureReadLease, create_removal_router, recover_removals
 from .exports import create_export_router
 from .packets.insights import create_insights_router
-from .storage.storage import StorageManager, create_storage_router
+from .storage.api import create_storage_router
+from .storage.storage import StorageManager
 from .monitor.monitor import MonitorService, create_monitor_router
 from .nodes.enrollment import create_enrollment_router
 from .auth.panel import PanelAuthorization, create_auth_router, initialize_admin

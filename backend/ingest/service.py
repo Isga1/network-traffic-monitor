@@ -13,6 +13,7 @@ from ..packets.index import PacketStage
 from .alerts import evaluate_capture
 from ..packets.insights import save_insights, ensure_saved_insights
 from ..storage.compact import delete_packets
+from ..storage.publication import protect_alerts, publish_rollups
 from ..storage.sqlite_writer import busy
 from ..detection.features import for_capture, store_features
 from ..storage.capacity import CalibrationRequired, MetadataPressure, confirm_publication, metadata_write
@@ -147,7 +148,6 @@ class ImportService:
         from ..monitor.monitor import publish_segment
         from ..detection.api import protect_new_capture
         from ..core.pcap import interface_statistics
-        from ..storage.storage import protect_alerts, publish_rollups
 
         storage = getattr(self.database, "storage", None)
         detector = getattr(self.database, "detector", None)

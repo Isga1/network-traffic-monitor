@@ -6,7 +6,7 @@ from uuid import uuid4
 from ..ingest.alerts import evaluate_capture
 from ..core.analyzer import AnalysisError, analyze_capture
 from ..detection.features import for_capture, store_features
-from ..storage.storage import publish_rollups
+from ..storage.publication import publish_rollups
 
 MAX_KEYS = 48
 MAX_SAMPLES = 2048

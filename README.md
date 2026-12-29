@@ -342,7 +342,11 @@ backend/monitor/                     实时采集与持续监控子系统
   adaptive_capture.py, counters.py  自适应分段策略与网卡计数器
 backend/storage/                     持久化子系统
   db.py, sqlite_writer.py           SQLite 表结构与单写者连接
-  storage.py, capacity.py           分层留存、容量核算与写入预算
+  storage.py, policy.py, api.py     存储管理器、配额策略与管理接口
+  assets.py, publication.py         原包转换与回收、流量汇总与告警保护
+  capacity.py, metadata.py          SQLite 容量核算、元数据写入预算与水位
+  status.py                         容量快照与存储状态
+  maintenance.py, retention.py      维护任务、元数据清理与分层留存
   compact.py, removal.py            紧凑格式、删除意图与清理
 backend/detection/                   异常检测子系统
   api.py, engine.py                 规则接口、后台评估与事件记录
