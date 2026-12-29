@@ -55,7 +55,7 @@ jobs:
         run: |
           previous=()
           if [[ "${{ matrix.os }}" == ubuntu-24.04 ]]; then previous=("$PWD/previous/dist"); fi
-          sudo bash scripts/verify-native.sh --disposable-host "$PWD/dist" "${previous[@]}"
+          sudo bash scripts/verify/verify-native.sh --disposable-host "$PWD/dist" "${previous[@]}"
       - name: Report service state on error
         if: failure()
         run: |

@@ -5,7 +5,7 @@ param(
     [string[]]$Interfaces = @()
 )
 $ErrorActionPreference = 'Stop'
-$projectRoot = Split-Path -Parent $PSScriptRoot
+$projectRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 Set-Location -LiteralPath $projectRoot
 if (-not $env:AGENT_TOKEN -or $env:AGENT_TOKEN.Length -lt 24) { throw 'Set an independent AGENT_TOKEN (at least 24 characters) before starting the Agent.' }
 $pythonPath = Join-Path $projectRoot '.venv/Scripts/python.exe'

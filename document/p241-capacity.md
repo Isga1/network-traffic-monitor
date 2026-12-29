@@ -14,7 +14,7 @@
 - 基准未知时，受 SQLite 授权器隔离的 L2 批次将修订增量和活跃页净变化写入单行 `storage_l2_deltas`。入库、回收、增量同事务提交或回滚。热路径沿用原有已校准账本。
 - 比较扫描开始与回写时的结构版本，以及总修订号减去已计量修订数的差。两者都一致才将两个时点的净变化差加到快照值。外部提交、未计量修改、结构调整和无法精确归因的跨锁字节页等情况不采信追赶结果。
 - 基准未确定时继续执行整库上界和事务内硬配额校验。不能证明安全时仍拒绝发布。未放宽原包配额、磁盘水位、文件租约或请求超时。
-- 新版 `scripts/compact-packets.py` 在独立的 DELETE 日志模式副本上记录一次性迁移凭据。首次打开检查文件头变更计数、日志模式、结构版本、外部提交和账本。迁移后额外执行过 REINDEX 的副本会回退到冷校准。WAL 副本或旧工具生成的文件也走正常校准。普通重启不信任停机前的配额值。保留 v14 与 v15，不自动转换逐包表。
+- 新版 `scripts/benchmarks/compact-packets.py` 在独立的 DELETE 日志模式副本上记录一次性迁移凭据。首次打开检查文件头变更计数、日志模式、结构版本、外部提交和账本。迁移后额外执行过 REINDEX 的副本会回退到冷校准。WAL 副本或旧工具生成的文件也走正常校准。普通重启不信任停机前的配额值。保留 v14 与 v15，不自动转换逐包表。
 
 ## 查看结果
 
@@ -42,10 +42,10 @@
 状态调用计时不含 HTTP 和远程 RPC。样本量较小，主要结论为扫描次数和最终一致性。不同版本使用相同生成规则。新版本最终页面 L2 与账本一致，L3 与独立复算一致。
 
 ```bash
-python scripts/benchmark-capacity-cold.py --repo /path/to/0.9.0 --baseline
-python scripts/benchmark-capacity-cold.py
-python scripts/benchmark-capacity.py --period 2 --rate 50 --seconds 75 --refresh-seconds 0 --output artifacts/p241-pressure.json
-python scripts/benchmark-capacity.py --period 4 --rate 50 --seconds 320 --refresh-seconds 0 --output artifacts/p241-leased.json
+python scripts/benchmarks/benchmark-capacity-cold.py --repo /path/to/0.9.0 --baseline
+python scripts/benchmarks/benchmark-capacity-cold.py
+python scripts/benchmarks/benchmark-capacity.py --period 2 --rate 50 --seconds 75 --refresh-seconds 0 --output artifacts/p241-pressure.json
+python scripts/benchmarks/benchmark-capacity.py --period 4 --rate 50 --seconds 320 --refresh-seconds 0 --output artifacts/p241-leased.json
 ```
 
 压力测试需已授权的本机回环采集环境和空闲的输出文件名。Windows 的默认 SQLite 若缺少 dbstat，可向以上命令追加 `--sqlite-dll` 和已验证的 DLL 路径。压力脚本在私有数据库中预填 L2 至配额，整库活跃页面超过该配额，同时持有历史读快照、查询历史、回收、持续发送自有 UDP 报文并调用本机 TestClient 的 /storage。请求 P95 按升序最近秩计算，含本地接口处理，不含网络和 Agent RPC。
@@ -147,6 +147,6 @@ python scripts/benchmark-capacity.py --period 4 --rate 50 --seconds 320 --refres
 | 采集容量检查最大值 | 118.111 ms | 87.721 ms |
 | 最终账本与独立 dbstat（字节） | 359,600,128 | 130,408,448 |
 
-两组均无队列暂停、覆盖缺口、失败段、原包文件缺失、漏序号、重复序号或超额观测。原始文件为 `artifacts/p241-review-v14.json`、`artifacts/p241-review-v15.json` 及对应 JSONL 时序。运行前后通过 `scripts/benchmark-capacity.py` 核对报告分段、原包和 L2。复现参数分别为 `--seed-batches 120 --seed-packets 10000 --period 4 --rate 75 --refresh-seconds 0 --seconds 320`，以及同参数加 `--compact-seed` 并设 `--seconds 180`。独立回归测试覆盖真实租约阻塞、写锁超时、80% 以上的恢复目标、队列压力恢复、单层清理、取消、重复提交和中断留痕。浏览器覆盖从预览到确认和恢复任务查询。
+两组均无队列暂停、覆盖缺口、失败段、原包文件缺失、漏序号、重复序号或超额观测。原始文件为 `artifacts/p241-review-v14.json`、`artifacts/p241-review-v15.json` 及对应 JSONL 时序。运行前后通过 `scripts/benchmarks/benchmark-capacity.py` 核对报告分段、原包和 L2。复现参数分别为 `--seed-batches 120 --seed-packets 10000 --period 4 --rate 75 --refresh-seconds 0 --seconds 320`，以及同参数加 `--compact-seed` 并设 `--seconds 180`。独立回归测试覆盖真实租约阻塞、写锁超时、80% 以上的恢复目标、队列压力恢复、单层清理、取消、重复提交和中断留痕。浏览器覆盖从预览到确认和恢复任务查询。
 
 此次大库结果来自本机 SSD 与回环采集，HK、JP 的低 IOPS、低内存及真实历史并发下数小时对照仍待验收。已扩充基准输出供该轮实测记录 WAL、空闲页、进程读写、磁盘计数、分项容量、写锁耗时和逐包序号审计。本次未变更实际节点。

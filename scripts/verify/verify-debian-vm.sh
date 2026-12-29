@@ -18,8 +18,8 @@ cleanup() {
   rm -rf -- "$work"
 }
 trap cleanup EXIT
-files=(dist scripts/verify-native.sh scripts/verify-upgrade.py)
-if [[ ${2:-} == --binary ]]; then files+=(VERSION agents scripts/install.sh scripts/update.sh scripts/lib scripts/monitorctl scripts/verify-binary.sh); fi
+files=(dist scripts/verify/verify-native.sh scripts/verify/verify-upgrade.py)
+if [[ ${2:-} == --binary ]]; then files+=(VERSION agents scripts/install.sh scripts/update.sh scripts/lib scripts/monitorctl scripts/verify/verify-binary.sh); fi
 tar -czf "$work/test.tar.gz" "${files[@]}"
 cd "$work"
 image="debian-$1-genericcloud-amd64.qcow2"
@@ -64,9 +64,9 @@ done
 guest "cloud-init status --wait && . /etc/os-release && test \"\$VERSION_ID\" = '$1' && uname -m && df -h /"
 guest 'tar xzf -' < test.tar.gz
 if [[ ${2:-} == --binary ]]; then
-  guest 'sudo bash scripts/verify-binary.sh --disposable-host --guest-reboot'
+  guest 'sudo bash scripts/verify/verify-binary.sh --disposable-host --guest-reboot'
 else
-  guest 'sudo bash scripts/verify-native.sh --disposable-host "$PWD/dist" "" --guest-reboot'
+  guest 'sudo bash scripts/verify/verify-native.sh --disposable-host "$PWD/dist" "" --guest-reboot'
 fi
 before=$(guest 'cat /proc/sys/kernel/random/boot_id')
 # Only reboot the ephemeral guest authenticated by the generated host key.
@@ -96,12 +96,12 @@ proxy=$!
 trap 'kill "$proxy" 2>/dev/null || true' EXIT
 for _ in {1..30}; do
   kill -0 "$proxy"
-  if python3 scripts/verify-upgrade.py "$work" verify 2>"$work/query.err"; then break; fi
+  if python3 scripts/verify/verify-upgrade.py "$work" verify 2>"$work/query.err"; then break; fi
   sleep 2
 done
-python3 scripts/verify-upgrade.py "$work" verify
-python3 scripts/verify-upgrade.py "$work" verify candidate
-python3 scripts/verify-upgrade.py "$work" capture
+python3 scripts/verify/verify-upgrade.py "$work" verify
+python3 scripts/verify/verify-upgrade.py "$work" verify candidate
+python3 scripts/verify/verify-upgrade.py "$work" capture
 if command -v monitorctl >/dev/null; then
   curl -g -fsS --noproxy '*' 'http://[::1]:8765/api/v1/auth/status'
 fi

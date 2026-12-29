@@ -3,12 +3,13 @@ from pathlib import Path
 import pytest
 
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
+DEPLOY = SCRIPTS / "deploy"
 
 
 @pytest.mark.parametrize("role", ["agent", "panel"])
 def test_native_service_paths(role):
     name = "monitor-" + role
-    unit = (SCRIPTS / f"{name}.service").read_text()
+    unit = (DEPLOY / f"{name}.service").read_text()
     assert f"User={name}\n" in unit
     assert f"WorkingDirectory=/opt/{name}/current\n" in unit
     assert f"EnvironmentFile=/etc/{name}/{role}.env\n" in unit
@@ -22,12 +23,12 @@ def test_native_service_paths(role):
     else:
         assert "CAP_NET" not in unit
         assert "--host 127.0.0.1" in unit
-        assert "PANEL_ADMIN_PASSWORD_FILE=/etc/monitor-panel/credentials/" in (SCRIPTS / "panel.env.example").read_text()
+        assert "PANEL_ADMIN_PASSWORD_FILE=/etc/monitor-panel/credentials/" in (DEPLOY / "panel.env.example").read_text()
 
 
 import os
 import sqlite3
-from scripts.deployment import Deployment
+from scripts.deploy.deployment import Deployment
 
 
 @pytest.fixture
@@ -94,7 +95,7 @@ def test_upgrade_transaction(installed, tmp_path, monkeypatch, failure, openrc):
     assert not d.pending.exists()
     assert (d.config / "agent.env").read_text() == "original"
     assert (d.data / "capture").read_bytes() == b"original"
-    from scripts.deployment import checked_database
+    from scripts.deploy.deployment import checked_database
     assert checked_database(d.data / "monitor.sqlite3") == 14
 
 

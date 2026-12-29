@@ -44,7 +44,7 @@
 
 CPU 和磁盘 I/O 统计来自基准 Python 进程，解析墙钟包含子进程 TShark。磁盘实际读取受系统页缓存影响。常规维护样本避开一次性的启动目录对账，压测结果对应当前 VPS 和样本。
 
-复测可对两个源码树分别设置 `PYTHONPATH`，用相同 Python 运行 `scripts/benchmark-monitor.py document/testdata/tcp-baseline.pcapng`。实测 JSON 位于 `artifacts/p212-benchmark-hk.json` 和 `artifacts/p212-benchmark-jp.json`。 [基准脚本](../scripts/benchmark-monitor.py)
+复测可对两个源码树分别设置 `PYTHONPATH`，用相同 Python 运行 `scripts/benchmarks/benchmark-monitor.py document/testdata/tcp-baseline.pcapng`。实测 JSON 位于 `artifacts/p212-benchmark-hk.json` 和 `artifacts/p212-benchmark-jp.json`。 [基准脚本](../scripts/benchmarks/benchmark-monitor.py)
 
 ## 实机验收
 
@@ -65,7 +65,7 @@ CPU 和磁盘 I/O 统计来自基准 Python 进程，解析墙钟包含子进程
 
 升级顺序为 Panel、Agent。Panel 构建前端并生成发行文件后，节点管理使用页面生成的更新命令。Agent 原地升级使用既有安装器备份数据库，然后启动并迁移至 v8。 [WSS 安装与运维](p211-installation.md)
 
-安装包位于 `artifacts/releases/monitor-agent-0.6.2.tar.gz`，构建命令为 `python scripts/build-agent-release.py`。
+安装包位于 `artifacts/releases/monitor-agent-0.6.2.tar.gz`，构建命令为 `python scripts/legacy/build-agent-release.py`。
 
 发行包 SHA-256
 

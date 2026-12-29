@@ -34,4 +34,4 @@ jobs:
           cd dist
           sha256sum *.tar.gz *.sh > SHA256SUMS
       - name: Verify distribution with native CPU and service manager
-        run: bash scripts/verify-distro.sh "${{ matrix.distro }}"
+        run: bash scripts/verify/verify-distro.sh "${{ matrix.distro }}"

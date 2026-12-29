@@ -106,7 +106,7 @@ PY
 verify_connection
 python3 "$checker" "$W" capture
 if [[ ${4:-} == --onefile ]]; then
-  root=$(dirname "$(dirname "$checker")")
+  root=$(dirname "$(dirname "$(dirname "$checker")")")
   cd "$root"
   panel=dist/monitor-panel-linux-$ARCH
   agent=agents/monitor-agent-linux-$ARCH

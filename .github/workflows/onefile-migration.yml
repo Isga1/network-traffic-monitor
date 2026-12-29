@@ -55,4 +55,4 @@ jobs:
           cd legacy
           sha256sum *.tar.gz *.sh > SHA256SUMS
       - name: Verify cross-version migration and recovery
-        run: sudo bash scripts/verify-native.sh --disposable-host "$PWD/previous/legacy" "" --onefile
+        run: sudo bash scripts/verify/verify-native.sh --disposable-host "$PWD/previous/legacy" "" --onefile

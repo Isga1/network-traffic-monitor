@@ -10,7 +10,7 @@
 
 ## 容量对照
 
-两台节点 0.7.9 升级前静态备份，各顺序读一次，未操作运行库。用 `python scripts/sample-p229.py BACKUP > sample.gz`（二进制重定向）在备份所在主机脱敏。UUID、地址和 Info 替换，Info 保留 UTF-8 长度，原地址长度和 IP 分布可能变化。脚本记录脱敏前各文本字段实际字节。未提取原包、密钥和任务配置。在 Windows、SQLite 3.50.4 启用 dbstat 的环境用 `python scripts/benchmark-p229.py sample.gz result.json` 复放。原始结果位于忽略目录 artifacts/p229-{hk,jp}-bench.json。
+两台节点 0.7.9 升级前静态备份，各顺序读一次，未操作运行库。用 `python scripts/benchmarks/sample-p229.py BACKUP > sample.gz`（二进制重定向）在备份所在主机脱敏。UUID、地址和 Info 替换，Info 保留 UTF-8 长度，原地址长度和 IP 分布可能变化。脚本记录脱敏前各文本字段实际字节。未提取原包、密钥和任务配置。在 Windows、SQLite 3.50.4 启用 dbstat 的环境用 `python scripts/benchmarks/benchmark-p229.py sample.gz result.json` 复放。原始结果位于忽略目录 artifacts/p229-{hk,jp}-bench.json。
 
 HK 1,188,539 包，JP 932,893 包。两端显示地址与对应 IP 分别有 20,632 / 61,024 个不相等项，须保存覆盖值。Info 原始字节分别为 67,655,824 和 54,620,870（见原始字段表）。每组逐字段 IS 校验、主键与总行数核对，分段、最近 5 分钟、1 小时、24 小时的组合筛选和长度全局排序页比较结果哈希。按距最新分段末帧的时间选取分段。在线 API 另按纳秒筛选任意窗口。下表每格 HK / JP。
 
@@ -43,13 +43,13 @@ HK 1,188,539 包，JP 932,893 包。两端显示地址与对应 IP 分别有 20,
 
 缓存键包含批次、路径、文件身份、大小、修改和变更时间、截断层、snaplen、本地地址及索引状态。每次先取读租约再校验。L0 转为 L1 后重新解析，L1 的 original_captured_length 为 null，协议、Info 和跨包上下文可能改变。文件已删除、超限或资源忙时不返回缓存旧值。无浏览器持久缓存，不写常驻索引、不延长原包留存。客户端提供切回常驻结果入口。遇到超限请缩小选区，或使用原有原包导出功能留存原始文件。
 
-运行 `python scripts/benchmark-replay.py`，本地 tcp-baseline.pcapng 为 644,112 B、1,379 帧。首帧与末帧各 5 次，单独 frame.number 条件中位耗时 342 / 417 ms，增加 -c 后 318 / 322 ms。首次协议树 313 / 411 ms，首次字节 327 / 478 ms，命中现有 8 MiB、128 项 LRU 后树 1.79–4.21 ms，字节 0.05–0.16 ms。单包优先直读，反复翻页使用临时索引，测试中两个分段翻页仅解析两次。环境未发现 sharkd。未验证单进程同时输出完整树、字节和偏移的等价性，维持两种解剖输出。压缩文件按流读取，无常数时间随机访问假设。
+运行 `python scripts/benchmarks/benchmark-replay.py`，本地 tcp-baseline.pcapng 为 644,112 B、1,379 帧。首帧与末帧各 5 次，单独 frame.number 条件中位耗时 342 / 417 ms，增加 -c 后 318 / 322 ms。首次协议树 313 / 411 ms，首次字节 327 / 478 ms，命中现有 8 MiB、128 项 LRU 后树 1.79–4.21 ms，字节 0.05–0.16 ms。单包优先直读，反复翻页使用临时索引，测试中两个分段翻页仅解析两次。环境未发现 sharkd。未验证单进程同时输出完整树、字节和偏移的等价性，维持两种解剖输出。压缩文件按流读取，无常数时间随机访问假设。
 
 ## 实际紧凑格式和迁移审计
 
 实际 v15 采用单个有界字典、单调分配的分段键和 WITHOUT ROWID 复合主键。packet_keys 的 0 号行保存高水位，删除其他键不会使其回退。外部 UUID 及帧号不变，时间按整数秒和纳秒保存。协议、栈、传输、方向和 IP 按原文本编码。字典最多 min(16,384, L2 配额字节数整除 2,048) 项，单词最多 128 个 UTF-8 字节。未入字典的值保持文本，保留 NULL 与数字样式文本的区别。显示地址仅与 IP 完全相等时省去副本，其余保留。Info 全文、非 IP、无流记录、TCP 标志均保留。字典只增至上限，避免回收时反查全表。配额降低后旧字典仍计费，不再增加超限项。
 
-以 `python scripts/audit-p229.py sample.gz audit.json --steady` 复测。复放脱敏 flows 和 packets，其他业务表只建立结构和必要批次，非整库镜像。迁移逐行逐字段对比，并核对行数、外键、完整性及精确 L2 配额。以下 MiB 均按 1,048,576 B 折算。
+以 `python scripts/benchmarks/audit-p229.py sample.gz audit.json --steady` 复测。复放脱敏 flows 和 packets，其他业务表只建立结构和必要批次，非整库镜像。迁移逐行逐字段对比，并核对行数、外键、完整性及精确 L2 配额。以下 MiB 均按 1,048,576 B 折算。
 
 | 指标 | HK | JP |
 |---|---:|---:|
@@ -91,7 +91,7 @@ Windows GetProcessIoCounters 包含缓存命中等进程 I/O，无法用来计�
 
 1. 默认部署仍使用 schema 14，启动幂等增加留存索引。原先已被整体淘汰的 L2 没有可以追溯恢复的会话。0.7.9 的服务和安装目录保持原状。面板与 Agent 应成套验证，新面板在旧 Agent 未提供范围版本时隐藏回源入口。
 2. 紧凑格式仅主动离线使用。先复核 P2.2.8 C 在实际配额附近的稳态表现，停止写入，保留旧程序、配置、一致性数据库和同一时间点的 captures、资产与操作状态。用 SQLite backup 输出独立且无待合并 WAL 的文件。仅复制正在写入的主文件不可靠。
-3. 在隔离目录执行 `python scripts/compact-packets.py snapshot.bak candidate.sqlite`。需支持 dbstat 聚合和硬链接，目标不得存在。脚本拒绝直接读取默认在线主库名、带 WAL 的源以及空间不足的目标。空间预检为 4 倍源文件加 max(1 GiB, 文件系统容量的 15%)，另需检查备份、临时目录和资产的空间。脚本只在独立副本持排他事务，校验通过后发布新文件，不替换服务目录。转换失败保留备份。表中时间是含复制的总耗时，未单独计排他锁时长。
+3. 在隔离目录执行 `python scripts/benchmarks/compact-packets.py snapshot.bak candidate.sqlite`。需支持 dbstat 聚合和硬链接，目标不得存在。脚本拒绝直接读取默认在线主库名、带 WAL 的源以及空间不足的目标。空间预检为 4 倍源文件加 max(1 GiB, 文件系统容量的 15%)，另需检查备份、临时目录和资产的空间。脚本只在独立副本持排他事务，校验通过后发布新文件，不替换服务目录。转换失败保留备份。表中时间是含复制的总耗时，未单独计排他锁时长。
 4. 用对应原包在独立数据目录验证重启、分页、导出、协议树、配额、回收和监控稳定性，再决定是否切换。新库不能直接交给旧程序。回滚时停写，成套恢复旧程序与同一备份点的 v14 数据和原包，不能混入候选库的 WAL、SHM 或新资产清单。切换后的新增记录需预先另行保全，脚本不做双写与逆向合并。
 
 ## P2 取舍与验收边界
@@ -105,4 +105,4 @@ Windows GetProcessIoCounters 包含缓存命中等进程 I/O，无法用来计�
 - 2026-12-13 至 14 日，Windows 本地启用 dbstat 及 RUN_LIVE_CAPTURE_TESTS=1 的后端全量回归通过 167 项。含真实回环抓包、零流量轮转、暂停恢复和跨进程重启。此前使用系统自带无 dbstat 的 SQLite 也通过 162 项，未启用的 4 项实采测试在上述全量回归中已执行。
 - 全量回归后新增 v15 按时间和按文件大小轮转两项。与原格式两种轮转、迁移重启、字典边界一起复测，6 项通过。两种 v15 轮转均有逐包入库，queue_pauses 为 0，结束后精确账本与 dbstat 一致。首次按大小测试关停时账本尚无精确值，核查为建库后仍在用整库保守上界，主库活跃页 589,824 B、实际 L2 53,248 B。为单独验证增量记账，复测在采集前等待首次校准，结束后直接比较，未在断言前重新校准或改动服务行为。
 - 前端类型检查、生产构建及 13 项单元测试通过。本地 Panel 与两个回环 Agent 上的浏览器套件通过 40 项，含显式回源、切回常驻、时间带和游标交互。缺少本地地理数据库的 1 项条件跳过。构建仍提示 CaptureInsights 分块大于 500 kB。
-- 交付包 `artifacts/p229-release/monitor-agent-0.7.10.tar.gz` SHA-256 为 `bdbd20230b1c267a219f77647ca7f2969e4e9b77633583d75ef8e8a9dde039d0`。可执行 `python scripts/build-agent-release.py --output artifacts/p229-release` 复建。离线转换脚本保留在源码仓库，默认安装不会执行。
+- 交付包 `artifacts/p229-release/monitor-agent-0.7.10.tar.gz` SHA-256 为 `bdbd20230b1c267a219f77647ca7f2969e4e9b77633583d75ef8e8a9dde039d0`。可执行 `python scripts/legacy/build-agent-release.py --output artifacts/p229-release` 复建。离线转换脚本保留在源码仓库，默认安装不会执行。

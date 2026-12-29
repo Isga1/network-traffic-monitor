@@ -224,9 +224,9 @@ HK 最近任务在副本中有 109 条文本包含 queue_pressure 的 gap，计�
 
 ## 9. 复核、恢复与局限
 
-* 采样脚本 `scripts/diagnose-capacity.py` 在 Linux Agent 主机以 Python 3.14 运行。用 `--seconds 54 --output baseline.json.gz` 采集基线，`--job` 追加每秒队列、dumpcap 和文件锁，`--spy` 可指定 py-spy 绝对路径。原生展开不稳定时本次另取 py-spy 0.4.4 的 2 Hz 非阻塞栈，不读取局部变量。主机基线不做全量计数，不安装常驻监控，不运行 fio 或清缓存。
+* 采样脚本 `scripts/benchmarks/diagnose-capacity.py` 在 Linux Agent 主机以 Python 3.14 运行。用 `--seconds 54 --output baseline.json.gz` 采集基线，`--job` 追加每秒队列、dumpcap 和文件锁，`--spy` 可指定 py-spy 绝对路径。原生展开不稳定时本次另取 py-spy 0.4.4 的 2 Hz 非阻塞栈，不读取局部变量。主机基线不做全量计数，不安装常驻监控，不运行 fio 或清缓存。
 * `artifacts/p228-{hk,jp}-*.json.gz` 内窗口数据的 logs 保留 iostat -xz、vmstat、pidstat -d -t、pidstat -u -r -t 原文。samples 保留线程、状态、wchan、调用栈、pread 路径和偏移、磁盘、内存、文件大小等。HK 的 active 和 drain 为 5 Hz，drain2 为 2 Hz，系统字段为 1 Hz。重叠时间只用于关联。诊断本身会增加少量 CPU、内存和连接开销。
-* `*-profile.json.gz` 存放一致副本统计、事件、运行及分段时间。通过 `scripts/probe-capacity-copy.py /私有目录/copy.sqlite --source /opt/monitor-agent/current` 仅在已完成、静止且独立的备份上复现实验，输出见 `*-probe.json`。副本单次结果受缓存和同时运行的服务影响，不是磁盘基准或接口 SLA。
-* `*-initial.json`、`*-original-api.json`、`*-journal.json`、`*-trial-journal.json`、`*-isolation.json`、`*-active-api.json`、`*-final.json`、`*-restored.json` 分别提供初态、时间线及恢复证据。两节点的容量 API 由 HK Panel 发起，见 `p228-hk-hksnap-api.json`、`p228-hk-jpsnap-api.json`。执行 `python scripts/summarize-capacity.py artifacts` 可重新生成 `p228-summary.json`。原始资料保留在工作区忽略目录，不提交线上数据。
+* `*-profile.json.gz` 存放一致副本统计、事件、运行及分段时间。通过 `scripts/benchmarks/probe-capacity-copy.py /私有目录/copy.sqlite --source /opt/monitor-agent/current` 仅在已完成、静止且独立的备份上复现实验，输出见 `*-probe.json`。副本单次结果受缓存和同时运行的服务影响，不是磁盘基准或接口 SLA。
+* `*-initial.json`、`*-original-api.json`、`*-journal.json`、`*-trial-journal.json`、`*-isolation.json`、`*-active-api.json`、`*-final.json`、`*-restored.json` 分别提供初态、时间线及恢复证据。两节点的容量 API 由 HK Panel 发起，见 `p228-hk-hksnap-api.json`、`p228-hk-jpsnap-api.json`。执行 `python scripts/benchmarks/summarize-capacity.py artifacts` 可重新生成 `p228-summary.json`。原始资料保留在工作区忽略目录，不提交线上数据。
 * HK 面板全程存活。21:26:03 请求停 Agent，21:26:23 已停，21:27:12 恢复。仅 Panel 时已接近空闲，无需再停 Panel。21:49 复核 HK 两服务均 active、原任务恢复初始 paused / process_failed，待解析 0，队列压力计数 68。JP Agent 全程运行，处理数从 7004 增至 7180，队列压力计数仍为 78。未手工清理业务数据，原策略自动运行。已校验下载结果并清除本次两台主机的临时副本、采样程序和临时文件。
 * 尚未进行 L2 实际超限后的长期稳态压测、固定历史大窗口与回收并发试验、云盘独立性能或替代架构测试。此次已在 L2 低于硬配额时复现严重中断，无需人为压低线上配额或触发删除。未部署修复，现有容量管理风险仍在。

@@ -6,7 +6,7 @@ import subprocess
 
 import pytest
 
-from scripts import binary_deploy as binary
+from scripts.deploy import binary_deploy as binary
 
 
 @pytest.mark.parametrize("url", ["http://example.org", "https://host/path", "https://a:b@host", "http://localhost:0"])
@@ -97,7 +97,7 @@ def test_downgrade_rejected_before_stop(monkeypatch, tmp_path):
 def test_config_only_failure_restores_auth_without_copying_captures(monkeypatch, tmp_path):
     from contextlib import closing
     from types import SimpleNamespace
-    from scripts.binary_deploy import BinaryDeployment
+    from scripts.deploy.binary_deploy import BinaryDeployment
 
     deployment = BinaryDeployment("panel", tmp_path)
     for directory in (deployment.config, deployment.data, deployment.backups,
@@ -140,7 +140,7 @@ def test_enrollment_diagnostics_do_not_read_credential_bearing_response(monkeypa
     import io
     from email.message import Message
     from urllib.error import HTTPError
-    from scripts import binary_deploy as deploy
+    from scripts.deploy import binary_deploy as deploy
 
     headers = Message()
     headers["Content-Type"] = "text/html"
@@ -167,7 +167,7 @@ def test_enrollment_network_diagnostics_are_sanitized(monkeypatch, kind, expecte
     import socket
     import ssl
     from urllib.error import URLError
-    from scripts import binary_deploy as deploy
+    from scripts.deploy import binary_deploy as deploy
     errors = {"dns": socket.gaierror("private failure detail"),
               "tls": ssl.SSLCertVerificationError("private failure detail"),
               "tcp": ConnectionRefusedError("private failure detail"),
@@ -186,7 +186,7 @@ def test_enrollment_network_diagnostics_are_sanitized(monkeypatch, kind, expecte
 
 
 def test_backup_prune_keeps_latest_per_kind_and_pending_transaction(tmp_path):
-    from scripts.binary_deploy import BinaryDeployment, DeploymentError
+    from scripts.deploy.binary_deploy import BinaryDeployment, DeploymentError
 
     deployment = BinaryDeployment("agent", tmp_path)
     deployment.backups.mkdir(parents=True)

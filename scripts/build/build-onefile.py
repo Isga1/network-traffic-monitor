@@ -10,7 +10,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-root = Path(__file__).resolve().parents[1]
+root = Path(__file__).resolve().parents[2]
 parser = argparse.ArgumentParser()
 parser.add_argument("role", choices=("agent", "panel"))
 args = parser.parse_args()
@@ -26,7 +26,7 @@ if not re.fullmatch("[0-9a-f]{40}|untracked", build_id):
 stamp = work / "BUILD_ID"
 stamp.write_text(build_id + "\n", encoding="ascii")
 entry = work / "entry.py"
-entry.write_text(f"from scripts.onefile import main\nmain({args.role!r})\n")
+entry.write_text(f"from scripts.build.onefile import main\nmain({args.role!r})\n")
 cmd = [sys.executable, "-m", "PyInstaller", "--onefile", "--noconfirm", "--clean",
        "--name", f"monitor-{args.role}-linux-{arch}", "--paths", str(root),
        "--specpath", str(work), "--workpath", str(work / "temp"),

@@ -4,7 +4,7 @@
 
 ## Panel 准备
 
-安装 requirements.txt、TShark 并构建 frontend。运行 `python scripts/build-agent-release.py`，生成 `artifacts/releases/` 内的版本包、校验文件与引导脚本。Docker 镜像构建时自动生成这些文件。
+安装 requirements.txt、TShark 并构建 frontend。运行 `python scripts/legacy/build-agent-release.py`，生成 `artifacts/releases/` 内的版本包、校验文件与引导脚本。Docker 镜像构建时自动生成这些文件。
 
 在受限目录保存至少 12 字符的管理员密码，设置 `PANEL_ADMIN_PASSWORD_FILE`。应用仅在启动时读取文件，数据库存 PBKDF2-SHA256 哈希；变更文件并重启会使旧会话失效。密码文件不进入 Git、镜像或发行包。默认只允许未配置认证时的本机开发访问；非回环 API 访问会返回 503。配置认证后，本机访问也要登录。
 

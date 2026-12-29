@@ -38,15 +38,15 @@ Panel 独立加载轻量摘要、曲线和当前分析标签。自动刷新期�
 在独立目录用 TShark 解析仓库中的真实 PCAP，再重放报文字段。时间按窗口重排，部分分段的地址做一致映射以增加基数。采样文件、分段、帧字段和持久化统计一致。测试库保留跨多个日期的覆盖与缺口。原生并发试验另用 loopback UDP 采集，使用正常的留存配置和真实发布流程。
 
 ```powershell
-python scripts/benchmark-monitor-windows.py <fixture> --seed 100000 1000000 5000000 6000000
+python scripts/benchmarks/benchmark-monitor-windows.py <fixture> --seed 100000 1000000 5000000 6000000
 git worktree add --detach <baseline> 8213967
-python scripts/benchmark-monitor-windows.py <fixture> --repo <baseline> --extras --explain --repeats 3 --output before.json
-python scripts/benchmark-monitor-windows.py <fixture> --extras --explain --repeats 3 --output after.json
-python scripts/benchmark-monitor-windows.py <fixture> --index-trial 5000000 --output minute-index.json
-python scripts/benchmark-monitor-windows.py <fixture> --verify-counts --output raw-counts.json
-python scripts/benchmark-monitor-windows.py <fixture> --prepare-saved-lengths <with-lengths> --sizes 5000000 6000000 --output lengths.json
-python scripts/benchmark-monitor-windows.py <with-lengths> --sizes 5000000 6000000 --extras --only packets_sorted_deep --output sorted.json
-python scripts/benchmark-monitor-windows.py <fixture> --native 28 --output capture-concurrency.json
+python scripts/benchmarks/benchmark-monitor-windows.py <fixture> --repo <baseline> --extras --explain --repeats 3 --output before.json
+python scripts/benchmarks/benchmark-monitor-windows.py <fixture> --extras --explain --repeats 3 --output after.json
+python scripts/benchmarks/benchmark-monitor-windows.py <fixture> --index-trial 5000000 --output minute-index.json
+python scripts/benchmarks/benchmark-monitor-windows.py <fixture> --verify-counts --output raw-counts.json
+python scripts/benchmarks/benchmark-monitor-windows.py <fixture> --prepare-saved-lengths <with-lengths> --sizes 5000000 6000000 --output lengths.json
+python scripts/benchmarks/benchmark-monitor-windows.py <with-lengths> --sizes 5000000 6000000 --extras --only packets_sorted_deep --output sorted.json
+python scripts/benchmarks/benchmark-monitor-windows.py <fixture> --native 28 --output capture-concurrency.json
 ```
 
 每个用例第一轮清空应用缓存，后续轮次复用同一请求。操作系统文件缓存按系统行为保留。端到端请求从 Panel 经 HTTP Agent 执行，记录响应状态、每次耗时、P95、Agent CPU、进程峰值工作集与可观察的 SQLite 临时文件峰值。临时文件以 5 ms 周期采样。高于生产 L2 配额的只读基准使用独立库保留全部记录。生产超时和存储配额继续使用现有配置。

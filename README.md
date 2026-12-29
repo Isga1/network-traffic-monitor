@@ -56,7 +56,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\start.ps1
 
 右上角「后台管理」集中提供节点管理、告警规则、存储策略、离线导入、批次管理和主题设置。主题默认跟随系统，顶栏可直接切换亮色与暗夜，后台「主题与外观」可调整卡片尺寸、背景与动画。外观和收藏保存在当前浏览器中。首页、详情和后台沿用同一登录保护。
 
-仅提供 API 时可运行 `scripts/start.ps1 -NoWeb`，这会关闭前端托管并跳过前端构建，API 继续可用。
+仅提供 API 时可运行 `scripts/dev/start.ps1 -NoWeb`，这会关闭前端托管并跳过前端构建，API 继续可用。
 
 也可以手动运行（PowerShell）：
 
@@ -76,7 +76,7 @@ Linux 使用 `python3 -m venv .venv` 和 `.venv/bin/python`；通过系统包管
 
 单文件版 Panel 已内嵌双架构 Agent，按[单文件部署说明](document/p24-delivery.md)配置 HTTPS 后在节点管理中生成命令即可。以下构建步骤仅适用于源码版。
 
-新 Linux 节点优先使用面板“节点管理”中的一键安装命令：先按 [部署说明](document/p211-installation.md)配置面板管理员密码、HTTPS 和可访问的 `PANEL_PUBLIC_URL`，运行 `python scripts/build-agent-release.py` 构建发行文件，然后在页面生成并执行安装命令。Agent 自动登记并主动建立 WSS 连接，无需 Agent 入站端口、独立证书、回连地址或 SSH 转发。原包与数据库保存在 Agent 本机。持续监控可直接打开统一分析工作区，并配置重启、压力解除后的自动恢复。
+新 Linux 节点优先使用面板“节点管理”中的一键安装命令：先按 [部署说明](document/p211-installation.md)配置面板管理员密码、HTTPS 和可访问的 `PANEL_PUBLIC_URL`，运行 `python scripts/legacy/build-agent-release.py` 构建发行文件，然后在页面生成并执行安装命令。Agent 自动登记并主动建立 WSS 连接，无需 Agent 入站端口、独立证书、回连地址或 SSH 转发。原包与数据库保存在 Agent 本机。持续监控可直接打开统一分析工作区，并配置重启、压力解除后的自动恢复。
 
 面板通过 NodeGateway 查询 WSS 或 HTTP 节点，不需要节点 SSH 或抓包权限。已有 HTTP 节点可继续使用以下方式。Agent 需要 dumpcap、TShark 和本机抓包权限；Windows 使用 Npcap。
 
@@ -300,7 +300,7 @@ $env:RUN_LIVE_CAPTURE_TESTS = '1'
 
 该用例只向本机测试端口发送自建 UDP 数据，并分别验证按时结束与手动停止。
 
-P2.0 新增删除占用与恢复、数据库级联、字段可靠映射、位字段、协议分类及端点统计测试。TShark 调用性能可通过 `.venv/Scripts/python.exe scripts/benchmark-packets.py` 复现，默认生成临时 10 万包文件并分别读取首末包，结果写入 `artifacts/p20-packet-benchmark.json`。本期保留并发与输出限制，缓存和分段索引优化仍按 P2.2 推进。
+P2.0 新增删除占用与恢复、数据库级联、字段可靠映射、位字段、协议分类及端点统计测试。TShark 调用性能可通过 `.venv/Scripts/python.exe scripts/benchmarks/benchmark-packets.py` 复现，默认生成临时 10 万包文件并分别读取首末包，结果写入 `artifacts/p20-packet-benchmark.json`。本期保留并发与输出限制，缓存和分段索引优化仍按 P2.2 推进。
 
 P2.0.1 的匹配规则测试使用 Node 内置测试器：`npm --prefix frontend run test:unit`。覆盖定向字段、别名、嵌套范围、位歧义、无映射和跨页边界，并验证重复查询不再读取协议树子节点。浏览器新增真实样例自动定位、三向预览、不触发请求与滚动、跨页反选、无映射回退及跨节点状态清理；已有 P2.0 用例已改为验证默认自动选中。
 
@@ -385,6 +385,16 @@ frontend/src/                        Vue 3 + Tailwind CSS v4 Glassmorphism 面�
   utils/analysis/, utils/packets/    时间窗口、地址归属、离线分析、字段定位与着色
   utils/                             数值与时间格式化、状态文案、文件导出和主题工具
   composables/                       轮询、分页、排序与异步请求复用逻辑
+scripts/                             部署、构建、校验与性能诊断工具
+  install.sh, update.sh, monitorctl  在线安装/升级入口与控制命令
+  lib/                               shell 部署库
+  deploy/                            systemd/OpenRC 单元、环境示例与部署辅助脚本
+  legacy/                            历史 tar.gz 发行包安装器与构建脚本
+  build/                             OneFile 原生构建入口
+  verify/                            原生、发行版与二进制校验脚本
+  benchmarks/                        容量、查询、存储与回放基准脚本
+  tools/                             运维辅助工具（GeoIP 数据集导入）
+  dev/                               本地开发启动脚本
 tests/                               后端真实解析集成测试
 frontend/tests/                      前端请求和业务工具单元测试
 frontend/e2e/                        浏览器验收

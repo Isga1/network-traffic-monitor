@@ -50,8 +50,8 @@ fi
 inside cat /etc/os-release
 inside uname -m
 docker cp dist "$box":/dist
-docker cp scripts/verify-native.sh "$box":/
-docker cp scripts/verify-upgrade.py "$box":/
+docker cp scripts/verify/verify-native.sh "$box":/
+docker cp scripts/verify/verify-upgrade.py "$box":/
 if [[ $1 == alpine ]]; then
   inside timeout 240 bash /verify-native.sh --disposable-host /dist || {
     inside ps -e -o comm,pid,ppid,state,wchan || true

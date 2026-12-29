@@ -32,4 +32,4 @@ jobs:
           cd dist
           sha256sum *.tar.gz *.sh > SHA256SUMS
       - name: Boot Debian cloud image and verify native services
-        run: bash scripts/verify-debian-vm.sh "${{ matrix.debian }}"
+        run: bash scripts/verify/verify-debian-vm.sh "${{ matrix.debian }}"

@@ -5,7 +5,7 @@
 )
 
 $ErrorActionPreference = 'Stop'
-$projectRoot = Split-Path -Parent $PSScriptRoot
+$projectRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 Set-Location -LiteralPath $projectRoot
 $env:MONITOR_MODE = 'panel'
 $env:MONITOR_NO_WEB = if ($NoWeb) { '1' } else { '0' }

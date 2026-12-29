@@ -52,7 +52,7 @@ Windows、4 逻辑 CPU、回环 HTTP Agent。用 TShark 解析 `document/testdat
 
 ## 复测与列表排查
 
-- `python scripts/benchmark-monitor-history.py seed <空数据目录>` 使用真实样本准备逐包数据库。在这个目录依次启动待比较的 Agent，单进程使用同一个 SQLite 文件。将 `BENCHMARK_AGENT_TOKEN` 设为隔离实例的测试令牌，运行 `python scripts/benchmark-monitor-history.py measure http://127.0.0.1:<端口> --repeats 9 --output <结果.json>`。旧版本在没有阶段计时的情况下仍可测端到端与 RPC。
-- 实采复测将 Agent 限制在回环网卡，`MONITOR_SEGMENT_SECONDS=1`，采集预设 `history-benchmark` 使用 `udp dst port 18983`。运行 `python scripts/benchmark-monitor-history.py live http://127.0.0.1:<端口> --seconds 12 --output <结果.json>`。
+- `python scripts/benchmarks/benchmark-monitor-history.py seed <空数据目录>` 使用真实样本准备逐包数据库。在这个目录依次启动待比较的 Agent，单进程使用同一个 SQLite 文件。将 `BENCHMARK_AGENT_TOKEN` 设为隔离实例的测试令牌，运行 `python scripts/benchmarks/benchmark-monitor-history.py measure http://127.0.0.1:<端口> --repeats 9 --output <结果.json>`。旧版本在没有阶段计时的情况下仍可测端到端与 RPC。
+- 实采复测将 Agent 限制在回环网卡，`MONITOR_SEGMENT_SECONDS=1`，采集预设 `history-benchmark` 使用 `udp dst port 18983`。运行 `python scripts/benchmarks/benchmark-monitor-history.py live http://127.0.0.1:<端口> --seconds 12 --output <结果.json>`。
 - `/monitor/jobs` 原来按行查询最近 50 条事件、待解析数并计算性能分位。现在一次分页和一次按页汇总待解析数，`events` 与 `performance` 由 `/monitor/jobs/{id}` 读取。`/captures` 的物理批次清理状态也改为仅查询本页所需记录。
 - `/imports`、`/capture/jobs`、`/monitor/jobs/{id}/segments` 已分页读取记录。节点列表的实时健康探测有并发限制，可用 `refresh=false` 读取登记状态。会话、报文及 IP 分析接口按各自查询范围计算结果与覆盖，它们只服务于分析工作区。

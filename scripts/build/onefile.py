@@ -17,12 +17,12 @@ def main(role):
             os.environ["LD_LIBRARY_PATH"] = original
     os.environ["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
     if sys.argv[1:2] == ["--manage"]:
-        from scripts.binary_deploy import manage
+        from scripts.deploy.binary_deploy import manage
         try:
             manage(role)
         except (ValueError, OSError, RuntimeError, subprocess.CalledProcessError,
                 sqlite3.Error) as error:
-            from scripts.binary_deploy import DeploymentError
+            from scripts.deploy.binary_deploy import DeploymentError
             # Child command errors may contain credential arguments. Use only
             # the explicit diagnostics and a class name for other failures.
             detail = str(error) if isinstance(error, (DeploymentError, ValueError)) else type(error).__name__

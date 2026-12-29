@@ -19,7 +19,7 @@ RUN apt-get update -qq \
     && apt-get install -y --no-install-recommends binutils libpython3.11 python3-venv ca-certificates \
     && python3 -m venv /venv \
     && /venv/bin/pip install -r requirements.txt pyinstaller==6.19.0 \
-    && /venv/bin/python scripts/build-onefile.py panel
+    && /venv/bin/python scripts/build/build-onefile.py panel
 FROM scratch AS verified
 COPY binaries/ /build/dist/
 FROM ${PANEL_SOURCE} AS selected

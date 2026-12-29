@@ -130,7 +130,7 @@ ENV
 measure_restart monitor-agent
 wait_node() {
   for _ in {1..45}; do
-    if python3 scripts/verify-upgrade.py "$work" "$1" 2>"$work/errors"; then return; fi
+    if python3 scripts/verify/verify-upgrade.py "$work" "$1" 2>"$work/errors"; then return; fi
     if [[ $1 == capture ]] && ! grep -Eq 'HTTP Error (503|502|504)' "$work/errors"; then break; fi
     sleep 1
   done
@@ -175,7 +175,7 @@ test -s /var/lib/monitor-agent/monitor.sqlite3
 "${agent_install[@]}" --yes --skip-deps
 wait_node verify
 if [[ ${2:-} == --guest-reboot ]]; then
-  python3 scripts/verify-upgrade.py "$work" capture candidate
+  python3 scripts/verify/verify-upgrade.py "$work" capture candidate
   mkdir -m 700 /root/monitor-reboot-test
   cp "$work"/{password,ca.pem,key.pem,capture.json,candidate.json} /root/monitor-reboot-test/
   exit 0

@@ -79,7 +79,7 @@
 | GET | `/captures/{capture_id}/alerts` | 分页查询告警快照 |
 | POST | `/captures/{capture_id}/alerts/evaluate` | 按当前启用规则评估历史秒桶 |
 
-启动、环境变量和 HTTPS 配置详见[项目说明](../README.md)。面板脚本为 `scripts/start.ps1`；Agent 脚本为 `scripts/start-agent.ps1`，须先配置独立 `AGENT_TOKEN`。每个数据目录运行一个服务进程，Uvicorn 使用 `--workers 1`。
+启动、环境变量和 HTTPS 配置详见[项目说明](../README.md)。面板脚本为 `scripts/dev/start.ps1`；Agent 脚本为 `scripts/dev/start-agent.ps1`，须先配置独立 `AGENT_TOKEN`。每个数据目录运行一个服务进程，Uvicorn 使用 `--workers 1`。
 
 在面板“节点管理”选择在线节点并采集，完成后自动打开对应来源的结果。通过“数据来源”切换节点；“告警规则”管理当前来源的规则，“阈值告警”查询快照或评估历史批次。节点连接失败后，可保留任务 ID 查询状态，或使用原请求重试启动。
 

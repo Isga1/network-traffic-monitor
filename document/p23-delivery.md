@@ -16,7 +16,7 @@
 
 升级仅允许升至更高版本。先核验原生目录、私有备份父目录及空间。预留两份数据与配置容量，另留 1 GiB 或 15% 磁盘水位的较大值。拒绝特殊文件、符号链接、无法原子移回的挂载点和跨盘配置。systemd 停止服务后再次检查，复制完整数据目录、配置和旧服务单元到 /var/lib/monitor-{role}-backups 的私有子目录。在副本合并 WAL，执行 quick_check、foreign_key_check 和 schema 检查。备份不自动删除，需纳入运维容量预算。
 
-切换后由服务用户运行已有的幂等迁移，等待应用 lifespan 启动完成并检查主进程 PID、版本、稳定存活和 schema。此项不保证远端 WSS 已连通。失败时停止候选进程，移走失败数据和配置，换回原目录、程序链接与服务单元，恢复此前运行状态。中断后保留 /opt/monitor-{role}/pending.json，排除故障后以 root 执行 python3 scripts/deployment.py agent recover 或对应的 panel 命令。恢复会回到停机时刻，升级期间应保持入口停写。此流程针对原生安装，未对 Docker 卷执行自动回滚。
+切换后由服务用户运行已有的幂等迁移，等待应用 lifespan 启动完成并检查主进程 PID、版本、稳定存活和 schema。此项不保证远端 WSS 已连通。失败时停止候选进程，移走失败数据和配置，换回原目录、程序链接与服务单元，恢复此前运行状态。中断后保留 /opt/monitor-{role}/pending.json，排除故障后以 root 执行 python3 scripts/deploy/deployment.py agent recover 或对应的 panel 命令。恢复会回到停机时刻，升级期间应保持入口停写。此流程针对原生安装，未对 Docker 卷执行自动回滚。
 
 本地覆盖成功迁移、模拟健康失败且原包丢失、配置变化、数据库损坏、低空间拒绝。Windows 测试模拟目录软链接覆盖和 POSIX 备份目录权限。Linux 真机、断电恢复和大库停机时间待 P2.3.8 验证。
 
@@ -25,7 +25,7 @@
 先在 frontend 下执行 npm ci 和 npm run build，再在仓库根目录运行以下命令。用可信渠道核对安装入口与发行物摘要。使用构建输出的 install.sh，不直接运行带版本占位符的源码模板。
 
 ```bash
-python scripts/build-agent-release.py --with-panel --output artifacts/p23-release
+python scripts/legacy/build-agent-release.py --with-panel --output artifacts/p23-release
 cd artifacts/p23-release
 sha256sum -c monitor-panel-0.8.0.tar.gz.sha256
 sudo bash install.sh --role panel --package monitor-panel-0.8.0.tar.gz --sha256 "$PANEL_SHA" \
@@ -58,7 +58,7 @@ release.yml 在标签验证和测试后调用 docker.yml，先校验本地 amd64
 
 ## P2.3.8 兼容验收进展
 
-compatibility.yml 仅允许在 main 手动触发，先用 GitHub 托管的独立 Ubuntu 22.04 和 24.04 runner 验证原生安装。scripts/verify-native.sh 仅用于全新可销毁主机，检测已有程序、配置、数据和服务单元时拒绝运行。脚本用本机回环和一次性测试证书验证 HTTPS 注册、WSS 连接和 Panel 重启后的重连。Ubuntu 24.04 另从固定提交 aef9a81 构建旧版 Agent，Ubuntu 22.04 直接安装候选版。公网反向代理、ECS 抢占式实例、不同架构和其他发行版分别验收。
+compatibility.yml 仅允许在 main 手动触发，先用 GitHub 托管的独立 Ubuntu 22.04 和 24.04 runner 验证原生安装。scripts/verify/verify-native.sh 仅用于全新可销毁主机，检测已有程序、配置、数据和服务单元时拒绝运行。脚本用本机回环和一次性测试证书验证 HTTPS 注册、WSS 连接和 Panel 重启后的重连。Ubuntu 24.04 另从固定提交 aef9a81 构建旧版 Agent，Ubuntu 22.04 直接安装候选版。公网反向代理、ECS 抢占式实例、不同架构和其他发行版分别验收。
 
 ### 2026-12-14 阶段验收
 

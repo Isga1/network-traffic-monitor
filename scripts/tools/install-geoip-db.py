@@ -9,7 +9,7 @@ import tempfile
 import zlib
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from backend.geo.geoip import MAX_DATASET_BYTES, PRODUCTS, LocalDataset
 
 

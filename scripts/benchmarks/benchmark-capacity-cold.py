@@ -117,7 +117,7 @@ def measure(path, rows):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--repo", type=Path, default=Path(__file__).resolve().parents[1])
+    parser.add_argument("--repo", type=Path, default=Path(__file__).resolve().parents[2])
     parser.add_argument("--rows", type=int, default=1_000_000)
     parser.add_argument("--sqlite-dll", type=Path)
     parser.add_argument("--baseline", action="store_true", help="Report non-convergence without failing")

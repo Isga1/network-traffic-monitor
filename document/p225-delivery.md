@@ -17,8 +17,8 @@ Panel 与 Agent 0.7.5，SQLite schema v12。启动时迁移并新增 Panel 着�
 安装项目依赖后，使用 Panel 服务账号将下载的文件放到临时目录。以下命令把两份数据库安装到 `data/geoip`，版本号与校验值随每月下载文件更新。SHA-1 取自对应发布页的 MMDB 下载栏。
 
 ```bash
-python scripts/install-geoip-db.py country dbip-country-lite-2026-12.mmdb.gz data/geoip/country.mmdb --sha1 4b021e5c70e810a04ef3eee0eafe85b4b232dd9c
-python scripts/install-geoip-db.py asn dbip-asn-lite-2026-12.mmdb.gz data/geoip/asn.mmdb --sha1 3676b2c5b9f79112809a7338ad95c38186782224
+python scripts/tools/install-geoip-db.py country dbip-country-lite-2026-12.mmdb.gz data/geoip/country.mmdb --sha1 4b021e5c70e810a04ef3eee0eafe85b4b232dd9c
+python scripts/tools/install-geoip-db.py asn dbip-asn-lite-2026-12.mmdb.gz data/geoip/asn.mmdb --sha1 3676b2c5b9f79112809a7338ad95c38186782224
 ```
 
 Panel 的启动环境配置 `GEOIP_COUNTRY_DB`、`GEOIP_ASN_DB` 指向对应文件，建议使用绝对路径。也可以只安装其中一种信息。设定路径后启动 Panel，使用已登录会话检查 `GET /api/v1/geoip/status`。两条路径均为空时，分析页面保持原有响应结构。

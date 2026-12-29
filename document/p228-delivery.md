@@ -24,7 +24,7 @@ schema 14 新增单行核算表和两层变更触发器。L2 包含 packets、fl
 
 窗口前后累计扫描数均为 L2 一次、L3 一次。首个请求 51.37 ms。窗口后本机 TestClient 连续请求 20 次，P95 为 13.59 ms，Max 为 15.59 ms。两组缓存、原包留存及窗口长度不同。以线程读取和实际调用次数验证消除了周期性遍历，不能将整个磁盘差额全部归为代码收益。恢复后核实原服务运行、暂停原因及队列均与初始一致。
 
-复核脚本为 `scripts/benchmark-capacity-idle.py`。在 Linux 节点使用 Agent 环境运行，指定 SQLite 源文件及全新私有目录中的 `--output` 文件。原始数据保留在工作区 `artifacts/p228-a-{idle,control}.json`。Windows 原生 SQLite 存储、逐包、覆盖回归 51 通过、1 跳过。启用 dbstat 的 SQLite 上新增核算与存储测试合计 14 通过。前端构建通过。
+复核脚本为 `scripts/benchmarks/benchmark-capacity-idle.py`。在 Linux 节点使用 Agent 环境运行，指定 SQLite 源文件及全新私有目录中的 `--output` 文件。原始数据保留在工作区 `artifacts/p228-a-{idle,control}.json`。Windows 原生 SQLite 存储、逐包、覆盖回归 51 通过、1 跳过。启用 dbstat 的 SQLite 上新增核算与存储测试合计 14 通过。前端构建通过。
 
 ### 阶段边界
 
@@ -52,7 +52,7 @@ A 只验证只读核算及维护调度，仍保留发布事务原有硬校验。
 ### 验证口径
 
 * `tests/storage/test_capacity.py` 覆盖并发单飞、旧快照拒绝、跨层变更、DDL、外部 REINDEX、VACUUM、大字段溢出、页复用、回滚、旁路触发器、竞争同一配额及进程在提交前直接退出。相同测试在原生 SQLite 和带 dbstat 的构建上各通过 10 项，包含冷启动准入/重放共用核算及业务触发器再次改动 L2 的回滚。带 dbstat 时每类变更后用独立读事务核对实占，缺少虚表时检验保守路径。
-* `scripts/benchmark-capacity.py` 使用只读备份和独立临时目录，旧任务在副本上停用，仅抓取本机回环指定 UDP 端口。真实 dumpcap、TShark 和单 Worker 贯穿轮转、提交、留存和查询。负载按 100 ms 分组，每 300 秒的末 10 秒为五倍突发。与 24 小时分段总量查询、跨轮转的 13 秒 WAL 读快照、历史列表和存储页刷新并发。保留正常缓存，不清操作系统页缓存。
+* `scripts/benchmarks/benchmark-capacity.py` 使用只读备份和独立临时目录，旧任务在副本上停用，仅抓取本机回环指定 UDP 端口。真实 dumpcap、TShark 和单 Worker 贯穿轮转、提交、留存和查询。负载按 100 ms 分组，每 300 秒的末 10 秒为五倍突发。与 24 小时分段总量查询、跨轮转的 13 秒 WAL 读快照、历史列表和存储页刷新并发。保留正常缓存，不清操作系统页缓存。
 * 以随机试验标记和 64 位递增序号核对每份原包，包括已压缩的分段。测试最初以 2 秒周期在最后一次发送后立即请求停采，4230 个发送中只有 4210 个被捕获，工具仍报丢包 0。后续在最后发送后单独保留 2 秒捕获尾段，逐号核对全部发送，未剔除尾包。该试验不能证明任意时刻强制停采都不损失缓冲中的数据。
 * 旧版 JP 原任务在 12 月 12 日 23:39:50 记录 `database is locked` 并进入 process_failed。升级前复查为 131878 页、1 个自由页，活跃容量已超过 512 MiB。该日志属于运行在同机的 0.7.8，不能将其作为候选版本的暂停记录。同机还有旧版磁盘读取开销，设备级计数不可直接归因于单一试验进程。
 * 面板显示当前服务进程最近 128 个分段中该任务的样本，后台阶段各自保留最近 128 次。长测额外每 2 秒留存一次采样，以完成数变化时的最新值重建跨窗口分布。分位数取最近秩，最终手动收尾段可能不在轮询分布中，收尾仍参加序号与容量核对。
@@ -65,9 +65,9 @@ A 只验证只读核算及维护调度，仍保留发布事务原有硬校验。
 ```sh
 umask 077
 mkdir -p artifacts/p228-trial
-python scripts/benchmark-capacity.py --source /var/lib/monitor-agent/monitor.sqlite3 --seconds 11400 --period 10 --rate 50 --pressure --output artifacts/p228-trial/result.json
-python scripts/benchmark-capacity-overlap.py --directory artifacts/p228-trial --repeat 17 --interval 525
-python scripts/summarize-capacity-trial.py artifacts/p228-trial/result.jsonl
+python scripts/benchmarks/benchmark-capacity.py --source /var/lib/monitor-agent/monitor.sqlite3 --seconds 11400 --period 10 --rate 50 --pressure --output artifacts/p228-trial/result.json
+python scripts/benchmarks/benchmark-capacity-overlap.py --directory artifacts/p228-trial --repeat 17 --interval 525
+python scripts/benchmarks/summarize-capacity-trial.py artifacts/p228-trial/result.jsonl
 ```
 
 默认 16 MiB 和 10 秒轮转。去掉 `--pressure` 使用原策略。用 `--headroom-mib 72 --rate 10` 替换触顶和速率参数复测整库超额、L2 未满，或用 `--headroom-mib 4 --rate 50` 验证从有余量到触顶。时间轮转实测略长于配置值。保留原始 `artifacts/p228-b-*`，汇总脚本对只有 JSONL 的阶段数据标记 `audit_available=false`。

@@ -30,20 +30,18 @@ def build(destination, panel=False, arch=None):
         for p in (ROOT / "backend").rglob("*.py")
         if "__pycache__" not in p.parts
     }
-    for name in (
-        "requirements.txt",
-        "scripts/deployment.py",
-        "scripts/private_sqlite.py",
-        "scripts/install-agent.sh",
-        "scripts/bootstrap-agent.sh",
-        "scripts/uninstall-agent.sh",
-        "scripts/monitor-agent.service",
-        "scripts/monitor.openrc",
-    ):
-        source = ROOT / name
-        if name in ("scripts/install-agent.sh", "scripts/bootstrap-agent.sh", "scripts/uninstall-agent.sh"):
-            source = source.parent / "legacy" / source.name
-        files[name] = source.read_bytes().replace(b"\r\n", b"\n")
+    archive_sources = {
+        "scripts/deployment.py": "scripts/deploy/deployment.py",
+        "scripts/private_sqlite.py": "scripts/deploy/private_sqlite.py",
+        "scripts/install-agent.sh": "scripts/legacy/install-agent.sh",
+        "scripts/bootstrap-agent.sh": "scripts/legacy/bootstrap-agent.sh",
+        "scripts/uninstall-agent.sh": "scripts/legacy/uninstall-agent.sh",
+        "scripts/monitor-agent.service": "scripts/deploy/monitor-agent.service",
+        "scripts/monitor.openrc": "scripts/deploy/monitor.openrc",
+    }
+    files["requirements.txt"] = (ROOT / "requirements.txt").read_bytes().replace(b"\r\n", b"\n")
+    for name, source_name in archive_sources.items():
+        files[name] = (ROOT / source_name).read_bytes().replace(b"\r\n", b"\n")
     for name, data in files.items():
         if name.endswith(".sh"):
             files[name] = data.replace(b"@VERSION@", VERSION.encode("ascii"))
@@ -56,8 +54,8 @@ def build(destination, panel=False, arch=None):
         for path in sorted(dist.rglob("*")):
             if path.is_file():
                 files[path.relative_to(ROOT).as_posix()] = path.read_bytes()
-        for name in ("scripts/panel.env.example", "scripts/monitor-panel.service"):
-            files[name] = (ROOT / name).read_bytes().replace(b"\r\n", b"\n")
+        for name in ("panel.env.example", "monitor-panel.service"):
+            files["scripts/" + name] = (ROOT / "scripts/deploy" / name).read_bytes().replace(b"\r\n", b"\n")
         names = ["bootstrap-agent.sh"]
         for suffix in ("", "-linux-amd64", "-linux-arm64"):
             package = f"monitor-agent-{VERSION}{suffix}.tar.gz"

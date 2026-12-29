@@ -15,7 +15,7 @@ from pathlib import Path
 from uuid import uuid4
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 LAYERS = {
     "l2": ("packets", "flows"),
     "l3": ("traffic_buckets", "traffic_rollups", "monitor_buckets", "alerts", "capture_insights"),
