@@ -8,6 +8,7 @@ from fastapi import APIRouter, Query
 
 from ..http_utils import APIError, time_range, utc
 from ..models import Direction, TrafficPage
+from ..traffic_counts import TRAFFIC_SUMS, direction_counts, filtered_totals
 
 
 def create_traffic_router(app, completed_capture):
@@ -76,30 +77,26 @@ def create_traffic_router(app, completed_capture):
                 high, low + (offset + limit) * interval_seconds
             )
             table = "traffic_buckets" if interval_seconds == 1 else "traffic_rollups"
-            sql = f"SELECT bucket_start, SUM(packet_count) AS packets, SUM(byte_count) AS bytes FROM {table} "
+            sql = f"SELECT bucket_start, {TRAFFIC_SUMS} FROM {table} b "
             sql += "WHERE capture_id=? AND bucket_start>=? AND bucket_start<?"
             params = [capture_id, page_low, page_high]
             if interval_seconds != 1:
                 sql += " AND interval_seconds=?"
                 params.append(interval_seconds)
-            if direction:
-                sql += " AND direction=?"
-                params.append(direction)
             with database.connect() as connection:
                 rows = connection.execute(
                     sql + " GROUP BY bucket_start", params
                 ).fetchall()
-            counts = {
-                row["bucket_start"]: (row["packets"], row["bytes"]) for row in rows
-            }
-            items = [
-                {
+            counts = {row["bucket_start"]: row for row in rows}
+            for second in range(page_low, page_high, interval_seconds):
+                row = counts.get(second)
+                packets, size = filtered_totals(row, direction)
+                items.append({
                     "bucket_start": utc(second),
-                    "packet_count": counts.get(second, (0, 0))[0],
-                    "byte_count": counts.get(second, (0, 0))[1],
-                }
-                for second in range(page_low, page_high, interval_seconds)
-            ]
+                    "packet_count": packets,
+                    "byte_count": size,
+                    **direction_counts(row, direction),
+                })
         return {
             "items": items,
             "total": total,

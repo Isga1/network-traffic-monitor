@@ -88,6 +88,9 @@ def test_ipv4_ipv6_udp_frame_lengths_directions_and_zero_fill(client, tmp_path):
     assert client.get(root + "/flows?ip=2001:0db8:0:0:0:0:0:2&port=53&protocol=UDP").json()["total"] == 1
     traffic = client.get(root + "/traffic").json()
     assert [point["packet_count"] for point in traffic["items"]] == [1, 1, 0, 2, 0]
+    assert [p["inbound_packets"] for p in traffic["items"]] == [1, 0, 0, 1, 0]
+    assert [p["outbound_packets"] for p in traffic["items"]] == [0, 1, 0, 1, 0]
+    assert traffic["items"][0]["inbound_bytes"] == 200
     assert traffic["items"][0]["byte_count"] == 200  # original frame length, not captured length
     assert sum(item["packet_count"] for item in client.get(root + "/traffic?direction=outbound").json()["items"]) == 2
     assert client.get(root + "/flows?direction=outbound").json()["total"] == 0
@@ -109,6 +112,11 @@ def test_syn_conflicts_and_unknown_local_ips(client, tmp_path):
         job = import_file(client, path, local_ips)
         points = client.get(f"/api/v1/captures/{job['capture_id']}/traffic?direction=unknown").json()["items"]
         assert sum(point["packet_count"] for point in points) == 2
+        bucket, = client.get(f"/api/v1/captures/{job['capture_id']}/traffic?interval_seconds=60").json()["items"]
+        filtered = client.get(f"/api/v1/captures/{job['capture_id']}/traffic?direction=inbound").json()["items"]
+        assert all(p["packet_count"] == 0 and p["inbound_packets"] is None for p in filtered)
+        assert bucket["unknown_packets"] == 2
+        assert bucket["inbound_packets"] is None and bucket["outbound_bytes"] is None
 
 
 def test_failed_import_is_atomic_and_not_in_history(client, tmp_path):

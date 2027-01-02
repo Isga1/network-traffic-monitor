@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, shallowRef, useId, watch } from "vue";
-import type { TrafficPoint } from "@/types";
+import { adjacent, bucketEnd, trafficSeries } from "@/utils/analysis/traffic-series";
+import type { Direction, TrafficPoint } from "@/types";
 import type { AxisRange } from "@/types/analysis";
 import { clickThreshold, trafficBrush, type BrushPart } from "@/utils/analysis/traffic-brush";
 import { bytes, date, number } from "@/utils/format";
 import RetentionBands from "./RetentionBands.vue";
 const props = defineProps<{
   points: TrafficPoint[];
+  direction?: Direction | null;
+  offline?: boolean;
   metric: "bytes" | "packets";
   intervalSeconds?: number;
   respectGaps?: boolean;
@@ -16,13 +19,21 @@ const props = defineProps<{
   selection?: AxisRange | null;
 }>();
 const emit = defineEmits<{ selection: [range: AxisRange]; interacting: [active: boolean] }>();
-const unit = computed(() =>
-  props.intervalSeconds === 60
-    ? "min"
-    : props.intervalSeconds === 3600
-      ? "h"
-      : props.intervalSeconds === 5 ? "5 s" : "s",
-);
+const bars = ref(false);
+const counter = computed(() => props.points[0]?.source === "interface_counters");
+const unit = computed(() => props.metric === "bytes" ? "B" : "包");
+const series = computed(() => trafficSeries(props.points, props.metric, props.direction));
+const missingDirection = computed(() => props.direction && series.value[0]?.values.some(
+  (v, i) => v == null && props.points[i]?.packet_count != null,
+));
+const hidden = ref<string[]>([]);
+watch(() => series.value.map(s => s.key).join(), () => { hidden.value = []; });
+const shown = computed(() => series.value.filter(s => !hidden.value.includes(s.key)));
+function toggle(key: string) {
+  if (hidden.value.includes(key)) hidden.value = hidden.value.filter(k => k !== key);
+  else if (shown.value.length > 1) hidden.value.push(key);
+}
+const colors = { inbound: "var(--green)", outbound: "var(--outgoing)", unknown: "var(--muted)", total: "var(--green)" };
 const hoveredBucket = ref<string | null>(null);
 const hovered = computed(() => {
   if (!hoveredBucket.value) return null;
@@ -39,7 +50,8 @@ const clipId = useId();
 const grain = computed(() => (props.intervalSeconds || 1) * 1000);
 const axis = computed<AxisRange>(() => {
   const start = Date.parse(props.points[0]?.bucket_start || "");
-  return { start, end: Date.parse(props.points.at(-1)?.bucket_start || "") + grain.value };
+  const last = props.points.at(-1);
+  return { start, end: last ? bucketEnd(last, grain.value) : start };
 });
 const plotWidth = computed(() => right.value - left);
 const scale = computed(() => trafficBrush(axis.value, plotWidth.value));
@@ -201,20 +213,11 @@ onUnmounted(() => {
   observer?.disconnect();
   cancelInteraction();
 });
-const values = computed(() =>
-  props.points.map((point) =>
-    point.packet_count === null || point.byte_count === null
-      ? null
-      : props.metric === "bytes"
-        ? point.byte_count / 1024
-        : point.packet_count,
-  ),
-);
-const maximum = computed(
-  () => Math.max(1, ...values.value.map((v) => v ?? 0)) * 1.15,
-);
+const maximum = computed(() => Math.max(1, ...shown.value.map(s =>
+  s.values.reduce<number>((max, v) => v == null ? max : Math.max(max, v), 0),
+)) * 1.15);
 const stateLabels: Record<string, string> = {
-  observed: "已解析流量",
+  observed: "实测流量",
   zero: "已确认零流量",
   pending: "采集中／待解析",
   gap: "采集中断",
@@ -222,51 +225,45 @@ const stateLabels: Record<string, string> = {
   unavailable: "覆盖时间不可确认",
   observed_partial: "实测部分值（覆盖未知）",
 };
+function stateLabel(state: string) {
+  return props.direction && state === "zero" ? "无匹配包" : stateLabels[state];
+}
 const stateCounts = computed(() => {
   const counts: Record<string, number> = {};
   for (const p of props.points)
     if (p.state) counts[p.state] = (counts[p.state] || 0) + 1;
   return counts;
 });
-function connects(index: number) {
-  return (
-    index > 0 &&
-    values.value[index] != null &&
-    values.value[index - 1] != null &&
-    props.points[index]?.connect_prev !== false &&
-    (!props.respectGaps ||
-      Date.parse(props.points[index]!.bucket_start) -
-        Date.parse(props.points[index - 1]!.bucket_start) <=
-        (props.intervalSeconds || 1) * 1000)
-  );
-}
-const x = (index: number) => {
-  if (props.brush) return positionOf(Date.parse(props.points[index]!.bucket_start));
-  const ratio = props.respectGaps
-    ? (Date.parse(props.points[index]?.bucket_start || "") -
-        Date.parse(props.points[0]?.bucket_start || "")) /
-      Math.max(
-        1000,
-        Date.parse(props.points.at(-1)?.bucket_start || "") -
-          Date.parse(props.points[0]?.bucket_start || ""),
-      )
-    : index / Math.max(1, props.points.length - 1);
-  return left + ratio * (right.value - left);
-};
+const buckets = computed(() => props.points.map((point, i) => {
+  const start = positionOf(Date.parse(point.bucket_start));
+  const end = positionOf(bucketEnd(point, grain.value));
+  return { start, end, center: (start + end) / 2,
+    linked: i > 0 && adjacent(props.points[i - 1]!, point, grain.value) };
+}));
+const x = (index: number) => buckets.value[index]!.center;
 const y = (value: number) => bottom - (value / maximum.value) * (bottom - top);
-const line = computed(() =>
-  values.value
-    .map((value, index) =>
-      value === null
-        ? ""
-        : `${connects(index) ? "L" : "M"}${x(index).toFixed(2)},${y(value).toFixed(2)}`,
-    )
-    .join(" "),
-);
-const area = computed(
-  () =>
-    `${line.value} L${x(props.points.length - 1)},${bottom} L${left},${bottom} Z`,
-);
+const plots = computed(() => shown.value.map((s, slot) => {
+  const path: string[] = [];
+  const zeros: string[] = [];
+  const isolated: { x: number; y: number }[] = [];
+  s.values.forEach((value, i) => {
+    if (value == null) return;
+    const bucket = buckets.value[i]!;
+    const height = y(value);
+    if (bars.value) {
+      const width = (bucket.end - bucket.start) * 0.9 / shown.value.length;
+      const start = bucket.start + (bucket.end - bucket.start) * 0.05 + slot * width;
+      if (value > 0) path.push(`M${start},${bottom}V${height}h${width * 0.94}V${bottom}Z`);
+      else zeros.push(`M${start},${bottom}h${width * 0.94}`);
+    } else {
+      const linked = bucket.linked && s.values[i - 1] != null;
+      path.push(`${linked ? "L" : "M"}${x(i).toFixed(2)},${height.toFixed(2)}`);
+      if (!linked && !(buckets.value[i + 1]?.linked && s.values[i + 1] != null))
+        isolated.push({ x: x(i), y: height });
+    }
+  });
+  return { ...s, path: path.join(" "), zeros: zeros.join(" "), isolated };
+}));
 const labels = computed(() => {
   const count = Math.min(chartWidth.value < 500 ? 4 : 6, props.points.length);
   return Array.from({ length: count }, (_, index) => {
@@ -276,13 +273,6 @@ const labels = computed(() => {
 });
 const active = computed(() =>
   hovered.value !== null ? props.points[hovered.value] : null,
-);
-const isolated = computed(() =>
-  props.points
-    .map((_, i) => i)
-    .filter((i) => {
-      return values.value[i] !== null && !connects(i) && !connects(i + 1);
-    }),
 );
 function move(event: PointerEvent) {
   if (drag.value) {
@@ -297,24 +287,7 @@ function move(event: PointerEvent) {
   const rect = (event.currentTarget as SVGElement).getBoundingClientRect();
   const position =
     ((event.clientX - rect.left) / rect.width) * chartWidth.value;
-  if (props.respectGaps || props.brush) {
-    let closest = 0;
-    props.points.forEach((_, i) => {
-      if (Math.abs(x(i) - position) < Math.abs(x(closest) - position))
-        closest = i;
-    });
-    hoveredBucket.value = props.points[closest]?.bucket_start ?? null;
-    return;
-  }
-  const index = Math.max(
-    0,
-    Math.min(
-      props.points.length - 1,
-      Math.round(
-        ((position - left) / (right.value - left)) * (props.points.length - 1),
-      ),
-    ),
-  );
+  const index = buckets.value.findIndex(b => b.start <= position && position < b.end);
   hoveredBucket.value = props.points[index]?.bucket_start ?? null;
 }
 function keyboard(event: KeyboardEvent) {
@@ -333,15 +306,28 @@ function keyboard(event: KeyboardEvent) {
 </script>
 <template>
   <div v-if="points.length" ref="chartElement" class="traffic-chart">
-    <div class="chart-unit">
-      {{ metric === "bytes" ? "KiB / " + unit : "包 / " + unit }}
+    <div class="traffic-tools">
+      <span class="chart-unit">{{ unit }} / {{ counter ? "采样区间" : "桶" }}</span>
+      <button v-for="s in series" :key="s.key" type="button" class="series-key"
+        :aria-pressed="!hidden.includes(s.key)" :disabled="shown.length === 1 && !hidden.includes(s.key)"
+        @click="toggle(s.key)">
+        <i :class="s.key" :style="{ borderColor: colors[s.key] }" />{{ s.label }}
+      </button>
+      <span v-if="series[0]?.key === 'total' && points.some(p => p.packet_count != null)">节点未提供分向统计</span>
+      <span v-else-if="series[0]?.key === 'unknown' && !direction">无法判定入出方向</span>
+      <span v-else-if="missingDirection">方向无法确认的桶留空</span>
+      <span v-if="offline">离线文件 · 按记录统计</span>
+      <div class="segmented">
+        <button type="button" :aria-pressed="!bars" :class="{ active: !bars }" @click="bars = false">折线</button>
+        <button type="button" :aria-pressed="bars" :class="{ active: bars }" @click="bars = true">柱状</button>
+      </div>
     </div>
     <svg
       :viewBox="`0 0 ${chartWidth} 245`"
       :class="{ 'brush-chart': brush }"
       :data-drag="drag?.part"
       :role="brush ? 'group' : 'img'"
-      :aria-label="`${props.intervalSeconds || 1} 秒粒度的${metric === 'bytes' ? '字节' : '包'}流量曲线，共 ${points.length} 桶，可用左右方向键查看`"
+      :aria-label="`${props.intervalSeconds || 1} 秒粒度的${metric === 'bytes' ? '字节' : '包'}流量${bars ? '柱状图' : '曲线'}，每${counter ? '采样区间' : '桶'}总量，共 ${points.length} 桶，可用左右方向键查看`"
       tabindex="0"
       @pointermove="move"
       @pointerleave="hoveredBucket = null"
@@ -355,10 +341,6 @@ function keyboard(event: KeyboardEvent) {
     >
       <defs>
         <clipPath :id="clipId"><rect :x="left" :y="top" :width="right - left" :height="bottom-top" /></clipPath>
-        <linearGradient id="traffic-fill" x1="0" x2="0" y1="0" y2="1">
-          <stop offset="0%" stop-color="#1d9474" stop-opacity=".2" />
-          <stop offset="100%" stop-color="#1d9474" stop-opacity=".015" />
-        </linearGradient>
       </defs>
       <g v-for="tick in [0, 1, 2, 3, 4]" :key="tick">
         <line
@@ -377,30 +359,20 @@ function keyboard(event: KeyboardEvent) {
         >
           {{
             (maximum * (1 - tick / 4)).toLocaleString("zh-CN", {
-              maximumFractionDigits: 1,
+              notation: "compact", maximumFractionDigits: 1,
             })
           }}
         </text>
       </g>
       <g :clip-path="`url(#${clipId})`">
-      <path v-if="!respectGaps" :d="area" fill="url(#traffic-fill)" />
-      <path
-        class="traffic-series"
-        :d="line"
-        fill="none"
-        stroke="var(--green)"
-        stroke-width="2.2"
-        stroke-linejoin="round"
-      />
-      <circle
-        v-for="index in isolated"
-        :key="points[index]!.bucket_start"
-        class="observed-point"
-        :cx="x(index)"
-        :cy="y(values[index] || 0)"
-        r="3"
-        fill="var(--green)"
-      />
+        <g v-for="plot in plots" :key="plot.key" :data-series="plot.key">
+          <path class="traffic-series" :d="plot.path" :fill="bars ? colors[plot.key] : 'none'"
+            :stroke="bars ? 'none' : colors[plot.key]" stroke-width="2.4" stroke-linejoin="round"
+            :stroke-dasharray="plot.key === 'outbound' ? '7 4' : plot.key === 'unknown' ? '2 3' : undefined" />
+          <path v-if="plot.zeros" :d="plot.zeros" :stroke="colors[plot.key]" stroke-width="2" />
+          <circle v-for="(dot, i) in plot.isolated" :key="i" class="observed-point"
+            :cx="dot.x" :cy="dot.y" :r="plot.key === 'inbound' ? 4 : 2.5" :fill="colors[plot.key]" />
+        </g>
       </g>
       <g v-if="brush" class="time-brush">
         <rect class="brush-shade" :x="left" :y="top" :width="startX - left" :height="bottom - top" />
@@ -453,15 +425,10 @@ function keyboard(event: KeyboardEvent) {
           stroke="var(--green)"
           stroke-dasharray="3 3"
         />
-        <circle
-          v-if="values[hovered] != null"
-          :cx="x(hovered)"
-          :cy="y(values[hovered] || 0)"
-          r="4"
-          fill="var(--solid)"
-          stroke="var(--green)"
-          stroke-width="2"
-        />
+        <template v-for="s in shown" :key="s.key">
+          <circle v-if="!bars && s.values[hovered] != null" :cx="x(hovered)" :cy="y(s.values[hovered]!)"
+            r="4" fill="var(--solid)" :stroke="colors[s.key]" stroke-width="2" />
+        </template>
       </g>
     </svg>
     <RetentionBands v-if="brush && layers" :layers="layers" :axis="axis" :width="chartWidth"
@@ -471,21 +438,22 @@ function keyboard(event: KeyboardEvent) {
     </p>
     <div v-if="active" class="chart-tooltip" aria-live="polite">
       <span>{{ date(active.bucket_start) }}</span><span v-if="active.state">{{
-        stateLabels[active.state]
+        stateLabel(active.state)
       }}</span
-      ><span v-if="active.source === 'interface_counters'">网卡计数 · {{ active.duration_seconds?.toFixed(1) }} 秒</span>
+      ><span v-if="active.source === 'interface_counters'">网卡计数<template v-if="active.duration_seconds != null"> · {{ active.duration_seconds.toFixed(2) }} 秒</template></span>
       <span v-else-if="active.capture_modes?.some(mode => mode !== 'detail')">
         {{ active.capture_modes.length > 1 ? "含摘要采集" : active.capture_modes[0] === "lite" ? "精简字段摘要" : "完整解析摘要" }}
-      </span><template
-        v-if="active.packet_count !== null && active.byte_count !== null"
-        ><strong>{{ bytes(active.byte_count) }} / {{ active.source ? "采样区间" : unit }}</strong
-        ><span
-          >{{ number(active.packet_count) }} 包 / {{ active.source ? "采样区间" : unit }}</span
-        ></template
-      ><strong v-else>完整统计不可用</strong>
+      </span>
+      <template v-if="hovered !== null && active.packet_count != null && active.byte_count != null">
+        <strong v-for="s in series" :key="s.key" :style="{ color: colors[s.key] }">
+          {{ s.label }} {{ s.values[hovered] == null ? "—" : number(s.values[hovered]) + " " + unit }}
+        </strong>
+        <span v-if="!direction">总计 {{ number(active.packet_count) }} 包 · {{ bytes(active.byte_count) }}</span>
+      </template>
+      <strong v-else>完整统计不可用</strong>
       <span
         v-if="
-          active.packet_count === null && active.partial_packet_count != null
+          active.packet_count === null && active.partial_packet_count != null && active.partial_packet_count > 0
         "
         >已解析部分 {{ number(active.partial_packet_count) }} 包</span
       >
@@ -499,13 +467,32 @@ function keyboard(event: KeyboardEvent) {
         v-for="(count, state) in stateCounts"
         :key="state"
         :data-state="state"
-        >{{ stateLabels[state] }} {{ count }} 桶</span
+        >{{ stateLabel(state) }} {{ count }} 桶</span
       >
     </div>
   </div>
   <div v-else class="empty chart-empty">当前时段没有已覆盖的数据</div>
 </template>
 <style scoped>
+.traffic-chart { --outgoing: #b35316; }
+[data-theme="dark"] .traffic-chart { --outgoing: #ffad66; }
+.traffic-tools, .series-key {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.traffic-tools .segmented { margin-left: auto; }
+.traffic-tools .chart-unit { font-size: inherit; margin: 0; }
+.series-key { gap: 5px; background: none; border: 0; padding: 5px 0; }
+.series-key:disabled { opacity: 1; cursor: default; }
+.series-key[aria-pressed="false"] { opacity: .55; text-decoration: line-through; }
+.series-key i { width: 20px; border-top: 3px solid; }
+.series-key .outbound { border-top-style: dashed; }
+.series-key .unknown { border-top-style: dotted; }
+.chart-tooltip { flex-wrap: wrap; top: 48px; max-width: 90%; }
 .brush-chart {
   --cursor-color: var(--green, #167c61);
   --cursor-surface: #fff;

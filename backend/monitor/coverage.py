@@ -20,6 +20,7 @@ from uuid import uuid4
 from ..http_utils import APIError, utc
 from ..packets.api import packet_boundary
 from ..storage.sqlite_writer import busy
+from ..traffic_counts import TRAFFIC_SUMS, direction_counts, filtered_totals
 
 
 def birthtime(path):
@@ -301,7 +302,7 @@ def traffic_window(
             with measure("aggregate"):
                 c.execute(
                     "CREATE TEMP TABLE legacy_traffic AS "
-                    "SELECT b.bucket_start,SUM(b.packet_count) AS packet_count,SUM(b.byte_count) AS byte_count" + sql,
+                    f"SELECT b.bucket_start,{TRAFFIC_SUMS}" + sql,
                     args,
                 )
             with measure("count"):
@@ -386,12 +387,9 @@ def traffic_window(
             """, (str(job_id), page_start, page_end, str(job_id), page_end, str(job_id), page_end, page_start, cutoff, interval)).fetchall()
         sql = "b.monitor_id=? AND b.interval_seconds=? AND b.bucket_start>=? AND b.bucket_start<? AND s.closed_at>=?"
         args = [str(job_id), interval, page_start, page_end, cutoff]
-        if direction:
-            sql += " AND b.direction=?"
-            args.append(direction)
         with measure("aggregate"):
             rows = c.execute(
-                "SELECT b.bucket_start,SUM(b.packet_count) AS packets,SUM(b.byte_count) AS bytes FROM monitor_buckets b JOIN monitor_segments s ON s.id=b.segment_id WHERE "
+                f"SELECT b.bucket_start,{TRAFFIC_SUMS} FROM monitor_buckets b JOIN monitor_segments s ON s.id=b.segment_id WHERE "
                 + sql
                 + " GROUP BY b.bucket_start",
                 args,
@@ -401,7 +399,7 @@ def traffic_window(
 
 
 def traffic_points(rows, runs, segments, low, high, interval, direction, limit, offset, total, page_start, page_end, now):
-    counts = {r["bucket_start"]: (r["packets"], r["bytes"]) for r in rows}
+    counts = {r["bucket_start"]: r for r in rows}
     run_map = {r["id"]: r for r in runs}
     evidence = {"good": [], "pending": [], "expired": [], "unavailable": []}
     legacy_buckets = set()
@@ -480,7 +478,8 @@ def traffic_points(rows, runs, segments, low, high, interval, direction, limit, 
         interval,
     ):
         a, b = max(low, bucket), min(high, bucket + interval)
-        packets, size = counts.get(bucket, (0, 0))
+        row = counts.get(bucket)
+        packets, size = filtered_totals(row, direction)
         if contains(good, good_starts, a, b):
             state = "observed" if packets else "zero"
             reason = None
@@ -507,6 +506,10 @@ def traffic_points(rows, runs, segments, low, high, interval, direction, limit, 
         items.append(
             {
                 **item,
+                **direction_counts(
+                    row if item["packet_count"] is not None else None,
+                    direction, complete=state in ("observed", "zero"),
+                ),
                 "capture_modes": sources,
                 "bucket_start": utc(bucket),
                 "state": state,

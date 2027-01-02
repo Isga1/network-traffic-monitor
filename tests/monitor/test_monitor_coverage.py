@@ -105,6 +105,9 @@ def test_low_traffic_and_entire_empty_segments_fill_at_query_time(
     if direction in (None, "outbound"):
         expected[4] = 2
     assert [p["packet_count"] for p in result["items"]] == expected
+    if direction is None:
+        assert [p["inbound_packets"] for p in result["items"]] == [1, 0, 0, 0, 0, 0]
+        assert [p["outbound_bytes"] for p in result["items"]] == [0, 0, 0, 0, 200, 0]
     assert all(p["connect_prev"] for p in result["items"][1:])
     assert [p["state"] for p in result["items"]] == [
         "observed" if v else "zero" for v in expected
@@ -175,6 +178,8 @@ def test_cross_segment_same_second_waits_for_all_parsers_then_sums_once(client):
         p["state"] == "pending" and p["packet_count"] is None for p in pending["items"]
     )
     assert pending["items"][0]["partial_packet_count"] == 1
+    assert pending["items"][0]["inbound_packets"] is None
+    assert pending["items"][0]["outbound_bytes"] is None
     with db.connect() as c:
         c.execute(
             "UPDATE monitor_segments SET status='completed' WHERE id=?", (second,)
@@ -262,6 +267,8 @@ def test_legacy_idle_times_are_unknown_not_a_claimed_capture_interruption(client
     segment(db, job, epoch, base + 20, base + 25)
     result = traffic_window(db, job)
     assert result["items"][0]["state"] == "observed_partial"
+    assert result["items"][0]["inbound_bytes"] == 75
+    assert result["items"][0]["outbound_packets"] is None
     assert all(p["state"] == "unavailable" for p in result["items"][1:20])
     assert all(p["state"] == "zero" for p in result["items"][20:])
 

@@ -126,6 +126,16 @@ export interface Flow {
   direction: Direction;
 }
 export interface TrafficPoint {
+  rx_packets?: number | null;
+  rx_bytes?: number | null;
+  tx_packets?: number | null;
+  tx_bytes?: number | null;
+  inbound_packets?: number | null;
+  inbound_bytes?: number | null;
+  outbound_packets?: number | null;
+  outbound_bytes?: number | null;
+  unknown_packets?: number | null;
+  unknown_bytes?: number | null;
   source?: "interface_counters";
   capture_modes?: string[];
   coverage_end?: string;
@@ -147,6 +157,7 @@ export interface TrafficPoint {
   partial_byte_count?: number;
 }
 export interface TrafficPage extends Page<TrafficPoint> {
+  direction?: Direction | null;
   retention?: Record<string, [number, number][]>;
   retention_truncated?: boolean;
   interval_seconds?: number;

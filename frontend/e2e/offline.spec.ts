@@ -43,10 +43,25 @@ test("上传、解析、曲线、筛选、分页、历史和窄屏布局", async
   await page.getByRole("button", { name: "筛选", exact: true }).click();
   await expect(page.locator(".flows-panel .count-pill")).toHaveText("0");
   await page.getByRole("button", { name: "重置 1" }).click();
+  const chart = page.locator(".traffic-chart");
+  await expect(chart.locator('[data-series="inbound"]')).toHaveCount(1);
+  await expect(chart.locator('[data-series="outbound"]')).toHaveCount(1);
+  const outbound = chart.getByRole("button", { name: "出向" });
+  await outbound.click();
+  await expect(chart.locator('[data-series="outbound"]')).toHaveCount(0);
+  await chart.getByRole("button", { name: "柱状" }).click();
+  await outbound.click();
+  await expect(chart.locator('[data-series="outbound"] path')).toHaveAttribute("d", /Z/);
+  const svg = chart.locator(".brush-chart");
+  await svg.press("ArrowRight");
+  await expect(chart.locator(".chart-tooltip")).toContainText(/入向 .* B/);
+  await expect(chart.locator(".chart-tooltip")).toContainText(/出向 .* B/);
+  await chart.getByRole("button", { name: "折线" }).click();
+  await expect(chart.locator('[data-series="inbound"] path')).toHaveAttribute("d", /L/);
   await page.getByLabel("曲线包方向").selectOption("inbound");
   await expect(page.locator(".chart-footer")).toContainText("入站");
   await page.getByRole("button", { name: "包数", exact: true }).click();
-  await expect(page.locator(".chart-unit")).toHaveText("包 / s");
+  await expect(page.locator(".chart-unit")).toHaveText("包 / 桶");
   await page.getByRole("button", { name: "批次管理", exact: true }).click();
   await expect(
     page.getByRole("heading", { name: "历史批次", exact: true }),

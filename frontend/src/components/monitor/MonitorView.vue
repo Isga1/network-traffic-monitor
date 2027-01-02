@@ -386,8 +386,11 @@ onUnmounted(() => {
       </div>
     </form>
     <section v-if="options?.adaptive_summary && counterInterface" class="iteration-events" aria-label="网卡流量">
-      <h3>网卡流量 · 独立计数器<InfoHint label="网卡流量说明">RX＋TX 包含所有流量，采集预设和 IP 方向筛选不适用于这条曲线。计数重置或缺测的区间断线。</InfoHint></h3>
+      <h3>网卡流量 · 独立计数器<InfoHint label="网卡流量说明">入向 RX、出向 TX 为网卡实际采样区间总量，采集预设和 IP 方向筛选不适用于这条曲线。计数重置或缺测的区间断线。</InfoHint></h3>
       <div class="iteration-toolbar">
+        <select v-model="metric" aria-label="网卡流量指标">
+          <option value="packets">包数</option><option value="bytes">字节数</option>
+        </select>
         <label>网卡<select v-model="counterInterface" aria-label="流量计数网卡">
           <option v-for="item in options.items" :key="item.name" :value="item.name">{{ item.description }}</option>
         </select></label>

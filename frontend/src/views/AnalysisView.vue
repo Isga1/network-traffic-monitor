@@ -345,6 +345,8 @@ const CaptureInsights = defineAsyncComponent(() => import("@/components/analysis
                   <TrafficChart
                     :key="sourceNodeId + ':' + analysisKind + ':' + selectedId"
                     :points="traffic?.items || []"
+                    :direction="traffic?.direction"
+                    :offline="capture.source_type === 'import'"
                     :layers="traffic?.retention"
                     :truncated="traffic?.retention_truncated"
                     :metric="metric"
@@ -363,15 +365,7 @@ const CaptureInsights = defineAsyncComponent(() => import("@/components/analysis
                       trafficDirection
                         ? directions[trafficDirection as Direction]
                         : "全部包方向"
-                    }}<b>·</b>当前页 {{ number(visiblePackets) }} 包<b>·</b>峰值
-                    {{ bytes(peak) }} /
-                    {{
-                      trafficInterval === 60
-                        ? "min"
-                        : trafficInterval === 3600
-                          ? "h"
-                          : "s"
-                    }}</span
+                    }}<b>·</b>当前页 {{ number(visiblePackets) }} 包<b>·</b>单桶峰值 {{ bytes(peak) }}</span
                   >
                   <div
                     v-if="traffic && traffic.total > traffic.limit"

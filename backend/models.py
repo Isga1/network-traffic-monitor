@@ -136,6 +136,12 @@ class FlowSummary(BaseModel):
 
 
 class TrafficPoint(BaseModel):
+    inbound_packets: int | None = None
+    inbound_bytes: int | None = None
+    outbound_packets: int | None = None
+    outbound_bytes: int | None = None
+    unknown_packets: int | None = None
+    unknown_bytes: int | None = None
     bucket_start: str
     packet_count: int
     byte_count: int

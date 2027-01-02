@@ -69,7 +69,7 @@ watch(() => props.capture, async (capture, last, onCleanup) => {
     </div>
     <p v-if="error" class="danger-text" role="alert">{{ error }}</p>
     <TrafficChart v-else-if="points" :points="points.items" :interval-seconds="points.interval_seconds"
-      :metric="metric" :respect-gaps="monitoring" />
+      :offline="capture.source_type === 'import'" :metric="metric" :respect-gaps="monitoring" />
     <p v-else-if="loading" class="status-muted" role="status">正在读取流量趋势…</p>
   </section>
 </template>
