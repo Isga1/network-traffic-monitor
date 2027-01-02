@@ -70,7 +70,7 @@ npm --prefix frontend run build
 
 Linux 使用 `python3 -m venv .venv` 和 `.venv/bin/python`；通过系统包管理器安装 `tshark`。离线分析不需要实时抓包权限。
 
-前端开发时分别启动后端和 `npm --prefix frontend run dev`，访问 Vite 输出的地址。Vite 将 `/api` 代理到 `127.0.0.1:8765`。生产构建由 FastAPI 同源托管。
+前端开发时分别启动后端和 `npm --prefix frontend run dev`，访问 Vite 输出的地址。Vite 将 `/api` 代理到 `127.0.0.1:8765`；后端使用其他端口时可通过 `VITE_API_TARGET`（如 `http://127.0.0.1:8080`）或 `MONITOR_PORT` 指定目标。生产构建由 FastAPI 同源托管。
 
 ## 部署与连接 Agent
 
