@@ -6,7 +6,6 @@ import { APIError, querySignal } from "@/api/client";
 import { monitorPath } from "@/api/monitor";
 import { statusPrefix } from "@/composables/useNodeStatus";
 import type { HistoryCapture, TrafficPage } from "@/types";
-import { bytes, number } from "@/utils/format";
 import TrafficChart from "@/components/analysis/TrafficChart.vue";
 
 const props = defineProps<{ nodeId: string; capture: HistoryCapture }>();
@@ -67,10 +66,8 @@ watch(() => props.capture, async (capture, last, onCleanup) => {
     </div>
     <div class="trend-meta status-muted">
       <span>{{ capture.filename }}</span>
-      <span>{{ monitoring ? "任务累计" : "批次总量" }} {{ bytes(capture.total_byte_count) }}</span>
-      <span>{{ number(capture.total_packet_count) }} 包</span>
     </div>
-    <p v-if="error" class="status-muted" role="status">{{ error }}</p>
+    <p v-if="error" class="danger-text" role="alert">{{ error }}</p>
     <TrafficChart v-else-if="points" :points="points.items" :interval-seconds="points.interval_seconds"
       :metric="metric" :respect-gaps="monitoring" />
     <p v-else-if="loading" class="status-muted" role="status">正在读取流量趋势…</p>

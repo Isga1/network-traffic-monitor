@@ -2,12 +2,13 @@
 import { useEventListener } from "@vueuse/core";
 import { computed, defineAsyncComponent, shallowRef } from "vue";
 import { useRouter } from "vue-router";
-import { describeNode, diskStatus, panelId, type NodeSnapshot } from "@/composables/useNodeStatus";
+import { batchLabel, captureStatus, describeNode, localImport, panelId, type NodeSnapshot } from "@/composables/useNodeStatus";
 import type { detailTab } from "@/router/names";
 import { useThemeStore } from "@/stores/theme";
 import type { HistoryCapture, NodeInfo } from "@/types";
 import { bytes, date, number } from "@/utils/format";
 import { monitorStates } from "@/utils/labels";
+import InfoHint from "@/components/common/InfoHint.vue";
 import Icon from "@/components/common/AppIcon.vue";
 import NodeTrend from "./NodeTrend.vue";
 import StorageMeters from "./StorageMeters.vue";
@@ -29,13 +30,6 @@ const query = computed(() => isLocal.value ? {} : { node: nodeId.value });
 const isFavorite = computed(() => theme.isFavorite(nodeId.value));
 const canMonitor = computed(() => !isLocal.value && props.node.health?.mode === "agent" && props.node.health.capture_ready);
 const recent = computed(() => props.snapshot?.history?.items ?? []);
-const monitor = computed(() => props.snapshot?.monitor);
-const monitorLabel = computed(() => {
-  if (isLocal.value) return "离线导入模式";
-  if (!props.snapshot || props.snapshot.monitorError) return "待检查";
-  if (!monitor.value) return "空闲";
-  return monitor.value.status === "running" ? "实时运行中" : monitorStates[monitor.value.status];
-});
 const tabs = [
   { key: "overview", label: "节点概览", icon: "dashboard" },
   { key: "monitor", label: "持续监控", icon: "pulse" },
@@ -43,6 +37,15 @@ const tabs = [
   { key: "history", label: "历史批次", icon: "history" },
 ] as const;
 const initialCapture = shallowRef<HistoryCapture>();
+
+function recentSource(batch: HistoryCapture) {
+  if (batch.analysis_kind !== "monitor") return batch.source_label;
+  const active = props.snapshot?.monitor;
+  if (active?.job_id === batch.capture_id) return monitorStates[active.status];
+  if (batch.monitor_status === "completed" || batch.monitor_status === "interrupted")
+    return monitorStates[batch.monitor_status];
+  return batch.interface;
+}
 
 function setTab(tab: DetailTab, capture?: HistoryCapture) {
   initialCapture.value = capture;
@@ -78,16 +81,16 @@ useEventListener(window, "keydown", event => {
       </RouterLink>
       <div class="detail-title-group">
         <h1>{{ node.name }}</h1>
-        <span class="status-badge" :class="card.online ? 'online' : 'offline'">
+        <span v-if="!isLocal" class="status-badge" :class="card.online ? 'online' : 'offline'">
           <i class="status-dot" :class="{ offline: !card.online }" />
           {{ card.status }}
         </span>
-        <span class="transport-badge">{{ card.transportLabel }}</span>
+        <span v-if="!isLocal" class="transport-badge">{{ card.transportLabel }}</span>
       </div>
 
-      <div class="detail-controls">
-        <div class="switcher-box">
-          <button type="button" class="switch-icon-btn" :class="{ fav: isFavorite }" :aria-pressed="isFavorite"
+      <div v-if="!isLocal || nodes.length > 1 || card.analysisReady" class="detail-controls">
+        <div v-if="!isLocal || nodes.length > 1" class="switcher-box">
+          <button v-if="!isLocal" type="button" class="switch-icon-btn" :class="{ fav: isFavorite }" :aria-pressed="isFavorite"
             :title="isFavorite ? '取消收藏' : '收藏节点'" @click="theme.toggleFavorite(nodeId)">
             <Icon name="star" :size="17" :fill="isFavorite ? 'currentColor' : 'none'" />
           </button>
@@ -104,8 +107,8 @@ useEventListener(window, "keydown", event => {
             <Icon name="chevron" :size="17" />
           </button>
         </div>
-        <RouterLink class="button small" :to="{ name: 'nodes', query }">
-          <Icon name="settings" :size="16" />后台配置
+        <RouterLink v-if="isLocal && card.analysisReady" class="button small primary" :to="localImport">
+          <Icon name="upload" :size="16" />导入抓包文件
         </RouterLink>
       </div>
     </div>
@@ -118,92 +121,55 @@ useEventListener(window, "keydown", event => {
       </button>
     </div>
     <section v-if="!card.online" class="panel empty-panel">
-      <Icon name="wifi-off" :size="28" />
-      <h2>{{ card.status }}</h2>
-      <p>{{ card.error || "节点暂不可用，等待下一次健康检查。" }}</p>
+      <p class="danger-text" role="alert">{{ card.error || "节点暂不可用，等待下一次健康检查。" }}</p>
       <p>{{ card.addressLabel }} · 上次检查 {{ date(node.checked_at) }}</p>
-      <RouterLink class="button small" :to="{ name: 'nodes', query }">管理节点</RouterLink>
     </section>
 
     <template v-else-if="tab === 'overview'">
-      <div class="overview-kpis">
-        <article class="metric-card kpi-glass">
-          <div class="kpi-head">运行状态<Icon name="wifi" :size="20" class="kpi-icon" /></div>
-          <div class="kpi-val">{{ card.status }}</div>
-          <div class="kpi-sub">{{ isLocal ? "本地解析工作区" : node.checked_at ? date(node.checked_at) + " 检查" : "等待健康检查" }}</div>
-        </article>
-        <article class="metric-card kpi-glass">
-          <div class="kpi-head">采集与解析<Icon name="cpu" :size="20" class="kpi-icon" /></div>
-          <div class="kpi-val">{{ card.captureReady ? "采集就绪" : card.analysisReady ? "解析就绪" : "解析未就绪" }}</div>
-          <div class="kpi-sub" :title="card.tsharkVersion || ''">
-            {{ card.tsharkVersion || (card.analysisReady ? "TShark 可用" : "TShark 不可用") }}
+      <div class="glass-pane detail-section overview">
+        <section class="summary">
+          <h2>{{ isLocal ? "本地解析" : "采集与解析" }}</h2>
+          <dl>
+            <template v-if="!isLocal">
+              <dt>采集状态</dt>
+              <dd :class="{ 'danger-text': snapshot?.monitorError || snapshot?.monitor?.status === 'paused' }">
+                {{ captureStatus(card.captureReady, snapshot) }}
+                <template v-if="snapshot?.monitorError"> · {{ snapshot.monitorError }}</template>
+                <template v-else-if="snapshot?.monitor?.source_label"> · {{ snapshot.monitor.source_label }}</template>
+              </dd>
+              <dt>上次检查</dt><dd>{{ date(node.checked_at) }}</dd>
+              <dt>节点标识</dt><dd>{{ nodeId }}</dd>
+              <dt>接入地址</dt><dd>{{ node.transport === "wss" ? card.addressLabel : node.base_url || "—" }}</dd>
+            </template>
+            <dt>软件版本</dt>
+            <dd :title="node.agent_build || ''">{{ isLocal ? "Panel " + card.versionLabel : "Agent " + (node.agent_version || "—") }}</dd>
+            <dt>TShark</dt>
+            <dd>{{ card.tsharkVersion || (card.analysisReady == null ? "—" : card.analysisReady ? "就绪" : "未就绪") }}</dd>
+            <dt>{{ isLocal ? "上传上限" : "抓包上限" }}</dt><dd>{{ card.maxBytesLabel }}</dd>
+          </dl>
+          <p v-if="!isLocal && card.error" role="alert" class="danger-text">{{ card.error }}</p>
+          <div class="detail-title">
+            <h2>存储用量</h2>
+            <RouterLink class="text-button" :to="{ name: 'storage', query }">存储策略<Icon name="arrow" :size="14" /></RouterLink>
           </div>
-        </article>
-        <article class="metric-card kpi-glass">
-          <div class="kpi-head">历史批次<Icon name="database" :size="20" class="kpi-icon" /></div>
-          <div class="kpi-val">{{ snapshot?.history ? number(snapshot.history.total) : "—" }}<small>批</small></div>
-          <div class="kpi-sub">{{ recent[0]?.filename || (snapshot?.historyError ? "批次读取失败" : snapshot ? "暂无抓包记录" : "正在读取…") }}</div>
-        </article>
-        <article class="metric-card kpi-glass">
-          <div class="kpi-head">监控状态<Icon name="pulse" :size="20" class="kpi-icon" /></div>
-          <div class="kpi-val">{{ monitorLabel }}</div>
-          <div class="kpi-sub">{{ snapshot?.monitorError || monitor?.source_label || (canMonitor ? "支持持续分段监控" : "查看历史抓包数据") }}</div>
-        </article>
-      </div>
-
-      <div class="overview-grid">
-        <section class="panel info-card">
-          <div class="panel-header">
-            <div>
-              <h2>节点信息与运行环境</h2>
-              <p>节点登记与策略配置请前往后台管理</p>
-            </div>
-            <RouterLink class="button small" :to="{ name: 'nodes', query }">管理节点</RouterLink>
-          </div>
-          <div class="spec-grid">
-            <div class="spec-tile">
-              <span class="spec-k">节点标识</span>
-              <strong class="spec-v mono" :title="nodeId">{{ nodeId }}</strong>
-            </div>
-            <div class="spec-tile">
-              <span class="spec-k">接入地址 / 模式</span>
-              <strong class="spec-v" :title="node.base_url">
-                {{ isLocal ? "本地 Panel 服务" : node.transport === "wss" ? card.addressLabel : node.base_url }}
-              </strong>
-            </div>
-            <div class="spec-tile">
-              <span class="spec-k">软件版本</span>
-              <strong class="spec-v" :title="node.agent_build || ''">
-                {{ isLocal ? "Panel " + card.versionLabel : "Agent " + (node.agent_version || "未知") }}
-              </strong>
-            </div>
-            <div class="spec-tile">
-              <span class="spec-k">{{ isLocal ? "上传上限" : "抓包上限" }}</span>
-              <strong class="spec-v">{{ card.maxBytesLabel }}</strong>
-            </div>
-          </div>
-          <div v-if="card.error" class="notice warning err-inline">
-            <Icon name="alert" :size="16" /><span>{{ card.error }}</span>
-          </div>
+          <StorageMeters :snapshot="snapshot" />
         </section>
 
-        <section class="panel info-card">
-          <div class="panel-header">
-            <div>
-              <h2>最近采集与分析批次</h2>
-              <p>点击任意记录查看流量分析</p>
-            </div>
+        <section class="recent">
+          <div class="detail-title">
+            <h2>最近批次
+              <InfoHint label="批次统计说明">显示最近五条记录。监控累计值来自已解析发布的分段，旧版节点显示可查量。选择记录可查看分析。</InfoHint>
+            </h2>
             <button type="button" class="text-button" @click="setTab('history')">
-              查看全部<Icon name="arrow" :size="14" />
+              查看全部 <span v-if="snapshot?.history?.total != null">{{ number(snapshot.history.total) }}</span>
+              <Icon name="arrow" :size="14" />
             </button>
           </div>
-          <div v-if="!snapshot" class="loading-box">正在加载批次…</div>
-          <div v-else-if="snapshot.historyError" class="empty-inline" role="status">{{ snapshot.historyError }}</div>
-          <div v-else-if="!recent.length" class="empty-inline">
-            <p>该节点暂无已完成的抓包批次。</p>
-            <RouterLink class="button small primary" :to="{ name: isLocal ? 'tasks' : 'nodes', query }">
-              {{ isLocal ? "前往后台导入抓包" : "前往后台发起采集" }}
-            </RouterLink>
+          <p v-if="!snapshot" class="status-muted" role="status">正在加载批次…</p>
+          <p v-else-if="snapshot.historyError" class="danger-text" role="alert">批次读取失败 · {{ snapshot.historyError }}</p>
+          <div v-else-if="!recent.length" class="status-muted">
+            暂无抓包批次
+            <RouterLink v-if="!isLocal" class="text-button" :to="{ name: 'nodes', query }">发起采集</RouterLink>
           </div>
           <ul v-else class="recent-capture-list">
             <li v-for="cap in recent" :key="cap.capture_id">
@@ -212,11 +178,11 @@ useEventListener(window, "keydown", event => {
                   <Icon :name="cap.analysis_kind === 'monitor' ? 'pulse' : 'file'" :size="17" />
                   <div class="cap-meta">
                     <strong>{{ cap.filename }}</strong>
-                    <small>{{ date(cap.created_at) }} · {{ monitorStates[cap.monitor_status || ''] || cap.source_label || "采集记录" }}</small>
+                    <small>{{ date(cap.created_at) }}<template v-if="recentSource(cap)"> · {{ recentSource(cap) }}</template></small>
                   </div>
                 </div>
                 <div class="cap-right">
-                  <strong>{{ bytes(cap.total_byte_count) }}</strong>
+                  <strong>{{ cap.analysis_kind === 'monitor' ? batchLabel(cap) + ' ' : '' }}{{ bytes(cap.total_byte_count) }}</strong>
                   <small>{{ number(cap.total_packet_count) }} 包</small>
                 </div>
               </button>
@@ -225,28 +191,12 @@ useEventListener(window, "keydown", event => {
         </section>
       </div>
 
-      <section class="glass-pane detail-section">
-        <div class="detail-title">
-          <h2><Icon name="hard-drive" :size="18" />存储用量</h2>
-          <RouterLink class="text-button" :to="{ name: 'storage', query }">存储策略<Icon name="arrow" :size="14" /></RouterLink>
-        </div>
-        <StorageMeters :snapshot="snapshot" />
-        <div v-if="snapshot?.storage" class="trend-meta status-muted">
-          <span>原包文件 {{ bytes(snapshot.storage.usage.used_bytes) }} · 数据库 {{ bytes(snapshot.storage.usage.database_bytes) }}</span>
-          <span>磁盘剩余 {{ bytes(snapshot.storage.disk.free_bytes) }}</span>
-          <strong :class="{ 'danger-text': !snapshot.storage.disk.safe || snapshot.storage.disk.resume_safe === false }">
-            {{ diskStatus(snapshot.storage.disk) }}
-          </strong>
-        </div>
-        <p v-else-if="snapshot?.storageError" class="status-muted">{{ snapshot.storageError }}</p>
-      </section>
       <NodeTrend v-if="recent[0]" :key="recent[0].capture_id" :node-id="nodeId" :capture="recent[0]" />
     </template>
 
     <section v-else-if="tab === 'monitor' && !canMonitor" class="panel empty-panel">
-      <Icon name="pulse" :size="30" />
       <h2>{{ isLocal ? "本地面板仅支持离线分析" : "该节点暂不支持持续监控" }}</h2>
-      <p>{{ isLocal ? "持续抓包需要远程采集节点，可切换到其他节点或前往后台登记。" : "请确认节点的 dumpcap 和采集网卡已就绪。" }}</p>
+      <p v-if="!isLocal">请确认节点的 dumpcap 和采集网卡已就绪。</p>
       <div class="empty-actions">
         <button type="button" class="button" @click="setTab('analysis')">查看流量分析</button>
         <RouterLink class="button primary" :to="{ name: 'nodes', query }">前往节点管理</RouterLink>
@@ -264,7 +214,7 @@ useEventListener(window, "keydown", event => {
   padding: 22px var(--page-padding) 53px;
   display: flex;
   flex-direction: column;
-  gap: 19px;
+  gap: 14px;
 }
 
 .detail-top-bar {
@@ -445,146 +395,35 @@ useEventListener(window, "keydown", event => {
   color: #34d399;
 }
 
-.overview-kpis {
+.overview {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 17px;
-}
-
-.kpi-glass {
-  padding: 19px 22px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.kpi-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+  gap: 24px;
   font-size: 14px;
-  opacity: 0.78;
 }
-
-.kpi-icon {
-  opacity: 0.5;
-}
-
-.kpi-val {
-  font-size: 27px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-}
-
-.kpi-val small {
-  font-size: 14px;
-  margin-left: 5px;
-  font-weight: 500;
-  opacity: 0.75;
-}
-
-.kpi-sub {
-  font-size: 14px;
-  opacity: 0.72;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.overview-grid {
+.summary { border-right: 1px solid var(--line); padding-right: 24px; }
+.summary dl {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 19px;
+  grid-template-columns: auto 1fr;
+  gap: 6px 16px;
+  margin: 12px 0;
 }
-
-.info-card {
-  padding-bottom: 24px;
-  margin: 0;
-}
-.detail-page .button.small {
-  font-size: 14px;
-  min-height: 40px;
-  padding-inline: 15px;
-}
-.info-card .panel-header {
-  padding: 25px 24px 20px;
-}
-.info-card .panel-header h2 {
-  font-size: 17px;
-}
-
-.spec-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-  padding: 0 24px;
-}
-
-.spec-tile {
-  background: rgba(148, 163, 184, 0.1);
-  border-radius: 12px;
-  padding: 12px 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  min-width: 0;
-}
-
-.dark .spec-tile {
-  background: rgba(255, 255, 255, 0.05);
-}
-
-.spec-k {
-  font-size: 13px;
-  opacity: 0.7;
-}
-
-.spec-v {
-  font-size: 16px;
-  font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.spec-v.mono {
-  font-family: Consolas, monospace;
-  font-size: 14px;
-}
-
-.err-inline {
-  margin: 17px 24px 0;
-}
-
-.recent-capture-list {
-  list-style: none;
-  margin: 0;
-  padding: 0 17px;
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-
+.summary dd { margin: 0; }
+.summary dt { color: var(--secondary); }
+.summary .detail-title { margin-top: 16px; }
+.recent > .detail-title { margin-bottom: 12px; }
+.recent-capture-list { list-style: none; margin: 0; padding: 0; }
+.recent-capture-list li + li { border-top: 1px solid var(--line); }
 .recent-cap-btn {
   width: 100%;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 14px;
-  padding: 12px 14px;
-  border-radius: 12px;
-  background: rgba(148, 163, 184, 0.08);
+  padding: 10px 0;
   text-align: left;
-  transition: background-color 0.15s ease;
 }
-
-.dark .recent-cap-btn {
-  background: rgba(255, 255, 255, 0.04);
-}
-
-.recent-cap-btn:hover {
-  background: rgba(16, 185, 129, 0.12);
-}
+.recent-cap-btn:hover { background: var(--selected); }
 
 .cap-left {
   display: flex;
@@ -611,7 +450,6 @@ useEventListener(window, "keydown", event => {
 .cap-meta small,
 .cap-right small {
   font-size: 13px;
-  opacity: 0.7;
 }
 
 .cap-right {
@@ -621,46 +459,17 @@ useEventListener(window, "keydown", event => {
   flex-direction: column;
 }
 
-.loading-box,
-.empty-inline {
-  padding: 29px 24px;
-  text-align: center;
-  font-size: 16px;
-  opacity: 0.78;
+.empty-panel, .empty-actions {
   display: flex;
-  flex-direction: column;
   align-items: center;
+  flex-wrap: wrap;
   gap: 12px;
 }
-
-.empty-panel {
-  padding: 53px 29px;
-  text-align: center;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 12px;
-}
-
-.empty-panel p {
-  max-width: 440px;
-  font-size: 16px;
-  opacity: 0.75;
-}
-
-.empty-actions {
-  display: flex;
-  gap: 12px;
-  margin-top: 7px;
-}
-
+.empty-panel { padding: 18px; font-size: 14px; overflow-wrap: anywhere; }
+.empty-panel h2 { font-size: 16px; }
 @media (max-width: 960px) {
-  .overview-kpis {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .overview-grid {
-    grid-template-columns: 1fr;
-  }
+  .overview { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .summary { border: 0; border-bottom: 1px solid var(--line); padding: 0 0 16px; }
 }
 
 @media (max-width: 600px) {
@@ -668,29 +477,21 @@ useEventListener(window, "keydown", event => {
   .detail-title-group { flex: 1; gap: 6px; }
   .detail-title-group h1 { font-size: 19px; }
   .detail-controls { width: 100%; justify-content: space-between; }
-  .node-select { max-width: calc(100vw - 260px); padding: 0; font-size: 13px; }
+  .node-select { max-width: min(220px, calc(100vw - 250px)); padding: 0; font-size: 13px; }
+  .switcher-box:only-child .node-select { max-width: min(220px, calc(100vw - 168px)); }
   .detail-tabs-bar { width: 100%; justify-content: space-between; gap: 2px; }
   .detail-tab-btn { padding: 0 5px; font-size: 13px; flex: 1; justify-content: center; }
   .detail-tab-btn svg { display: none; }
-  .kpi-glass { padding: 14px; gap: 5px; }
-  .kpi-val { font-size: 18px; }
-  .overview-grid, .overview-kpis { gap: 10px; }
-  .spec-grid { padding-inline: 14px; gap: 8px; }
-  .spec-v { font-size: 13px; }
   .detail-page .button.small { min-height: 34px; padding-inline: 10px; font-size: 12px; }
-  .info-card .panel-header { padding: 16px 14px; gap: 6px; }
-  .info-card .panel-header h2 { font-size: 15px; }
-  .info-card .panel-header .button { flex-shrink: 0; }
-  .recent-cap-btn { gap: 6px; padding: 10px; }
+  .overview { font-size: 13px; }
+  .recent-cap-btn { gap: 6px; }
   .cap-meta small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .cap-meta strong, .cap-right strong { font-size: 13px; }
   .cap-left { gap: 5px; }
-  .empty-actions { flex-wrap: wrap; justify-content: center; }
+  .cap-right { max-width: 48%; }
 }
 @media (max-width: 360px) {
   .switch-icon-btn { width: 26px; }
   .node-select { max-width: calc(100vw - 232px); }
-  .spec-grid { grid-template-columns: 1fr; }
-  .kpi-val { font-size: 16px; }
 }
 </style>

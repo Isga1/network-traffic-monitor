@@ -1,16 +1,15 @@
 <script setup lang="ts">
 import { useEventListener } from "@vueuse/core";
 import { computed, nextTick, ref } from "vue";
-import { useRouter } from "vue-router";
-import { describeNode, panelId, type NodeSnapshot } from "@/composables/useNodeStatus";
+import { describeNode, diskWarning, localImport, panelId, type NodeSnapshot } from "@/composables/useNodeStatus";
 import { useThemeStore } from "@/stores/theme";
 import type { NodeInfo } from "@/types";
+import { number } from "@/utils/format";
 import Icon from "@/components/common/AppIcon.vue";
 import NodeCard from "@/components/status/NodeCard.vue";
 
-const router = useRouter();
 const theme = useThemeStore();
-const props = defineProps<{ nodes: NodeInfo[]; snapshots: Map<string, NodeSnapshot> }>();
+const props = defineProps<{ nodes: NodeInfo[]; registryLoaded: boolean; snapshots: Map<string, NodeSnapshot> }>();
 
 type FilterTab = "all" | "online" | "offline" | "favorite";
 
@@ -19,8 +18,11 @@ const searchText = ref("");
 const searchExpanded = ref(false);
 const searchInputRef = ref<HTMLInputElement | null>(null);
 
+const panel = computed(() => props.nodes.find(node => node.node_id === panelId));
+const local = computed(() => props.snapshots.get(panelId));
+const localWarning = computed(() => diskWarning(local.value?.storage?.disk));
 const allCards = computed(() => props.nodes
-  .filter(node => theme.showLocalNode || node.node_id !== panelId)
+  .filter(node => node.node_id !== panelId)
   .map(describeNode));
 
 const counts = computed(() => {
@@ -77,6 +79,7 @@ function clearSearch() {
 }
 
 function handleKeydown(event: KeyboardEvent) {
+  if (!counts.value.all) return;
   const target = event.target as HTMLElement | null;
   const isEditable =
     target &&
@@ -99,12 +102,29 @@ useEventListener(window, "keydown", handleKeydown);
 
 <template>
   <div class="home-page">
-    <h1 class="visually-hidden">节点状态</h1>
-    <div class="home-toolbar">
-      <div class="filter-tabs" role="tablist" aria-label="节点筛选">
+    <section v-if="panel && theme.showLocalNode" aria-label="本地面板" class="local-tools">
+      <RouterLink class="local-title" to="/node/local" aria-label="查看本地面板详情">
+        <Icon name="database" :size="18" />本地面板<Icon name="chevron" :size="15" />
+      </RouterLink>
+      <RouterLink v-if="panel.health?.analysis_ready" class="button small primary" :to="localImport">
+        <Icon name="upload" :size="16" />导入抓包文件
+      </RouterLink>
+      <RouterLink v-else class="button small" :to="{ name: 'tasks' }">导入任务</RouterLink>
+      <RouterLink class="text-button" to="/node/local?tab=history">
+        历史批次 <span v-if="local?.history?.total != null">{{ number(local.history.total) }}</span>
+      </RouterLink>
+      <RouterLink class="text-button" to="/node/local?tab=analysis">流量分析</RouterLink>
+      <p v-if="local?.historyError" role="alert">本地批次读取失败 · {{ local.historyError }}</p>
+      <p v-if="local?.storageError" role="alert">本地存储状态暂不可用 · {{ local.storageError }}</p>
+      <p v-if="localWarning" role="alert">本地磁盘{{ localWarning }}</p>
+    </section>
+
+    <div v-if="registryLoaded" class="home-toolbar">
+      <h1>采集节点</h1>
+      <div v-if="counts.all" class="filter-tabs" role="tablist" aria-label="节点筛选">
         <button
           v-for="tab in ([
-            { key: 'all', label: '全部节点', count: counts.all },
+            { key: 'all', label: '全部', count: counts.all },
             { key: 'online', label: '在线', count: counts.online },
             { key: 'offline', label: '离线', count: counts.offline },
             { key: 'favorite', label: '收藏', count: counts.favorite },
@@ -122,7 +142,7 @@ useEventListener(window, "keydown", handleKeydown);
         </button>
       </div>
 
-      <div class="toolbar-right">
+      <div v-if="counts.all" class="toolbar-right">
         <div class="density-group" role="group" aria-label="卡片尺寸">
           <button
             v-for="size in ([
@@ -193,36 +213,15 @@ useEventListener(window, "keydown", handleKeydown);
       />
     </TransitionGroup>
 
-    <section v-else class="panel empty-glass">
-      <Icon name="server" :size="32" class="empty-ico" />
-      <h2>{{ searchText || activeFilter !== "all" ? "没有匹配的节点" : "暂无可用节点" }}</h2>
-      <p>
-        {{
-          searchText || activeFilter !== "all"
-            ? "尝试调整筛选条件或清除搜索关键词。"
-            : "前往后台管理登记远程采集节点，或开启本地观测节点。"
-        }}
-      </p>
-      <div class="empty-actions">
-        <button
-          v-if="searchText || activeFilter !== 'all'"
-          type="button"
-          class="button"
-          @click="
-            activeFilter = 'all';
-            clearSearch();
-          "
-        >
-          重置筛选
-        </button>
-        <button
-          type="button"
-          class="button primary"
-          @click="router.push({ name: 'nodes' })"
-        >
-          <Icon name="settings" :size="15" />前往后台配置
-        </button>
-      </div>
+    <section v-else-if="registryLoaded" class="empty-nodes" role="status">
+      <template v-if="searchText || activeFilter !== 'all'">
+        没有匹配的节点
+        <button type="button" class="button small" @click="activeFilter = 'all'; clearSearch()">重置筛选</button>
+      </template>
+      <template v-else>
+        暂无采集节点
+        <RouterLink class="button small" :to="{ name: 'nodes' }">登记节点</RouterLink>
+      </template>
     </section>
   </div>
 </template>
@@ -234,259 +233,68 @@ useEventListener(window, "keydown", handleKeydown);
   padding: var(--page-padding) var(--page-padding) 50px;
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  gap: 16px;
 }
 
-.home-toolbar {
+.local-tools, .local-title, .home-toolbar, .empty-nodes {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  gap: 8px 16px;
 }
-
-.filter-tabs {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 5px;
-  border-radius: 14px;
-  background: var(--glass-light-control, rgba(232, 242, 238, 0.72));
-  border: 1px solid var(--glass-light-border, rgba(255, 255, 255, 0.65));
-  backdrop-filter: blur(17px) saturate(145%);
-  -webkit-backdrop-filter: blur(17px) saturate(145%);
-  overflow-x: auto;
-  max-width: 100%;
-}
-
-.dark .filter-tabs {
-  background: var(--glass-dark-control, rgba(15, 22, 34, 0.76));
-  border-color: var(--glass-dark-border, rgba(255, 255, 255, 0.14));
-}
-
-.filter-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  height: 38px;
-  padding: 0 15px;
-  border-radius: 10px;
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--glass-light-muted-text);
-  white-space: nowrap;
-  transition: background-color 0.16s ease, color 0.16s ease;
-}
-
-.dark .filter-tab {
-  color: var(--glass-dark-muted-text);
-}
-
-.filter-tab:hover {
-  color: var(--glass-light-text);
-}
-
-.dark .filter-tab:hover {
-  color: var(--glass-dark-text);
-}
-
-.filter-tab.active {
-  background: rgba(255, 255, 255, 0.9);
-  color: #059669;
-  font-weight: 600;
-  box-shadow: 0 2px 10px -2px rgba(15, 23, 42, 0.12);
-}
-
-.dark .filter-tab.active {
-  background: rgba(255, 255, 255, 0.12);
-  color: #34d399;
-  box-shadow: 0 2px 12px -2px rgba(0, 0, 0, 0.4);
-}
-
-.tab-count {
-  font-size: 13px;
-  font-variant-numeric: tabular-nums;
-  opacity: 0.75;
-}
-
-.toolbar-right {
+.local-tools { border-bottom: 1px solid var(--line); padding-bottom: 16px; }
+.local-title { gap: 6px; font-size: 16px; font-weight: 650; }
+.local-title:hover { color: var(--green); }
+.local-tools .text-button { font-size: 14px; min-height: 34px; }
+.local-tools .button { font-size: 14px; }
+.local-tools p { flex-basis: 100%; color: var(--danger); font-size: 14px; overflow-wrap: anywhere; }
+.home-toolbar h1 { font-size: 20px; letter-spacing: normal; }
+.empty-nodes { font-size: 14px; color: var(--secondary); }
+.filter-tabs, .density-group, .toolbar-right, .search-input-box {
   display: flex;
   align-items: center;
-  gap: 10px;
-  margin-left: auto;
+  gap: 3px;
+  min-width: 0;
 }
-
-.density-group {
+.filter-tabs, .density-group, .search-trigger {
+  padding: 3px;
+  border-radius: 11px;
+  background: var(--glass-bg);
+  border: 1px solid var(--glass-edge);
+}
+.filter-tabs { overflow-x: auto; max-width: 100%; }
+.filter-tab, .density-btn, .search-trigger {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
-  padding: 5px;
-  border-radius: 14px;
-  background: var(--glass-light-control);
-  border: 1px solid var(--glass-light-border);
-  backdrop-filter: blur(17px);
-}
-
-.dark .density-group {
-  background: var(--glass-dark-control);
-  border-color: var(--glass-dark-border);
-}
-
-.density-btn {
-  height: 38px;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
   padding: 0 11px;
-  border-radius: 10px;
+  border-radius: 8px;
   font-size: 14px;
-  color: var(--glass-light-muted-text);
-  transition: background-color 0.15s ease, color 0.15s ease;
+  color: var(--secondary);
+  white-space: nowrap;
 }
-
-.dark .density-btn {
-  color: var(--glass-dark-muted-text);
-}
-
-.density-btn.active {
-  background: rgba(255, 255, 255, 0.88);
-  color: #059669;
-  font-weight: 600;
-}
-
-.dark .density-btn.active {
-  background: rgba(255, 255, 255, 0.12);
-  color: #34d399;
-}
-
-.search-wrap {
-  width: 46px;
-  transition: width 0.2s ease;
-}
-
-.search-wrap.expanded {
-  width: 240px;
-}
-
-.search-trigger {
-  width: 46px;
-  height: 46px;
-  border-radius: 14px;
-  display: grid;
-  place-items: center;
-  background: var(--glass-light-control);
-  border: 1px solid var(--glass-light-border);
-  backdrop-filter: blur(17px);
-  color: inherit;
-}
-
-.dark .search-trigger {
-  background: var(--glass-dark-control);
-  border-color: var(--glass-dark-border);
-}
-
-.search-input-box {
-  position: relative;
-  height: 46px;
-  display: flex;
-  align-items: center;
-}
-
-.search-input-box input {
-  width: 100%;
-  height: 46px;
-  padding: 0 36px 0 38px;
-  border-radius: 14px;
-  font-size: 15px;
-  background: var(--glass-light-card);
-  border: 1px solid var(--glass-light-border);
-  backdrop-filter: blur(17px);
-}
-
-.dark .search-input-box input {
-  background: var(--glass-dark-card);
-  border-color: var(--glass-dark-border);
-  color: var(--glass-dark-text);
-}
-
-.search-icon {
-  position: absolute;
-  left: 12px;
-  z-index: 1;
-  opacity: 0.6;
-  pointer-events: none;
-}
-
-.search-clear {
-  position: absolute;
-  right: 10px;
-  width: 26px;
-  height: 26px;
-  border-radius: 7px;
-  display: grid;
-  place-items: center;
-  opacity: 0.65;
-}
-
-.search-clear:hover {
-  opacity: 1;
-}
-
+.filter-tab:hover, .density-btn:hover, .search-trigger:hover { color: var(--ink); background: var(--hover); }
+.filter-tab.active, .density-btn.active { color: var(--green); background: var(--selected); font-weight: 650; }
+.filter-tab:focus-visible { outline-offset: -3px; }
+.tab-count { font-size: 13px; font-variant-numeric: tabular-nums; }
+.toolbar-right { gap: 10px; margin-left: auto; }
+.search-trigger { height: 40px; width: 40px; }
+.search-wrap.expanded { width: 240px; min-width: 0; }
+.search-input-box { position: relative; }
+.search-input-box input { width: 100%; height: 40px; padding: 0 32px; font-size: 14px; background: var(--glass-bg); }
+.search-icon, .search-clear { position: absolute; color: var(--secondary); }
+.search-icon { left: 10px; pointer-events: none; }
+.search-clear { right: 3px; display: grid; place-items: center; width: 30px; height: 30px; }
 .cards-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--card-width)), 1fr));
+  gap: 16px;
 }
-
-.cards-grid.grid-compact {
-  gap: 17px;
-}
-
-.cards-grid.grid-comfortable {
-  gap: 22px;
-}
-
-.cards-grid.grid-large {
-  gap: 26px;
-}
-
-@media (min-width: 640px) {
-  .cards-grid.grid-compact {
-    grid-template-columns: repeat(auto-fill, minmax(336px, 1fr));
-  }
-  .cards-grid.grid-comfortable {
-    grid-template-columns: repeat(auto-fill, minmax(432px, 1fr));
-  }
-  .cards-grid.grid-large {
-    grid-template-columns: repeat(auto-fill, minmax(650px, 1fr));
-  }
-}
-
-.empty-glass {
-  padding: 58px 29px;
-  text-align: center;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 12px;
-}
-
-.empty-ico {
-  opacity: 0.45;
-}
-
-.empty-glass h2 {
-  font-size: 19px;
-  font-weight: 600;
-}
-
-.empty-glass p {
-  font-size: 16px;
-  opacity: 0.72;
-  max-width: 420px;
-}
-
-.empty-actions {
-  display: flex;
-  gap: 12px;
-  margin-top: 10px;
-}
+.grid-compact { --card-width: 300px; gap: 12px; }
+.grid-comfortable { --card-width: 360px; }
+.grid-large { --card-width: 500px; gap: 20px; }
 
 .card-fade-enter-active,
 .card-fade-leave-active {
@@ -499,18 +307,19 @@ useEventListener(window, "keydown", handleKeydown);
   transform: translateY(10px) scale(0.985);
 }
 
-@media (max-width: 640px) {
-  .home-page { gap: 15px; }
+@media (max-width: 760px) {
   .density-group { display: none; }
-  .home-toolbar { gap: 6px; }
-  .filter-tabs { flex: 1; gap: 1px; justify-content: space-between; padding: 3px; }
-  .filter-tab { flex: 1; justify-content: center; font-size: 13px; padding: 0 4px; gap: 4px; }
-  .tab-count { font-size: 11px; }
+  .home-toolbar h1 { flex-basis: 100%; font-size: 18px; }
+  .home-toolbar { gap: 8px; }
+  .filter-tabs { flex: 1; gap: 1px; }
+  .filter-tab { flex: 1; padding: 0 4px; font-size: 13px; gap: 4px; }
+  .tab-count { font-size: 12px; }
   .home-toolbar:has(.expanded) .toolbar-right, .search-wrap.expanded { width: 100%; }
-  .empty-actions { flex-wrap: wrap; justify-content: center; }
 }
-@media (max-width: 360px) {
-  .filter-tab { font-size: 12px; }
-  .tab-count { display: none; }
+@media (max-width: 540px) {
+  .local-tools { gap: 4px 14px; padding-bottom: 10px; display: grid; grid-template-columns: 1fr auto; }
+  .local-tools .button { font-size: 13px; }
+  .local-tools .text-button { justify-self: start; }
+  .local-tools p { grid-column: 1 / -1; }
 }
 </style>

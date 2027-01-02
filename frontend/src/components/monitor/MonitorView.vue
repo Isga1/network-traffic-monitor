@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import InfoHint from "@/components/common/InfoHint.vue";
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import { fetchCaptureOptions } from "@/api/captures";
 import { APIError, querySignal } from "@/api/client";
@@ -304,8 +305,7 @@ onUnmounted(() => {
   <section class="panel iteration-panel" aria-label="持续监控">
     <div class="panel-header">
       <div>
-        <h2>持续监控</h2>
-        <p v-if="apiPrefix">每 2 秒检查采集状态和新数据。</p>
+        <h2>监控任务<InfoHint v-if="apiPrefix" label="监控刷新说明">每 2 秒检查采集状态和新数据。累计值不含正在写入或解析的分段。</InfoHint></h2>
       </div>
       <button v-if="apiPrefix" class="button small" @click="refresh()">刷新监控</button>
     </div>
@@ -386,7 +386,7 @@ onUnmounted(() => {
       </div>
     </form>
     <section v-if="options?.adaptive_summary && counterInterface" class="iteration-events" aria-label="网卡流量">
-      <h3>网卡流量 · 独立计数器</h3>
+      <h3>网卡流量 · 独立计数器<InfoHint label="网卡流量说明">RX＋TX 包含所有流量，采集预设和 IP 方向筛选不适用于这条曲线。计数重置或缺测的区间断线。</InfoHint></h3>
       <div class="iteration-toolbar">
         <label>网卡<select v-model="counterInterface" aria-label="流量计数网卡">
           <option v-for="item in options.items" :key="item.name" :value="item.name">{{ item.description }}</option>
@@ -396,7 +396,6 @@ onUnmounted(() => {
         </select></label>
         <span v-if="counterPage?.coverage_start">{{ date(counterPage.coverage_start) }} 至 {{ date(counterPage.coverage_end) }}</span>
       </div>
-      <p class="muted">网卡 RX＋TX 包含所有流量，采集预设和 IP 方向筛选不适用于这条曲线。计数重置或缺测的区间断线。</p>
       <p v-if="counterError" class="notice error">{{ counterError }}</p>
       <TrafficChart v-else-if="counterPage?.items.length" :points="counterPage.items" :metric="metric"
         :interval-seconds="counterPage.interval_seconds" respect-gaps />
@@ -554,8 +553,10 @@ onUnmounted(() => {
       <div class="iteration-toolbar">
         <select v-model="metric" aria-label="实时流量指标">
           <option value="packets">包数</option>
-          <option value="bytes">原始帧字节数</option></select
-        ><select
+          <option value="bytes">原始帧字节数</option>
+        </select>
+        <InfoHint label="实时流量统计说明">已确认采集并完成解析的空闲时间桶补零。采集中、待解析、中断和统计过期的区间不连线。</InfoHint>
+        <select
           v-model.number="interval"
           aria-label="实时曲线粒度"
           @change="refresh()"
@@ -563,7 +564,7 @@ onUnmounted(() => {
           <option :value="1">秒级</option>
           <option :value="60">分钟级</option>
           <option :value="3600">小时级</option></select
-        ><span class="muted">正在写入及解析中的分段尚未计入累计值</span>
+        >
       </div>
       <LiveTrafficChart
         :points="points"

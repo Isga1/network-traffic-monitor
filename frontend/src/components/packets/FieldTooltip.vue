@@ -92,7 +92,6 @@ onUnmounted(() => window.removeEventListener("resize", resize));
             .join("、")
         }}<span v-if="peers.length > 4">等 {{ peers.length }} 项</span>
       </div>
-      <p>悬停仅预览；点击可锁定，移开恢复原选中。</p>
     </aside></Teleport
   >
 </template>

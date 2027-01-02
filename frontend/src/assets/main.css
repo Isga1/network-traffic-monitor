@@ -102,13 +102,6 @@ small {
 .status-dot.offline {
   background: #cba068;
 }
-.eyebrow {
-  font-size: 10px;
-  letter-spacing: 2px;
-  color: var(--muted);
-  font-weight: 600;
-  margin-bottom: 9px;
-}
 h1 {
   font-size: 26px;
   font-weight: 600;
@@ -240,79 +233,36 @@ h1 {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 16px;
-}
-.metric-card {
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 17px 20px 15px;
+  padding: 14px 18px;
 }
 .metric-title {
-  font-size: 12px;
-  color: var(--muted);
+  font-size: 13px;
+  min-height: 26px;
+  color: var(--secondary);
   display: flex;
   align-items: center;
-  justify-content: space-between;
-}
-.metric-icon {
-  color: var(--muted);
-  background: var(--hover);
-  width: 28px;
-  height: 28px;
-  border-radius: 7px;
-  display: grid;
-  place-items: center;
+  gap: 4px;
 }
 .metric-value {
-  font-size: 30px;
+  font-size: clamp(20px, 2vw, 26px);
   line-height: 1.3;
-  letter-spacing: -0.8px;
+  overflow-wrap: anywhere;
   font-weight: 600;
-  color: var(--ink);
-  margin-top: 10px;
   font-variant-numeric: tabular-nums;
 }
 .metric-value small {
-  font-size: 12px;
-  letter-spacing: 0;
-  margin-left: 8px;
+  margin-left: 6px;
   font-weight: 400;
-  color: var(--muted);
-}
-.metric-foot {
-  font-size: 11px;
-  color: var(--muted);
-  margin-top: 11px;
-  display: flex;
-  gap: 5px;
-  align-items: center;
-}
-.tiny-dot {
-  background: #76a58a;
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
 }
 .capture-context {
   display: flex;
-  gap: 7px;
-  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 4px 16px;
   font-size: 12px;
-  color: var(--muted);
-  margin: 15px 2px 20px;
-  line-height: 1.7;
-}
-.capture-context > svg {
-  flex-shrink: 0;
-  margin-top: 1px;
-}
-.capture-context strong {
-  font-weight: 500;
   color: var(--secondary);
-}
-.context-divider {
-  padding: 0 13px;
-  color: var(--muted);
+  margin: 12px 2px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
 }
 .panel {
   background: var(--surface);
@@ -738,18 +688,6 @@ td small {
 .pagination.compact {
   font-size: 10px;
 }
-.analysis-note {
-  display: flex;
-  gap: 6px;
-  font-size: 11px;
-  color: var(--muted);
-  line-height: 1.8;
-  margin: 14px 2px;
-}
-.analysis-note svg {
-  flex-shrink: 0;
-  margin-top: 1px;
-}
 .notice {
   display: flex;
   align-items: center;
@@ -819,42 +757,6 @@ td small {
   font-size: 12px;
   color: var(--muted);
 }
-.welcome-panel {
-  min-height: 490px;
-  text-align: center;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  background: var(--surface);
-}
-.welcome-icon {
-  background: var(--selected);
-  border: 1px solid var(--line);
-  color: var(--green);
-  border-radius: 22px;
-  width: 82px;
-  height: 82px;
-  display: grid;
-  place-items: center;
-  margin-bottom: 28px;
-}
-.welcome-panel h2 {
-  font-size: 24px;
-  font-weight: 500;
-  margin: 9px 0 16px;
-}
-.welcome-panel p {
-  font-size: 12px;
-  line-height: 2;
-  color: var(--muted);
-  margin-bottom: 23px;
-}
-.welcome-panel small {
-  font-size: 11px;
-  margin-top: 18px;
-  letter-spacing: 1px;
-}
 .empty {
   padding: 45px 20px;
   text-align: center;
@@ -909,7 +811,7 @@ td small {
   border: 1px solid var(--line);
   border-radius: 13px;
   box-shadow: 0 25px 100px #102b3a20;
-  padding: 27px 30px 24px;
+  padding: 20px 24px;
   max-width: 520px;
   width: 100%;
   max-height: calc(100dvh - 40px);
@@ -940,29 +842,22 @@ td small {
 .modal-header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  margin-bottom: 8px;
-}
-.modal-header .eyebrow {
-  margin: 0;
+  gap: 4px;
+  margin-bottom: 12px;
 }
 .modal-header .icon-button {
+  margin-left: auto;
   color: var(--muted);
 }
 .upload-modal h2 {
   font-size: 22px;
   font-weight: 600;
 }
-.modal-description {
-  font-size: 12px;
-  color: var(--muted);
-  margin: 9px 0 22px;
-}
 .dropzone {
   border: 1px dashed var(--line);
   border-radius: 8px;
   background: var(--soft);
-  padding: 26px 15px;
+  padding: 14px 10px;
   display: flex;
   align-items: center;
   flex-direction: column;
@@ -976,19 +871,11 @@ td small {
   border-color: var(--green);
   background: var(--selected);
 }
-.dropzone-icon {
-  display: grid;
-  place-items: center;
-  width: 50px;
-  height: 50px;
-  border-radius: 12px;
-  border: 1px solid var(--line);
-  background: var(--surface);
-  color: var(--green);
-  margin-bottom: 3px;
-}
 .dropzone strong {
-  font-size: 12px;
+  display: inline-flex;
+  gap: 7px;
+  align-items: center;
+  font-size: 14px;
   font-weight: 500;
   max-width: 100%;
   word-break: break-all;
@@ -1004,49 +891,25 @@ td small {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
-  font-size: 12px;
-  margin-top: 21px;
+  gap: 4px;
+  font-size: 13px;
+  margin-top: 12px;
   color: var(--secondary);
 }
-.form-label > span {
-  font-size: 11px;
-  color: var(--muted);
-}
-.form-label > input {
-  width: 100%;
-  font-size: 12px;
-  padding: 11px 12px;
-  margin-top: 2px;
-}
-.field-help {
-  font-size: 11px;
-  color: var(--muted);
-  line-height: 1.8;
-  margin: 8px 0 0;
-}
-.retention-note {
-  display: flex;
-  align-items: flex-start;
+.form-label > input:not([type="checkbox"]) { width: 100%; }
+.form-label select { margin-left: auto; }
+.reclaim-option {
+  flex-wrap: nowrap;
   gap: 8px;
-  background: var(--soft);
-  border-radius: 6px;
-  padding: 12px;
-  color: var(--muted);
-  font-size: 11px;
-  line-height: 1.8;
-  margin-top: 20px;
+  cursor: pointer;
 }
-.retention-note svg {
-  flex-shrink: 0;
-  margin-top: 1px;
-}
+.reclaim-option input { flex: none; accent-color: var(--green); }
 .modal-actions {
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: 9px;
-  margin-top: 23px;
+  margin-top: 16px;
 }
 .upload-modal .notice {
   margin: 16px 0 0;
@@ -1064,9 +927,6 @@ td small {
   border: 0;
 }
 @media (min-width: 1600px) {
-  .metric-value {
-    font-size: 35px;
-  }
   table {
     font-size: 12px;
   }
@@ -1075,17 +935,8 @@ td small {
   }
 }
 @media (max-width: 1200px) {
-  .metric-card {
-    padding: 14px;
-  }
-  .metric-value {
-    font-size: 27px;
-  }
   .metrics {
     gap: 11px;
-  }
-  .metric-foot {
-    font-size: 10px;
   }
   .chart-controls {
     gap: 7px;
@@ -1109,17 +960,8 @@ td small {
   .metrics {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .metric-value {
-    font-size: 30px;
-  }
-  .metric-foot {
-    font-size: 11px;
-  }
   .chart-footer {
     font-size: 10px;
-  }
-  .chart-footer > .muted {
-    display: none;
   }
   .time-range {
     gap: 6px;
@@ -1132,10 +974,12 @@ td small {
     padding-left: 18px;
     padding-right: 18px;
   }
-  .history-panel table,
-  .tasks-panel table {
+  .history-panel table {
     min-width: 760px;
   }
+}
+@media (min-width: 721px) and (max-width: 900px) {
+  .tasks-panel table { min-width: 760px; }
 }
 @media (max-width: 600px) {
   h1 {
@@ -1167,32 +1011,16 @@ td small {
     font-size: 11px;
   }
   .metrics {
-    gap: 9px;
-  }
-  .metric-card {
     padding: 12px;
-  }
-  .metric-value {
-    font-size: 26px;
+    gap: 9px;
   }
   .metric-title {
     font-size: 12px;
-  }
-  .metric-icon {
-    width: 24px;
-    height: 24px;
-  }
-  .metric-foot {
-    font-size: 10px;
-    line-height: 1.6;
   }
   .capture-context {
     font-size: 11px;
     margin-top: 11px;
     margin-bottom: 14px;
-  }
-  .context-divider {
-    padding: 0 7px;
   }
   .panel-header {
     padding: 16px 13px 12px;
@@ -1287,9 +1115,6 @@ td small {
   .table-footer {
     padding: 11px 13px;
   }
-  .analysis-note {
-    font-size: 10px;
-  }
   .modal-backdrop {
     padding: 12px;
   }
@@ -1299,19 +1124,6 @@ td small {
   }
   .upload-modal h2 {
     font-size: 20px;
-  }
-  .modal-description {
-    font-size: 12px;
-  }
-  .welcome-panel {
-    min-height: 420px;
-    padding: 20px;
-  }
-  .welcome-panel h2 {
-    font-size: 21px;
-  }
-  .welcome-panel p {
-    font-size: 12px;
   }
   .notice {
     font-size: 12px;

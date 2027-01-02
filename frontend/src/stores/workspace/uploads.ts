@@ -51,7 +51,7 @@ export function createUploads(ctx: WorkspaceContext, route: RouteLocationNormali
     }
     uploadError.value = "";
     uploadOptions.value = null;
-    const limit = ctx.health?.value?.limits.max_upload_bytes;
+    const limit = ctx.health?.value?.limits?.max_upload_bytes;
     uploadEntries.value = Array.from(chosen, (file) => ({
       file,
       requestId: importRequestId(),
@@ -99,7 +99,7 @@ export function createUploads(ctx: WorkspaceContext, route: RouteLocationNormali
     if (event.key === "Escape") closeUpload();
     if (event.key !== "Tab") return;
     const nodes = modal.value?.querySelectorAll<HTMLElement>(
-      'button:not(:disabled), input:not(:disabled), [tabindex="0"]',
+      'button:not(:disabled), input:not(:disabled):not([tabindex="-1"]), select:not(:disabled), [tabindex="0"]',
     );
     if (!nodes?.length) return;
     const first = nodes[0]!;

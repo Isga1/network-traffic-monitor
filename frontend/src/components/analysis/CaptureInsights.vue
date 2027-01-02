@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import InfoHint from "@/components/common/InfoHint.vue";
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import { analysisPath, fetchInsights } from "@/api/analysis";
 import { querySignal } from "@/api/client";
@@ -235,8 +236,9 @@ onUnmounted(() => {
     <section class="panel insights-controls">
       <div class="panel-header">
         <div>
-          <h2>协议分布与远端排行</h2>
-          <p>每个包只计入一个协议类别；字节统一使用原始帧长度。</p>
+          <h2>协议分布与远端排行
+            <InfoHint label="协议分类说明">按原始帧长统计。每个包只计入一个类别，依次匹配 DNS、HTTP、QUIC、TLS、TCP、UDP、ICMP、ARP、其他或未知。“其余远端”包含未进入 Top N 的已归属流量。</InfoHint>
+          </h2>
         </div>
         <button class="button small" :disabled="busy" @click="load()">
           <Icon name="refresh" :size="14" />刷新统计
@@ -252,9 +254,10 @@ onUnmounted(() => {
           >图表<select v-model="chartType" aria-label="图表类型">
             <option value="pie">饼图</option>
             <option value="bar">柱状图</option>
-          </select></label
-        ><label
-          >排行数量<select v-model.number="topN" aria-label="Top N 数量">
+          </select>
+        </label>
+        <InfoHint label="图表操作说明">放大后拖动或用方向按钮平移。柱状图可用 Ctrl＋滚轮缩放、滑块平移。图例支持点击或键盘切换，PNG 导出完整图表。</InfoHint>
+        <label>排行数量<select v-model.number="topN" aria-label="Top N 数量">
             <option v-for="n in [5, 10, 20, 50]" :key="n" :value="n">
               Top {{ n }}
             </option>
@@ -311,10 +314,6 @@ onUnmounted(() => {
           ><span>浏览器本地时区，结束不含</span>
         </div>
       </form>
-      <p class="insight-help">
-        放大后可拖动图表平移，也可使用方向按钮；柱状图支持
-        Ctrl＋滚轮缩放和滑块平移。图例支持点击或键盘切换，PNG 导出完整图表。
-      </p>
     </section>
     <div v-if="busy && !data" class="panel empty" role="status">
       <span class="spinner" />正在汇总当前批次…
@@ -337,10 +336,6 @@ onUnmounted(() => {
       <div v-if="!data.total_packet_count" class="panel empty">
         没有符合筛选条件的数据包
       </div>
-      <p class="insight-help">
-        分类优先级：DNS → HTTP → QUIC → TLS → TCP → UDP → ICMP → ARP →
-        其他／未知。非零“其余远端”补齐未进入 Top N 的已归属流量。
-      </p>
       <p v-if="data.dimension_overflow && Object.values(data.dimension_overflow).some(item => item.packet_count)" class="insight-help">
         维度键达到保留上限，超出项计入「其他／其余」。排行使用已保留的键。
       </p>
@@ -384,8 +379,7 @@ onUnmounted(() => {
       <section class="panel hierarchy-panel">
         <div class="panel-header">
           <div>
-            <h2>协议层级统计（非互斥）</h2>
-            <p>同一包可经过多层协议。以下行不能相加作为批次总数。</p>
+            <h2>协议层级统计（非互斥）<InfoHint label="协议层级说明">同一包可经过多层协议，各行不能相加作为批次总数。</InfoHint></h2>
           </div>
           <button
             class="button small"

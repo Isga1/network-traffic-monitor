@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { storeToRefs } from "pinia";
 import { onMounted, ref } from "vue";
-import { RouterView, useRoute } from "vue-router";
+import { RouterView, useRoute, useRouter } from "vue-router";
 import { nodePrefix } from "@/api/nodes";
 import { usePolling } from "@/composables/usePolling";
 import { useWorkspaceSession } from "@/composables/useWorkspaceSession";
@@ -20,8 +20,9 @@ const emit = defineEmits<{ logout: [] }>();
 
 const store = useWorkspaceSession();
 const route = useRoute();
+const router = useRouter();
 const {
-  view, nodes, sourceNodeId, monitorNodeId, captureNodes, pageTitle, pageDescription,
+  view, nodes, sourceNodeId, monitorNodeId, captureNodes, pageTitle,
   removalTarget, health, connectionError, error, currentJob, pending, addressEditor, sourceName,
 } = storeToRefs(store);
 const {
@@ -45,20 +46,20 @@ onMounted(async () => {
   jobPoller.start();
   await initialize();
   resolvingSource.value = false;
+  if (route.name === "tasks" && route.query.upload === "1") {
+    await router.replace({ query: { ...route.query, upload: undefined } });
+    if (health.value?.analysis_ready && route.name === "tasks") await openUpload();
+  }
 });
 </script>
 
 <template>
-  <GlassHeader admin :health="health" :refreshing="refreshing" :authenticated="authenticated"
+  <GlassHeader admin :refreshing="refreshing" :authenticated="authenticated"
     @refresh="refreshAll" @logout="emit('logout')" />
   <main class="glass-main">
     <AdminLayout>
       <div class="admin-heading">
-        <div>
-          <div class="eyebrow">{{ $route.meta.eyebrow }}</div>
-          <h1>{{ pageTitle }}</h1>
-          <p>{{ pageDescription }}</p>
-        </div>
+        <h1>{{ pageTitle }}</h1>
         <div class="admin-actions">
           <button type="button" class="button small" :class="{ active: view === 'analysis' }"
             @click="store.openAnalysis()">
@@ -85,12 +86,12 @@ onMounted(async () => {
         "
       />
       <div
-        v-if="health && !health.analysis_ready"
+        v-if="health?.analysis_ready === false"
         class="notice warning"
         role="alert"
       >
         <Icon name="info" :size="18" /><span
-          >{{ health.tshark.message }}。本地导入不可用，历史结果和远程节点仍可访问。请在节点管理中检查运行环境。</span
+          >{{ health.tshark?.message || "解析引擎未就绪" }}。本地导入不可用。</span
         >
       </div>
       <div
@@ -147,12 +148,8 @@ onMounted(async () => {
               {{ node.name
               }}{{ node.reachability === "online" ? "" : " · 暂不可达" }}
             </option>
-          </select></label
-        ><span>{{
-          (view === 'monitor' ? monitorNodeId : sourceNodeId)
-            ? "采集与原始数据保存在该节点"
-            : "手动上传文件的本地分析结果"
-        }}</span>
+          </select>
+        </label>
       </div>
       <RouterView v-if="!resolvingSource" />
     </AdminLayout>
@@ -184,7 +181,6 @@ onMounted(async () => {
   margin: 4px 0 20px;
 }
 .admin-heading h1 { font-size: 25px; font-weight: 700; }
-.admin-heading p { margin-top: 5px; font-size: 13px; color: var(--secondary); }
 .admin-actions .active { background: var(--selected); color: var(--green); }
 @media (max-width: 640px) {
   .admin-actions { gap: 6px; }

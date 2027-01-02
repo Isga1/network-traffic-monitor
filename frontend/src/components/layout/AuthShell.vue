@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from "vue";
 import { APIError } from "@/api/client";
-import Icon from "@/components/common/AppIcon.vue";
 import GlassBackground from "./GlassBackground.vue";
 import ThemeButton from "./ThemeButton.vue";
 import * as auth from "@/api/auth";
@@ -63,17 +62,13 @@ onUnmounted(() =>
   <GlassBackground />
   <div v-if="ready && !required" class="glass-app-shell">
     <RouterView :authenticated="configured" @logout="logout" />
-    <footer class="glass-footer">
-      <span><Icon name="pulse" :size="15" />流量观测台 · Glassmorphism</span>
-      <span>节点卡片总览 · 深度流量分析 · 后台策略配置</span>
-    </footer>
   </div>
   <main v-else class="login-screen">
     <ThemeButton />
     <span v-if="!required && !error" class="spinner" role="status" aria-label="正在连接面板" />
     <form v-else class="login-card panel" @submit.prevent="login">
       <h1>流量观测台</h1>
-      <p>{{ required ? "登录后查看节点状态和管理后台" : "连接失败" }}</p>
+      <p v-if="!required">连接失败</p>
       <p v-if="error" role="alert" class="notice error">{{ error }}</p>
       <a v-if="challenged" href="/">打开面板首页进行验证</a>
       <template v-if="required"
@@ -97,27 +92,6 @@ onUnmounted(() =>
   min-height: 100vh;
   display: flex;
   flex-direction: column;
-}
-.glass-footer {
-  max-width: var(--page-width);
-  width: 100%;
-  margin: auto auto 0;
-  padding: 20px var(--page-padding) 28px;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 13px;
-  color: var(--muted);
-}
-.glass-footer span {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-@media (max-width: 600px) {
-  .glass-footer span:last-child { display: none; }
 }
 .login-screen {
   min-height: 100vh;

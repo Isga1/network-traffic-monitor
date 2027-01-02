@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import InfoHint from "@/components/common/InfoHint.vue";
 import { onMounted, onUnmounted, ref, watch } from "vue";
 import { evaluateAlerts, fetchAlerts } from "@/api/alerts";
 import { analysisPath } from "@/api/analysis";
@@ -105,8 +106,8 @@ watch(() => [props.refreshTick, props.rangeRevision], ([, revision], [, previous
       <div>
         <h2>
           批次告警<span class="count-pill">{{ number(data.total) }}</span>
+          <InfoHint label="告警窗口说明">显示触发窗口与分析选区相交的告警，观测值按触发窗口统计。重复评估同一规则版本不会新增重复告警，历史快照持续保留。</InfoHint>
         </h2>
-        <p>返回触发窗口与分析选区相交的告警，观测值保留触发窗口口径</p>
       </div>
       <div class="inline-actions">
         <button class="button small" @click="emit('manageRules')">
@@ -181,12 +182,6 @@ watch(() => [props.refreshTick, props.rangeRevision], ([, revision], [, previous
       <span>共 {{ number(data.total) }} 条告警</span>
       <PageControls label="告警" :page="data" :size="size" :busy="busy"
         @page="load($event)" @size="size = $event; load()" />
-    </div>
-    <div class="rule-note">
-      <Icon
-        name="info"
-        :size="15"
-      />重复评估同一规则版本不会新增重复告警；历史告警快照持续保留。
     </div>
   </section>
 </template>

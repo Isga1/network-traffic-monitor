@@ -85,16 +85,19 @@ test("上传、解析、曲线、筛选、分页、历史和窄屏布局", async
 });
 
 test("离线摘要显示留存层级并可从原包回源", async ({ page }) => {
+  const source = `summary-${crypto.randomUUID()}`;
   await page.goto("/admin/analysis");
   await page.getByRole("button", { name: "导入抓包文件", exact: true }).click();
   const modal = page.getByRole("dialog");
   await modal.locator("input[type=file]").setInputFiles(
     fileURLToPath(new URL("../../document/testdata/tcp-baseline.pcapng", import.meta.url)),
   );
+  await modal.getByLabel("来源标签").fill(source);
   await modal.getByLabel("本机 IP 或本地网段").fill("172.18.19.0/24");
   await modal.getByLabel("分析模式").selectOption("summary");
   await expect(modal.getByRole("checkbox", { name: /允许为本次导入回收/ })).toHaveCount(0);
   await modal.getByRole("button", { name: "开始导入" }).click();
+  await expect(page.getByRole("region", { name: "当前批次" })).toContainText(source, { timeout: 30000 });
   await expect(page.getByLabel("分析完整度")).toContainText("仅摘要", { timeout: 30000 });
   await expect(page.getByLabel("分析完整度")).toContainText("逐包索引 不可用");
   await page.getByRole("tab", { name: /数据包浏览/ }).click();
@@ -107,6 +110,7 @@ test("离线摘要显示留存层级并可从原包回源", async ({ page }) => 
 
 
 test("摘要批次可以回测 Web 预设并应用独立节点策略", async ({ page }) => {
+  const source = `web-${crypto.randomUUID()}`;
   await page.goto("/admin/analysis");
   await page.getByRole("button", { name: "导入抓包文件", exact: true }).click();
   const modal = page.getByRole("dialog");
@@ -114,8 +118,10 @@ test("摘要批次可以回测 Web 预设并应用独立节点策略", async ({ 
     fileURLToPath(new URL("../../document/testdata/tcp-baseline.pcapng", import.meta.url)),
   );
   await modal.getByLabel("分析模式").selectOption("summary");
+  await modal.getByLabel("来源标签").fill(source);
   await modal.getByLabel("本机 IP 或本地网段").fill("172.18.19.4");
   await modal.getByRole("button", { name: "开始导入" }).click();
+  await expect(page.getByRole("region", { name: "当前批次" })).toContainText(source, { timeout: 30000 });
   await expect(page.getByLabel("分析完整度")).toContainText("仅摘要", { timeout: 30000 });
   await page.getByRole("tab", { name: "异常事件" }).click();
   await page.getByLabel("回测策略").selectOption("web");
@@ -128,4 +134,90 @@ test("摘要批次可以回测 Web 预设并应用独立节点策略", async ({ 
   await page.getByLabel("场景预设").selectOption("web");
   await page.getByRole("button", { name: "应用预设" }).click();
   await expect(page.getByRole("table", { name: "异常检测规则" }).locator("tbody tr")).toHaveCount(8);
+});
+
+test("首页直接导入，窄屏说明按钮支持键盘、点击和 Esc 分层关闭", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.goto("/");
+  await page.getByRole("link", { name: "导入抓包文件" }).click();
+  const dialog = page.getByRole("dialog", { name: "导入抓包文件", exact: true });
+  await expect(dialog).toBeVisible();
+  await expect(page).toHaveURL("/admin/tasks");
+  const hint = dialog.getByRole("button", { name: "方向判定说明" });
+  await expect(hint).toHaveAttribute("aria-expanded", "false");
+  await hint.focus();
+  await page.keyboard.press("Enter");
+  await expect(hint).toHaveAttribute("aria-expanded", "true");
+  await expect(hint).toHaveAccessibleDescription(/留空时方向记为未知/);
+  const description = page.getByText(/多个 IP 或 CIDR/);
+  await expect(description).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press("Escape");
+  await expect(hint).toBeFocused();
+  await expect(description).toHaveCount(0);
+  await page.keyboard.press("Space");
+  await expect(description).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(dialog.getByLabel("本机 IP 或本地网段")).toBeFocused();
+  await expect(description).toHaveCount(0);
+  await dialog.getByLabel("分析模式").selectOption("summary");
+  await dialog.getByRole("button", { name: "分析明细说明" }).click();
+  await expect(page.getByText(/可按留存原包临时查包/)).toBeVisible();
+  await dialog.getByLabel("来源标签").click();
+  await expect(page.getByText(/可按留存原包临时查包/)).toHaveCount(0);
+  await dialog.locator("input[type=file]").setInputFiles({
+    name: "unsupported.txt", buffer: Buffer.from("invalid"), mimeType: "text/plain",
+  });
+  await expect(dialog.getByRole("status")).toContainText("请选择 PCAP 或 PCAPNG 文件");
+  await expect(dialog.getByRole("button", { name: "开始导入" })).toBeDisabled();
+  expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByRole("button", { name: "导入抓包文件" })).toBeEnabled();
+  await expect(dialog).toHaveCount(0);
+});
+
+test("空分析页只有一个本地导入操作，单文件解析进度和失败原因保持可见", async ({ page }) => {
+  const job = {
+    import_id: "job-test", filename: "sample.pcap", processed_packets: 13,
+    created_at: "2026-12-20T06:00:00Z", status: "analyzing",
+  };
+  let failed = false;
+  await page.route("**/api/v1/captures?*", route =>
+    route.fulfill({ json: { items: [], total: 0, offset: 0, limit: 10 } }));
+  await page.route("**/api/v1/imports?*", route =>
+    route.fulfill({ json: { items: [], total: 0, offset: 0, limit: 10 } }));
+  await page.route("**/api/v1/imports", route => route.fulfill({ status: 202, json: job }));
+  await page.route("**/api/v1/imports/job-test", route => route.fulfill({
+    json: failed ? { ...job, status: "failed", error: { message: "解析中断" } } : job,
+  }));
+  await page.goto("/admin/analysis");
+  await expect(page.getByText("暂无本地分析批次")).toBeVisible();
+  await expect(page.getByRole("button", { name: /导入.*抓包文件/ })).toHaveCount(1);
+  await expect(page.locator(".welcome-panel, .eyebrow, .glass-footer")).toHaveCount(0);
+  await page.getByRole("button", { name: "导入抓包文件" }).click();
+  await page.locator("input[type=file]").setInputFiles({
+    name: job.filename, buffer: Buffer.from("fixture"), mimeType: "application/octet-stream",
+  });
+  await page.getByRole("button", { name: "开始导入" }).click();
+  await expect(page.locator(".job-notice")).toContainText("已读取 13 个包");
+  failed = true;
+  await expect(page.locator(".job-notice")).toContainText("解析中断");
+  await expect(page.locator(".job-notice")).toContainText("导入失败");
+});
+
+test("窄屏任务列表直接显示失败原因和读取进度，长文件名不挤出结果", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  const job = {
+    import_id: crypto.randomUUID(), filename: "file-" + "x".repeat(90) + ".pcap",
+    status: "failed", error: { message: "抓包文件不完整" },
+    processed_packets: 0, created_at: "2026-12-20T06:00:00Z",
+  };
+  await page.route("**/api/v1/imports?*", route =>
+    route.fulfill({ json: { items: [job], total: 1, offset: 0, limit: 10 } }));
+  await page.goto("/admin/tasks");
+  const list = page.locator(".tasks-panel .table-scroll");
+  await expect(list.getByText(job.error.message)).toBeInViewport({ ratio: 1 });
+  await expect(list).toContainText("已读取包数 0");
+  expect(await list.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
 });

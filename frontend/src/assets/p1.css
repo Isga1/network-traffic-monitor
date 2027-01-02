@@ -1,16 +1,8 @@
 .source-switch {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 15px;
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  background: var(--soft);
-  padding: 10px 15px;
-  margin: 0 0 19px;
+  margin-bottom: 14px;
 }
 .source-switch label {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 9px;
   color: var(--secondary);
@@ -22,10 +14,6 @@
   min-width: 170px;
   max-width: 320px;
   color: var(--secondary);
-}
-.source-switch > span {
-  color: var(--muted);
-  font-size: 11px;
 }
 .inline-actions {
   display: flex;
@@ -188,20 +176,6 @@
   height: 14px;
   accent-color: #167c61;
 }
-.rule-note {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  font-size: 11px;
-  color: var(--muted);
-  line-height: 1.9;
-  padding: 13px 22px;
-  border-top: 1px solid var(--line);
-}
-.rule-note svg {
-  margin-top: 2px;
-  flex-shrink: 0;
-}
 .rules-panel table {
   min-width: 760px;
 }
@@ -237,19 +211,8 @@
   .capture-form label:nth-child(4) {
     grid-column: auto;
   }
-  .source-switch > span {
-    max-width: 180px;
-    text-align: right;
-    line-height: 1.7;
-  }
 }
 @media (max-width: 600px) {
-  .source-switch {
-    padding: 9px 11px;
-    flex-wrap: wrap;
-    gap: 7px;
-    margin-bottom: 14px;
-  }
   .source-switch label {
     font-size: 11px;
     gap: 6px;
@@ -259,11 +222,6 @@
     min-width: 0;
     flex: 1;
     max-width: none;
-  }
-  .source-switch > span {
-    font-size: 10px;
-    max-width: none;
-    text-align: left;
   }
   .node-grid {
     padding: 0 13px 15px;
@@ -310,10 +268,6 @@
   }
   .alerts-panel .panel-header .button {
     font-size: 11px;
-  }
-  .rule-note {
-    padding: 12px 13px;
-    font-size: 10px;
   }
   .analysis-tabs {
     gap: 17px;

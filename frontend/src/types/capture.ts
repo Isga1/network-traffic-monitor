@@ -156,6 +156,8 @@ export interface TrafficPage extends Page<TrafficPoint> {
 export interface Health {
   mode: "panel" | "agent";
   capture_ready: boolean;
+  capture_error?: string | null;
+  dumpcap?: { available: boolean; message?: string | null } | null;
   analysis_ready: boolean;
   tshark: { version: string | null; message: string | null };
   limits: {

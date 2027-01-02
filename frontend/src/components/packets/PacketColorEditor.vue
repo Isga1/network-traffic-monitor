@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import InfoHint from "@/components/common/InfoHint.vue";
 import { computed, onMounted, ref } from "vue";
 import { updatePacketColors } from "@/api/packets";
 import type { PacketSummary } from "@/types";
@@ -72,12 +73,11 @@ onMounted(() => dialog.value?.showModal());
   <dialog ref="dialog" class="removal-dialog coloring-dialog" aria-labelledby="coloring-title" @cancel.prevent="!busy && emit('close')">
     <form @submit.prevent="save">
       <div class="panel-header">
-        <h2 id="coloring-title">报文着色规则</h2>
+        <h2 id="coloring-title">报文着色规则<InfoHint label="着色顺序说明">按顺序使用第一个满足全部条件的启用规则，其余报文使用默认着色。</InfoHint></h2>
         <button type="button" class="text-button" :disabled="busy" @click="emit('close')">关闭</button>
       </div>
       <div class="coloring-body">
         <label class="coloring-enable"><input v-model="draft.enabled" :disabled="busy" type="checkbox" /> 启用自定义规则</label>
-        <p class="coloring-help">按顺序使用第一个满足全部条件的启用规则，其余报文使用默认着色。</p>
         <div class="coloring-grid">
           <div class="coloring-rule-list">
             <ol aria-label="着色顺序">

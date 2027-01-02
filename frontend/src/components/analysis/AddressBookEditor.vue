@@ -73,7 +73,6 @@ onMounted(() => { modal.value?.showModal(); void load(); });
       <label>信任标记 <select v-model="form.trust">
         <option value="neutral">普通</option><option value="trusted">信任</option><option value="watch">关注</option>
       </select></label>
-      <p class="muted">标记用于分析显示和筛选。</p>
       <p v-if="error" class="notice error" role="alert">{{ error }}</p>
       <div class="inline-actions">
         <button type="button" class="button" @click="emit('close')">关闭</button>

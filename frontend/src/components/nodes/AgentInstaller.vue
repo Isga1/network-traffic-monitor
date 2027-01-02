@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import InfoHint from "@/components/common/InfoHint.vue";
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { createEnrollment, fetchAgentRelease, fetchEnrollment, revokeEnrollment } from "@/api/enrollment";
 import { rotateCredentials } from "@/api/nodes";
@@ -98,8 +99,8 @@ onUnmounted(() => {
       <div>
         <h2>
           一键安装 Agent <small v-if="release">{{ release.version }}</small>
+          <InfoHint label="安装环境说明">支持 Debian 12／13 和 Ubuntu 22.04／24.04／26.04。自动识别 amd64／arm64，使用 apt 和 systemd，Agent 通过 WSS 主动连接。</InfoHint>
         </h2>
-        <p>Debian 12／13、Ubuntu 22.04／24.04／26.04 · 自动识别 amd64／arm64 · apt · systemd · 主动 WSS 连接</p>
       </div>
     </div>
     <p v-if="error" class="notice error" role="alert">{{ error }}</p>

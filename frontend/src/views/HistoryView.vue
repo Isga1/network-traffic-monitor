@@ -4,6 +4,7 @@ import { useWorkspaceStore } from "@/stores/workspace";
 import { batchStates, captureSelectionLimit } from "@/utils/files";
 import { bytes, date, number } from "@/utils/format";
 import { monitorStates } from "@/utils/labels";
+import InfoHint from "@/components/common/InfoHint.vue";
 import Icon from "@/components/common/AppIcon.vue";
 import EmptyState from "@/components/ui/empty/EmptyState.vue";
 import PageControls from "@/components/common/PageControls.vue";
@@ -27,8 +28,8 @@ defineProps<{ readonly?: boolean }>();
             <div>
               <h2>
                 批次与监控任务<span class="count-pill">{{ history.total }}</span>
+                <InfoHint label="批次排序说明">持续监控按已解析累计包数排序，逐包留存量随存储策略变化。</InfoHint>
               </h2>
-              <p>持续监控按已解析累计包数排序，逐包留存量随存储策略变化。</p>
             </div>
             <button v-if="historySort" class="text-button" @click="sortHistory()">默认顺序</button>
             <button class="button small" @click="run(() => loadHistory())">
@@ -167,7 +168,7 @@ defineProps<{ readonly?: boolean }>();
             <EmptyState
               v-if="!history.items.length"
               class="empty"
-              description="还没有已完成的批次，导入抓包文件开始分析。"
+              description="暂无已完成的批次"
             />
           </div>
           <div class="table-footer">

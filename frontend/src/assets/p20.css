@@ -99,10 +99,6 @@
   color: var(--muted);
   margin: 12px 2px;
 }
-.insights-controls .insight-help {
-  padding: 0 22px 16px;
-  margin: 0;
-}
 .insight-summary {
   padding: 14px 18px;
   border: 1px solid var(--line);

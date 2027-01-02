@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import InfoHint from "@/components/common/InfoHint.vue";
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { APIError, querySignal } from "@/api/client";
 import { evaluateEvents, fetchEvents, fetchPresets } from "@/api/detection";
@@ -103,7 +104,7 @@ watch(() => [props.tick, props.revision], ([, revision], [, old]) => {
 <template>
   <section class="panel">
     <div class="panel-header">
-      <div><h2>异常事件</h2><p>事件按节点、规则版本和关联实体归并。</p></div>
+      <h2>异常事件<InfoHint label="事件归并说明">事件按节点、规则版本和关联实体归并。</InfoHint></h2>
       <div class="inline-actions"><button class="button small" @click="emit('rules')">管理检测规则</button>
         <button class="button small" :disabled="busy || evaluating" @click="evaluate()">评估选区</button></div>
     </div>
@@ -114,7 +115,7 @@ watch(() => [props.tick, props.revision], ([, revision], [, old]) => {
         </select>
       </label>
       <button class="button small" :disabled="busy || evaluating" @click="evaluate(true)">回测选区</button>
-      <small>按报文时间模拟，选区最长一小时。回测结果不会写入告警。</small>
+      <InfoHint label="回测说明">按报文时间模拟，选区最长一小时。回测结果不会写入告警。</InfoHint>
     </div>
     <p v-if="error" class="notice error" role="alert">{{ error }}</p>
     <p v-if="notice" class="notice" role="status">{{ notice }}</p>
@@ -127,7 +128,7 @@ watch(() => [props.tick, props.revision], ([, revision], [, old]) => {
         : "选区内部分时段缺少逐包顺序与会话证据，相关异常规则在这些时段不可评估。" }}
     </p>
     <section v-if="(trial?.evaluation_rules ?? page?.evaluation_rules)?.length" class="detection-trial">
-      <h3>{{ trial ? "回测结果" : "最近评估范围" }}</h3>
+      <h3>{{ trial ? "回测结果" : "最近评估范围" }}<InfoHint label="评估条件说明">HTTP 路径规则需要明文请求及响应。SSH 规则只能使用建连元数据。</InfoHint></h3>
       <p v-if="!trial && page?.evaluation_range">{{ date(page.evaluation_range.start) }} 至 {{ date(page.evaluation_range.end) }}</p>
       <div class="table-scroll"><table aria-label="规则可评估性">
         <thead><tr><th>规则</th><th>状态</th><th>可评估窗口</th><th>限制</th><th v-if="trial">模拟状态变化</th></tr></thead>
@@ -146,7 +147,6 @@ watch(() => [props.tick, props.revision], ([, revision], [, old]) => {
       </details>
       <small v-if="visibility">读取段内明文 HTTP 请求 {{ number(visibility.http_requests || 0) }} / 响应 {{ number(visibility.http_responses || 0) }}
         · TLS / QUIC 帧 {{ number(visibility.encrypted_web || 0) }}</small>
-      <small>HTTP 路径规则需要明文请求及响应。SSH 规则只能使用建连元数据。</small>
     </section>
     <template v-if="page">
       <div class="table-scroll"><table aria-label="异常事件">

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import InfoHint from "@/components/common/InfoHint.vue";
 import { onUnmounted, reactive, ref, watch } from "vue";
 import { queryIps } from "@/api/analysis";
 import { APIError, querySignal } from "@/api/client";
@@ -87,7 +88,13 @@ onUnmounted(() => {
 <template>
   <section class="panel ip-explorer">
     <div class="panel-header">
-      <div><h2>IP 维度统计</h2><p>双向五元组按选区跨分段去重。入站、出站使用已保存的包方向。</p></div>
+      <h2>IP 维度统计
+        <InfoHint label="IP 统计说明">
+          双向五元组按选区跨分段去重。入站、出站使用已保存的包方向。
+          <template v-if="view === 'remote'">单侧匹配本机 IP 的包计入远端。两侧均匹配、均未匹配或缺少地址的包计为未归属。</template>
+          <template v-if="view === 'endpoints'">一个包可以计入两个不同 IP。</template>
+        </InfoHint>
+      </h2>
       <button class="button small" @click="emit('edit', '')">IP 地址簿</button>
     </div>
     <GeoIpProvenance :datasets="page?.geoip_status" />
@@ -107,8 +114,6 @@ onUnmounted(() => {
       <button class="button small" type="submit" :disabled="busy">筛选 IP</button>
       <button v-if="sort" class="text-button" type="button" @click="order()">默认顺序</button>
     </form>
-    <p v-if="view === 'remote'" class="muted attribution">单侧匹配本机 IP 的包计入远端。两侧均匹配、均未匹配或缺少地址的包计为未归属。</p>
-    <p v-if="view === 'endpoints'" class="muted attribution">一个包可以计入两个不同 IP。各行包数可用于端点分析。</p>
     <ParticipationNote :evidence="page?.participation" :empty="page?.total === 0" />
     <CoverageBanner v-if="page?.coverage?.partial_metadata" :coverage="page.coverage" />
     <p v-if="error" class="notice error" role="alert">{{ error }}</p>
@@ -151,7 +156,6 @@ onUnmounted(() => {
   </section>
 </template>
 <style scoped>
-.attribution { padding: 0 16px; font-size: 12px; }
 .ip-explorer table small { display: block; }
 .ip-explorer input[type=number] { width: 7rem; min-width: 0; }
 </style>

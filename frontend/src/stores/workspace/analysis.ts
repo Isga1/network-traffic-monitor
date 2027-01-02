@@ -63,28 +63,16 @@ export function createAnalysis(ctx: WorkspaceContext) {
   const activeFilters = computed(
     () => Object.values(appliedFilters).filter(Boolean).length,
   );
-  const duration = computed(() =>
-    capture.value?.start_time && capture.value.end_time
-      ? Math.max(
-          0,
-          (Date.parse(capture.value.end_time) - Date.parse(capture.value.start_time)) / 1000,
-        ).toFixed(2)
-      : "0.00",
-  );
-  const peak = computed(
-    () =>
-      traffic.value?.items.reduce(
-        (max, item) => Math.max(max, item.byte_count ?? 0),
-        0,
-      ) || 0,
-  );
-  const visiblePackets = computed(
-    () =>
-      traffic.value?.items.reduce(
-        (sum, item) => sum + (item.packet_count ?? 0),
-        0,
-      ) || 0,
-  );
+  const duration = computed(() => {
+    const elapsed = Date.parse(capture.value?.end_time ?? "") - Date.parse(capture.value?.start_time ?? "");
+    return Number.isFinite(elapsed) ? Math.max(0, elapsed / 1000).toFixed(2) : null;
+  });
+  const peak = computed(() => traffic.value?.items.reduce<number | null>(
+    (max, item) => item.byte_count == null ? max : Math.max(max ?? 0, item.byte_count), null,
+  ));
+  const visiblePackets = computed(() => traffic.value?.items.reduce<number | null>(
+    (sum, item) => item.packet_count == null ? sum : (sum ?? 0) + item.packet_count, null,
+  ));
   const timeParams = () => ({ start: appliedRange.start, end: appliedRange.end });
   const rangeKey = () =>
     JSON.stringify([ctx.sourceNodeId.value, selectedId.value, appliedRange.start, appliedRange.end]);

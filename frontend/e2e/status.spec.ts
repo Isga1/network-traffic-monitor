@@ -64,9 +64,12 @@ async function statusApi(page: Page) {
 test("节点首页只显示真实卡片，详情按需请求并保留节点来源", async ({ page }) => {
   const paths = await statusApi(page);
   await page.goto("/");
-  await expect(page.locator(".status-card")).toHaveCount(3);
-  await expect(page.getByText("暂无抓包批次", { exact: true }).first()).toBeVisible();
-  const card = page.getByRole("link", { name: "查看上海采集节点详情" });
+  await expect(page.locator(".status-card")).toHaveCount(2);
+  await expect(page.getByRole("tab", { name: "全部 2" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "本地面板" })).toBeVisible();
+  await expect(page.getByRole("article", { name: "本地面板" })).toHaveCount(0);
+  await expect(page.getByRole("article", { name: offline.name })).toContainText(offline.error);
+  const card = page.getByRole("article", { name: agent.name });
   await expect(card).toContainText("2 MiB");
   await expect(card).toContainText("28.0%");
   await expect(card).toContainText("2,048");
@@ -74,7 +77,7 @@ test("节点首页只显示真实卡片，详情按需请求并保留节点来�
   expect(await card.evaluate(el => getComputedStyle(el).backdropFilter)).toContain("blur");
   await expect(page.locator(".sidebar, .source-switch, form, input, select")).toHaveCount(0);
   expect(paths.some(path => /imports|traffic|interfaces|alert-rules/.test(path))).toBeFalsy();
-  await card.focus();
+  await card.getByRole("link", { name: "查看上海采集节点详情" }).focus();
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(`/node/${nodeId}`);
   await expect(page.getByRole("heading", { level: 1 })).toHaveText(agent.name);
@@ -121,13 +124,12 @@ test("暗夜主题跟随系统，手动切换后在详情和后台保持选择�
   await page.getByRole("button", { name: "切换到暗夜主题" }).click();
   await page.getByRole("link", { name: "返回节点首页" }).click();
   await expect(html).toHaveAttribute("data-theme", "dark");
-  await expect(page.locator(".status-card")).toHaveCount(3);
+  await expect(page.locator(".status-card")).toHaveCount(2);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
 
 test("两个节点在手机上按单列排列，旧地址仍能直接访问", async ({ page }) => {
   await statusApi(page);
-  await page.route(/\/api\/v1\/nodes(?:\?.*)?$/, route => route.fulfill({ json: { items: [agent] } }));
   await page.setViewportSize({ width: 375, height: 812 });
   await page.goto("/");
   const cards = page.locator(".status-card");
@@ -145,7 +147,7 @@ test("部分接口失败不影响其他记录，刷新可恢复，失效节点�
   await page.route(`**/nodes/${nodeId}/storage`, route =>
     route.fulfill({ status: 503, json: { error: { message: "存储读取超时" } } }), { times: 1 });
   await page.goto("/");
-  const card = page.getByRole("link", { name: "查看上海采集节点详情" });
+  const card = page.getByRole("article", { name: agent.name });
   await expect(card).toContainText("存储状态暂不可用");
   await expect(card).toContainText("2 MiB");
   await page.getByRole("button", { name: "刷新节点状态" }).click();
@@ -170,7 +172,7 @@ test("登录前不请求节点数据，退出后收起页面", async ({ page }) 
   expect(paths).not.toContain("/nodes");
   await page.getByLabel("管理员密码").fill("test-session");
   await page.getByRole("button", { name: "登录" }).click();
-  await expect(page.locator(".status-card")).toHaveCount(3);
+  await expect(page.locator(".status-card")).toHaveCount(2);
   await page.getByRole("button", { name: "退出登录" }).click();
   await expect(page.getByLabel("管理员密码")).toBeVisible();
   await expect(page.locator(".status-card")).toHaveCount(0);
@@ -180,15 +182,15 @@ test("节点收藏、筛选、键盘搜索和卡片尺寸独立生效", async ({
   await statusApi(page);
   await page.goto("/");
   const cards = page.locator(".status-card");
-  await expect(cards).toHaveCount(3);
+  await expect(cards).toHaveCount(2);
   await page.getByRole("button", { name: "收藏 上海采集节点" }).click();
   await expect(page).toHaveURL("/");
   await expect(cards.first()).toContainText(agent.name);
   await page.getByRole("tab", { name: "离线 1" }).click();
   await expect(cards).toHaveCount(1);
   await expect(cards).toContainText(offline.name);
-  await page.getByRole("tab", { name: "在线 2" }).click();
-  await expect(cards).toHaveCount(2);
+  await page.getByRole("tab", { name: "在线 1" }).click();
+  await expect(cards).toHaveCount(1);
   await page.keyboard.press("/");
   const search = page.getByRole("textbox", { name: "搜索节点" });
   await expect(search).toBeFocused();
@@ -207,7 +209,7 @@ test("节点收藏、筛选、键盘搜索和卡片尺寸独立生效", async ({
   await expect(cards).toContainText(agent.name);
   await page.getByRole("button", { name: "取消收藏 上海采集节点" }).click();
   await page.getByRole("button", { name: "重置筛选" }).click();
-  await expect(cards).toHaveCount(3);
+  await expect(cards).toHaveCount(2);
 });
 
 test("最近批次直达对应监控分析，切换节点时隔离请求和批次", async ({ page }) => {
@@ -243,7 +245,7 @@ test("最近批次直达对应监控分析，切换节点时隔离请求和批�
   expect(paths.some(path => path.includes(offline.node_id))).toBeFalsy();
 });
 
-test("外观设置兼容旧主题偏好，隐藏本地卡片后仍可通过后台恢复", async ({ page }) => {
+test("外观设置兼容旧主题偏好，隐藏本地入口后仍可通过后台恢复", async ({ page }) => {
   await statusApi(page);
   await page.addInitScript(() => localStorage.setItem("monitor-theme", "dark"));
   await page.goto("/");
@@ -252,18 +254,20 @@ test("外观设置兼容旧主题偏好，隐藏本地卡片后仍可通过后�
   await page.getByRole("button", { name: "主题与外观" }).click();
   await page.getByRole("button", { name: /亮色玻璃/ }).click();
   await page.getByRole("button", { name: "午夜极光" }).click();
-  await page.getByLabel(/首页展示本地观测节点卡片/).uncheck();
+  await page.getByLabel(/首页显示本地面板入口/).uncheck();
   await page.getByLabel(/减少动态效果/).check();
   await page.reload();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
   await expect(page.getByRole("button", { name: "午夜极光" })).toHaveAttribute("aria-pressed", "true");
-  await page.getByRole("link", { name: "返回节点卡片首页" }).click();
-  await expect(page.locator(".status-card")).toHaveCount(2);
-  await expect(page.locator(".pulse-ring")).toHaveCount(0);
-  await page.goto("/admin/appearance");
-  await page.getByLabel(/首页展示本地观测节点卡片/).check();
   await page.getByRole("link", { name: "返回节点首页" }).click();
-  await expect(page.locator(".status-card")).toHaveCount(3);
+  await expect(page.locator(".status-card")).toHaveCount(2);
+  await expect(page.getByRole("region", { name: "本地面板" })).toHaveCount(0);
+  await expect(page.locator("html")).toHaveClass(/reduce-motion/);
+  await page.goto("/admin/appearance");
+  await page.getByLabel(/首页显示本地面板入口/).check();
+  await page.getByRole("link", { name: "返回节点首页" }).click();
+  await expect(page.locator(".status-card")).toHaveCount(2);
+  await expect(page.getByRole("link", { name: "查看本地面板详情" })).toBeVisible();
 });
 
 test("监控和存储策略使用当前节点，存储高于清理线时仍提示恢复水位", async ({ page }) => {
@@ -275,9 +279,9 @@ test("监控和存储策略使用当前节点，存储高于清理线时仍提�
   const remote = { ...original, disk: { ...original.disk, safe: true, resume_safe: false } };
   await page.route(`**/nodes/${nodeId}/storage`, route => route.fulfill({ json: remote }));
   await page.goto("/");
-  const card = page.getByRole("link", { name: "查看上海采集节点详情" });
+  const card = page.getByRole("article", { name: agent.name });
   await expect(card).toContainText("未达恢复线");
-  await card.click();
+  await card.getByRole("link", { name: "查看上海采集节点详情" }).click();
   await page.getByRole("tab", { name: "持续监控" }).click();
   await expect(page.getByRole("button", { name: "启动持续监控" })).toBeVisible();
   expect(paths).toContain(`/nodes/${nodeId}/capture/interfaces`);
@@ -288,4 +292,113 @@ test("监控和存储策略使用当前节点，存储高于清理线时仍提�
   await expect(page.getByLabel("数据来源", { exact: true })).toHaveValue(nodeId);
   await expect(page.getByRole("region", { name: "存储策略" })).toBeVisible();
   expect(paths).not.toContain("/storage");
+});
+
+test("监控查询失败不沿用历史运行状态，缺失指标与实测零值分开显示", async ({ page }) => {
+  await statusApi(page);
+  await page.route(`**/nodes/${nodeId}/monitor/jobs?*`, route =>
+    route.fulfill({ status: 503, json: { error: { message: "任务查询超时" } } }), { times: 2 });
+  await page.route(`**/nodes/${nodeId}/storage`, route => route.fulfill({ json: {
+    ...storage, disk: { free_ratio: null, safe: false },
+  } }));
+  await page.route(`**/nodes/${nodeId}/captures?*`, route => route.fulfill({ json: {
+    items: [{ ...batch, total_packet_count: 0, total_byte_count: null }], total: 1,
+  } }));
+  await page.goto("/");
+  const card = page.getByRole("article", { name: agent.name });
+  await expect(card).toContainText("任务查询超时");
+  await expect(card).not.toContainText("持续监控中");
+  await expect(card).toContainText("监控累计");
+  await expect(card).toContainText("— · 0 包");
+  await expect(card).toContainText("空间不足");
+  await expect(card).not.toContainText(/0 B|NaN|%|undefined/);
+  await card.getByRole("link", { name: "查看上海采集节点详情" }).click();
+  await expect(page.locator(".summary")).toContainText("任务查询超时");
+  await expect(page.locator(".recent")).toContainText(batch.filename);
+  await expect(page.locator(".recent")).not.toContainText("实时更新");
+  await page.getByRole("button", { name: "刷新节点状态" }).click();
+  await expect(page.getByText("持续监控中", { exact: false })).toBeVisible();
+  await expect(page.locator(".storage-meters")).toContainText("空间不足");
+  await expect(page.locator(".storage-meters .disk")).toHaveCount(0);
+  await expect(page.locator(".recent")).not.toContainText(/0 B|NaN/);
+});
+
+test("仅本地面板时保留导入和登记入口，面板显隐沿用用户偏好", async ({ page }) => {
+  await statusApi(page);
+  await page.route(url => url.pathname === "/api/v1/nodes", route => route.fulfill({ json: { items: [] } }));
+  await page.goto("/");
+  await expect(page.getByText("暂无采集节点")).toBeVisible();
+  await expect(page.getByRole("link", { name: "登记节点" })).toHaveAttribute("href", "/admin/nodes");
+  await expect(page.getByRole("link", { name: "导入抓包文件" })).toHaveAttribute("href", "/admin/tasks?upload=1");
+  await expect(page.locator(".status-card, .filter-tabs, .density-group")).toHaveCount(0);
+  await page.evaluate(() => localStorage.setItem("ntm.showLocalNode", "false"));
+  await page.reload();
+  await expect(page.getByText("暂无采集节点")).toBeVisible();
+  await expect(page.getByRole("region", { name: "本地面板" })).toHaveCount(0);
+  await page.goto("/node/local");
+  await expect(page.getByRole("heading", { name: "本地面板" })).toBeVisible();
+});
+
+test("窄屏展示采集错误和旧版可查量，不把缺失列表视作空批次", async ({ page }) => {
+  await statusApi(page);
+  await page.setViewportSize({ width: 360, height: 800 });
+  const name = "采集节点-" + "x".repeat(65);
+  await page.route(url => url.pathname === "/api/v1/nodes", route => route.fulfill({ json: { items: [{
+    ...agent, name, health: { ...agent.health, capture_ready: false, capture_error: "读取采集网卡失败" },
+  }] } }));
+  await page.route(`**/nodes/${nodeId}/monitor/jobs?*`, route => route.fulfill({ json: { items: [] } }));
+  await page.route(`**/nodes/${nodeId}/captures?*`, route =>
+    route.fulfill({ json: { items: [{ ...batch, count_basis: undefined }], total: 1 } }));
+  await page.route(`**/nodes/${nodeId}/captures?*`, route => route.fulfill({ json: {} }), { times: 1 });
+  await page.goto("/");
+  const card = page.getByRole("article", { name });
+  await expect(card).toContainText("采集未就绪");
+  await expect(card.getByRole("alert").filter({ hasText: "读取采集网卡失败" })).toBeVisible();
+  await expect(card).toContainText("批次读取失败");
+  await expect(card).not.toContainText(/暂无抓包批次|历史批次 0/);
+  await page.getByRole("button", { name: "刷新节点状态" }).click();
+  await expect(card).toContainText("监控可查量");
+  await expect(card).not.toContainText(/监控累计|持续监控中/);
+  await expect(card.getByRole("link", { name: "管理节点" })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+});
+
+test("暂停和批次异常独立可见，重试后显示已确认的空批次", async ({ page }) => {
+  await statusApi(page);
+  await page.route(`**/nodes/${nodeId}/monitor/jobs?*`, route =>
+    route.fulfill({ json: { items: [{ status: "paused" }] } }));
+  let failed = true;
+  await page.route(`**/nodes/${nodeId}/captures?*`, route => failed
+    ? route.fulfill({ status: 503, json: { error: { message: "批次查询超时" } } })
+    : route.fulfill({ json: { items: [], total: 0 } }));
+  await page.goto("/");
+  const card = page.getByRole("article", { name: agent.name });
+  await expect(card).toContainText("监控已暂停");
+  await expect(card).toContainText("批次查询超时");
+  await expect(card).not.toContainText(/暂无抓包批次|历史批次 0|采集就绪/);
+  failed = false;
+  await page.getByRole("button", { name: "刷新节点状态" }).click();
+  await expect(card).toContainText("暂无抓包批次");
+  await expect(card.getByRole("link", { name: "历史批次 0" })).toHaveAttribute("href", `/node/${nodeId}?tab=history`);
+  await card.getByRole("link", { name: "持续监控" }).click();
+  await expect(page).toHaveURL(`/node/${nodeId}?tab=monitor`);
+});
+
+test("本地入口独立，读取节点失败时不显示空节点结论，解析错误直接可见", async ({ page }) => {
+  await statusApi(page);
+  await page.route("**/api/v1/health", route => route.fulfill({ json: {
+    analysis_ready: false, tshark: { message: "找不到 TShark" },
+  } }));
+  await page.route("**/api/v1/nodes?refresh=false", route => route.fulfill({
+    status: 503, json: { error: { message: "服务暂不可用" } },
+  }));
+  await page.goto("/");
+  await expect(page.getByRole("alert").filter({ hasText: "找不到 TShark" })).toBeVisible();
+  await expect(page.getByRole("alert").filter({ hasText: "节点列表读取失败" })).toBeVisible();
+  await expect(page.getByText("暂无采集节点")).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "导入抓包文件" })).toHaveCount(0);
+  await page.getByRole("link", { name: "查看本地面板详情" }).click();
+  await expect(page).toHaveURL("/node/local");
+  await expect(page.locator(".status-card, .overview-kpis")).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "存储策略" })).toBeVisible();
 });

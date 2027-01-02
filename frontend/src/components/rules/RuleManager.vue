@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import InfoHint from "@/components/common/InfoHint.vue";
 import { onMounted, reactive, ref, watch } from "vue";
 import { deleteAlertRule, fetchAlertRules, saveAlertRule } from "@/api/alerts";
 import type { AlertRule } from "@/types";
@@ -107,8 +108,8 @@ onMounted(load);
         <h2>
           阈值规则 · {{ sourceName
           }}<span class="count-pill">{{ rules.length }}</span>
+          <InfoHint label="阈值评估说明">按包方向分别评估每秒包数或原始帧字节数。新批次完成时自动评估，历史批次可在告警页手动评估。修改规则会产生新版本，修改或删除规则都保留已有告警快照。</InfoHint>
         </h2>
-        <p>每秒包数或原始帧字节数，按包方向独立判断</p>
       </div>
       <button class="button primary small" @click="edit()">
         <Icon name="filter" :size="16" />新建规则
@@ -162,8 +163,7 @@ onMounted(load);
         ><input v-model="form.enabled" type="checkbox" />启用此规则</label
       >
       <div class="rule-form-footer">
-        <span>新批次完成时自动评估；历史批次可在告警页手动评估。</span
-        ><button type="button" class="button small" @click="showForm = false">
+        <button type="button" class="button small" @click="showForm = false">
           取消</button
         ><button type="submit" class="button primary small" :disabled="busy">
           保存规则
@@ -240,14 +240,8 @@ onMounted(load);
         </tbody>
       </table>
       <div v-if="!rules.length" class="empty">
-        暂无规则。新建一条阈值规则后，后续批次将自动检测。
+        暂无规则
       </div>
-    </div>
-    <div class="rule-note">
-      <Icon
-        name="info"
-        :size="15"
-      />修改规则会产生新版本；已产生的告警保留当时的名称、阈值和观测值。删除规则也会保留历史告警。
     </div>
   </section>
 </template>

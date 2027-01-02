@@ -14,6 +14,7 @@ import CaptureAlerts from "@/components/analysis/CaptureAlerts.vue";
 import CoverageBanner from "@/components/capture/CoverageBanner.vue";
 import DetectionEvents from "@/components/analysis/DetectionEvents.vue";
 import GeoIpProvenance from "@/components/analysis/GeoIpProvenance.vue";
+import InfoHint from "@/components/common/InfoHint.vue";
 import Icon from "@/components/common/AppIcon.vue";
 import IpExplorer from "@/components/analysis/IpExplorer.vue";
 import IpLabel from "@/components/analysis/IpLabel.vue";
@@ -26,7 +27,7 @@ import TrafficChart from "@/components/analysis/TrafficChart.vue";
 const store = useWorkspaceStore();
 const {
   view, analysisTab, ipOpened, ipDrill, ipDrillSide, eventDrill, addressEditor, sourceNodeId,
-  sourceName, apiPrefix, packetFlowId, health, capture, selectedId, analysisKind, scopeTick,
+  sourceName, apiPrefix, packetFlowId, capture, selectedId, analysisKind, scopeTick,
   rangeRevision, windowPreset, autoRefresh, monitorQueryBase, analysisRange, scopeRefreshState,
   scopeError, fixedHistory, chartSelection, loading, captureLoading, flowLoading, trafficLoading,
   flows, flowSize, flowSort, traffic, filters, range, appliedRange, trafficDirection, metric,
@@ -36,7 +37,7 @@ const {
 const {
   scoped, openIps, drillIp, showEvidence, returnEvents, showPackets, analysisRoot, refreshScope,
   timezone, run, timeParams, loadFlows, loadTraffic, applyFilters, resetFilters, applyRange,
-  selectTimeline, interactTimeline, changePreset, resumeLive, sortFlows, openUpload,
+  selectTimeline, interactTimeline, changePreset, resumeLive, sortFlows,
 } = store;
 
 const CaptureInsights = defineAsyncComponent(() => import("@/components/analysis/CaptureInsights.vue"));
@@ -44,32 +45,9 @@ const CaptureInsights = defineAsyncComponent(() => import("@/components/analysis
 
 <template>
           <LoadingState v-if="loading || captureLoading" label="正在加载分析结果…" />
-          <div v-else-if="!capture" class="panel welcome-panel">
-            <div class="welcome-icon"><Icon name="pulse" :size="36" /></div>
-            <span class="eyebrow">YOUR NETWORK, IN FOCUS</span>
-            <h2>
-              {{
-                sourceNodeId ? "该节点暂无已完成的采集" : "让网络流量变得清晰"
-              }}
-            </h2>
-            <p>
-              <template v-if="sourceNodeId"
-                >在节点管理中创建采集任务。完成后即可在这里查看流、曲线和数据包。</template
-              >
-              <template v-else
-                >导入一份 PCAP / PCAPNG 文件，查看双向会话与秒级流量。<br />分析记录自动保存，下次打开即可继续。</template
-              >
-            </p>
-            <button
-              class="button primary"
-              :disabled="!sourceNodeId && !health?.analysis_ready"
-              @click="sourceNodeId ? (view = 'nodes') : openUpload()"
-            >
-              <Icon :name="sourceNodeId ? 'network' : 'upload'" :size="18" />{{
-                sourceNodeId ? "前往节点管理" : "导入第一份抓包文件"
-              }}</button
-            ><small>支持 IPv4 / IPv6 · TCP / UDP</small>
-          </div>
+          <EmptyState v-else-if="!capture" class="py-4" :title="sourceNodeId ? '该节点暂无已完成的采集' : '暂无本地分析批次'">
+            <button v-if="sourceNodeId" class="button small" @click="view = 'nodes'">前往节点管理</button>
+          </EmptyState>
           <template v-else>
             <section class="capture-bar" aria-label="当前批次">
               <span class="file-icon"><Icon name="file" :size="22" /></span>
@@ -146,53 +124,28 @@ const CaptureInsights = defineAsyncComponent(() => import("@/components/analysis
               :coverage="capture.coverage"
               :detail-path="analysisKind === 'monitor' ? coveragePath(scoped(analysisRoot()), timeParams()) : undefined"
             />
-            <section class="metrics" aria-label="批次摘要">
-              <article class="metric-card">
-                <div class="metric-title">
-                  数据包总数<span class="metric-icon"
-                    ><Icon name="network" :size="18"
-                  /></span>
+            <section class="metrics glass-pane" aria-label="批次摘要">
+              <div>
+                <div class="metric-title">数据包总数</div>
+                <div class="metric-value">
+                  {{ capture.coverage?.totals_available === false ? "不可用" : number(capture.total_packet_count) }}
+                  <small v-if="capture.coverage?.totals_available !== false && capture.total_packet_count != null">包</small>
+                </div>
+              </div>
+              <div>
+                <div class="metric-title">原始帧总流量
+                  <InfoHint label="流量统计说明">按抓包记录中的原始帧长统计。</InfoHint>
                 </div>
                 <div class="metric-value">
-                  {{
-                    capture.coverage?.totals_available === false
-                      ? "不可用"
-                      : number(capture.total_packet_count)
-                  }}<small>包</small>
+                  {{ capture.coverage?.totals_available === false ? "不可用" : bytes(capture.total_byte_count).split(" ")[0] }}
+                  <small v-if="capture.coverage?.totals_available !== false">{{ bytes(capture.total_byte_count).split(" ")[1] }}</small>
                 </div>
-                <div class="metric-foot">
-                  <span class="tiny-dot" />{{
-                    capture.analysis_statistics_available === false
-                      ? "不可用"
-                      : number(capture.analyzed_packet_count)
-                  }}
-                  {{ capture.offline_analysis ? "包含可识别的 TCP／UDP 端点" : "包纳入流统计" }}
-                </div>
-              </article>
-              <article class="metric-card">
-                <div class="metric-title">
-                  原始帧总流量<span class="metric-icon"
-                    ><Icon name="pulse" :size="18"
-                  /></span>
-                </div>
-                <div class="metric-value">
-                  {{
-                    capture.coverage?.totals_available === false
-                      ? "不可用"
-                      : bytes(capture.total_byte_count).split(" ")[0]
-                  }}<small>{{
-                    capture.coverage?.totals_available === false
-                      ? ""
-                      : bytes(capture.total_byte_count).split(" ")[1]
-                  }}</small>
-                </div>
-                <div class="metric-foot">按抓包记录中的原始帧长统计</div>
-              </article>
-              <article class="metric-card">
-                <div class="metric-title">
-                  双向会话<span class="metric-icon"
-                    ><Icon name="dashboard" :size="18"
-                  /></span>
+              </div>
+              <div>
+                <div class="metric-title">双向会话
+                  <InfoHint label="会话聚合说明">
+                    {{ analysisKind === "monitor" ? "跨分段" : "批次内" }}按双向五元组聚合，可能合并重复连接。TCP Flags 可在包元数据中查询。
+                  </InfoHint>
                 </div>
                 <div class="metric-value">
                   {{
@@ -201,29 +154,13 @@ const CaptureInsights = defineAsyncComponent(() => import("@/components/analysis
                       : number(shownFlowCount)
                   }}<small v-if="shownFlowCount != null && (capture.metadata_available || !capture.offline_analysis)">组</small>
                 </div>
-                <div class="metric-foot">
-                  {{
-                    analysisKind === "monitor"
-                      ? "跨分段按双向五元组聚合"
-                      : "按批次内双向五元组聚合"
-                  }}
+              </div>
+              <div>
+                <div class="metric-title">采集持续时间
+                  <InfoHint label="采集时长说明">{{ analysisKind === "monitor" ? "已解析采集文件覆盖的时间跨度。" : "首包至末包的时间跨度。" }}</InfoHint>
                 </div>
-              </article>
-              <article class="metric-card">
-                <div class="metric-title">
-                  采集持续时间<span class="metric-icon"
-                    ><Icon name="clock" :size="18"
-                  /></span>
-                </div>
-                <div class="metric-value">{{ duration }}<small>秒</small></div>
-                <div class="metric-foot">
-                  {{
-                    analysisKind === "monitor"
-                      ? "已解析采集文件覆盖的时间跨度"
-                      : "首包至末包的时间跨度"
-                  }}
-                </div>
-              </article>
+                <div class="metric-value">{{ duration ?? "—" }}<small v-if="duration != null">秒</small></div>
+              </div>
             </section>
             <div v-if="capture.offline_analysis?.published" class="notice" aria-label="分析完整度">
               <strong>{{ offlineLevel[capture.offline_analysis.published] }}</strong>
@@ -240,41 +177,18 @@ const CaptureInsights = defineAsyncComponent(() => import("@/components/analysis
               <div v-if="capture.offline_analysis.thresholds === 'unavailable'">当前批次的速率阈值未评估。</div>
             </div>
             <div class="capture-context">
-              <Icon name="info" :size="15" /><span
-                >本机 IP：<strong>{{
-                  [...capture.local_ips, ...(capture.local_networks || [])].join("、") || localIpReason(capture.local_ip_status?.reason) || "未指定，方向记为未知"
-                }}</strong
-                ><span class="context-divider">|</span>未纳入统计：{{
-                  capture.analysis_statistics_available === false
-                    ? "不可用"
-                    : number(capture.skipped_packet_count)
-                }}
-                包<template v-if="unknownDirection(capture.direction_statistics)">
-                  <span class="context-divider">|</span>{{ unknownDirection(capture.direction_statistics) }}
-                </template><span v-if="!capture.raw_available" class="context-divider"
-                  >|</span
-                ><span v-if="!capture.raw_available"
-                  >原始文件已清理，汇总结果保留</span
-                ></span
-              >
+              <span>本机 IP {{ [...capture.local_ips, ...(capture.local_networks || [])].join("、") || localIpReason(capture.local_ip_status?.reason) || "未指定，方向记为未知" }}</span>
+              <template v-if="capture.analysis_statistics_available !== false">
+                <span>{{ capture.offline_analysis ? "可识别 TCP／UDP 端点" : "纳入流统计" }} {{ number(capture.analyzed_packet_count) }} 包</span>
+                <span>未纳入统计 {{ number(capture.skipped_packet_count) }} 包</span>
+              </template>
+              <span v-else>流统计包数不可用</span>
+              <span v-if="unknownDirection(capture.direction_statistics)">{{ unknownDirection(capture.direction_statistics) }}</span>
+              <span v-if="!capture.raw_available">原始文件已清理，汇总结果保留</span>
+              <span v-else-if="!capture.offline_analysis">原包层 {{ capture.raw_layer === "mixed" ? "按分段保留" : capture.raw_layer || "L0" }}</span>
+              <span v-if="capture.raw_layer === 'L1'">每包最多保留 {{ capture.raw_snaplen }} B</span>
+              <span v-if="!capture.tool_statistics?.available">工具丢包计数不可用</span>
             </div>
-
-            <p class="capture-context">
-              原包层：{{
-                capture.raw_available
-                  ? capture.raw_layer === "mixed"
-                    ? "按分段保留"
-                    : capture.raw_layer || "L0"
-                  : "不可用"
-              }}<span v-if="capture.raw_layer === 'L1'">
-                · 每包最多保留 {{ capture.raw_snaplen }} B</span
-              >。会话按批次双向五元组聚合，可能合并重复连接；TCP Flags
-              可在包元数据中查询。工具丢包计数{{
-                capture.tool_statistics?.available
-                  ? "见下方实测值"
-                  : "不可用（未估算）"
-              }}。
-            </p>
             <p
               v-if="capture.tool_statistics?.available"
               class="capture-context"
@@ -353,8 +267,12 @@ const CaptureInsights = defineAsyncComponent(() => import("@/components/analysis
                       流量趋势<span class="label-subtle"
                         >{{ trafficInterval }} 秒粒度</span
                       >
+                      <InfoHint label="趋势统计说明">
+                        按每个包的实际采集时间统计。
+                        {{ analysisKind === "monitor" ? "已确认覆盖的空闲桶补零，待解析、中断和过期区间断开。" : "覆盖范围内的空秒补零。" }}
+                        单击或拖动框选，滚轮缩放选区，拖动顶栏平移，双击全选。
+                      </InfoHint>
                     </h2>
-                    <p>按每个包的实际采集时间统计</p>
                   </div>
                   <div class="chart-controls">
                     <select
@@ -487,11 +405,6 @@ const CaptureInsights = defineAsyncComponent(() => import("@/components/analysis
                       ›
                     </button>
                   </div>
-                  <span v-else class="muted">{{
-                    analysisKind === "monitor"
-                      ? "已确认覆盖的空闲桶补零；待解析、中断及过期区间断开"
-                      : "覆盖范围内的空秒补零"
-                  }}</span>
                 </div>
               </section>
 
@@ -512,10 +425,12 @@ const CaptureInsights = defineAsyncComponent(() => import("@/components/analysis
                       双向会话<span class="count-pill">{{
                         number(flows.total)
                       }}</span>
+                      <InfoHint label="会话方向说明">
+                        曲线使用包方向，会话按 TCP SYN 发起方判定方向。未指定本机 IP、未捕获握手或发起方冲突时，方向为未知。
+                        <template v-if="appliedRange.start || appliedRange.end">包数和字节数按选区聚合。</template>
+                      </InfoHint>
                     </h2>
-                    <p>方向按 TCP SYN 发起方判定<span v-if="appliedRange.start || appliedRange.end"> · 包数与字节数按选区聚合</span></p>
                   </div>
-                  <span class="label-subtle">IPv4 / IPv6 · TCP / UDP</span>
                 </div>
                 <GeoIpProvenance :datasets="flows.geoip_status" />
                 <form class="flow-filters" @submit.prevent="applyFilters">
@@ -654,13 +569,6 @@ const CaptureInsights = defineAsyncComponent(() => import("@/components/analysis
                     @page="run(() => loadFlows($event))" @size="flowSize = $event; run(() => loadFlows())" />
                 </div>
               </section>
-              <div class="analysis-note">
-                <Icon
-                  name="info"
-                  :size="14"
-                />曲线统计包方向，列表筛选会话发起方向；两者独立计算。未指定本机
-                IP、未捕获握手或发起方冲突时，方向为未知。
-              </div>
             </template>
             <PacketExplorer
               v-else-if="analysisTab === 'packets'"

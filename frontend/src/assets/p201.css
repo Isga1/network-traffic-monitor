@@ -104,11 +104,6 @@
   padding-top: 6px;
   color: #8c753e;
 }
-.field-tooltip p {
-  font-size: 9px;
-  color: #a7976e;
-  margin-top: 6px;
-}
 @media (max-width: 600px) {
   .packet-inspector .selected-field {
     height: 84px;

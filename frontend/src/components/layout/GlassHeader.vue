@@ -4,10 +4,9 @@ import { computed } from "vue";
 import { useRoute } from "vue-router";
 import { panelId } from "@/composables/useNodeStatus";
 import { useThemeStore } from "@/stores/theme";
-import type { Health } from "@/types";
 import Icon from "@/components/common/AppIcon.vue";
 
-defineProps<{ authenticated?: boolean; health?: Health | null; refreshing: boolean; admin?: boolean }>();
+defineProps<{ authenticated?: boolean; refreshing: boolean; admin?: boolean }>();
 const emit = defineEmits<{ logout: []; refresh: [] }>();
 
 const route = useRoute();
@@ -31,20 +30,10 @@ const adminQuery = computed(() =>
         </span>
         <span class="header-brand-text">
           <strong>流量观测台</strong>
-          <small>NETWORK OBSERVATORY</small>
         </span>
       </RouterLink>
 
       <div class="header-actions">
-        <span
-          class="header-status-pill"
-          :class="{ degraded: !health?.analysis_ready }"
-          :title="health?.analysis_ready ? '本地解析引擎在线' : (health?.tshark?.message || '检查运行环境')"
-        >
-          <i class="status-dot" :class="{ offline: !health?.analysis_ready }" />
-          <span class="hide-xs">{{ health?.analysis_ready ? "引擎在线" : "服务待检" }}</span>
-        </span>
-
         <button
           type="button"
           class="header-icon-btn"
@@ -121,7 +110,7 @@ const adminQuery = computed(() =>
 .glass-header-inner {
   max-width: var(--page-width);
   margin: 0 auto;
-  height: 72px;
+  height: 64px;
   padding: 0 var(--page-padding);
   display: flex;
   align-items: center;
@@ -145,7 +134,7 @@ const adminQuery = computed(() =>
   display: grid;
   place-items: center;
   color: #fff;
-  background: linear-gradient(135deg, #10b981, #059669);
+  background: #047857;
   box-shadow: 0 10px 22px -10px rgba(16, 185, 129, 0.7);
   flex-shrink: 0;
 }
@@ -164,47 +153,11 @@ const adminQuery = computed(() =>
   white-space: nowrap;
 }
 
-.header-brand-text small {
-  font-size: 11px;
-  letter-spacing: 1.4px;
-  opacity: 0.65;
-  margin-top: 2px;
-}
-
 .header-actions {
   display: flex;
   align-items: center;
   gap: 10px;
   flex-shrink: 0;
-}
-
-.header-status-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  height: 38px;
-  padding: 0 13px;
-  border-radius: 999px;
-  font-size: 14px;
-  background: rgba(16, 185, 129, 0.12);
-  color: #0f766e;
-  border: 1px solid rgba(16, 185, 129, 0.22);
-}
-
-.dark .header-status-pill {
-  color: #6ee7b7;
-  background: rgba(16, 185, 129, 0.14);
-  border-color: rgba(16, 185, 129, 0.28);
-}
-
-.header-status-pill.degraded {
-  background: rgba(245, 158, 11, 0.14);
-  color: #b45309;
-  border-color: rgba(245, 158, 11, 0.28);
-}
-
-.dark .header-status-pill.degraded {
-  color: #fcd34d;
 }
 
 .header-icon-btn,
@@ -244,7 +197,7 @@ const adminQuery = computed(() =>
 
 .header-pill-btn.active:hover { filter: brightness(0.92); }
 .glass-header .header-pill-btn.active {
-  background: linear-gradient(135deg, #10b981, #059669);
+  background: #047857;
   color: #fff;
   border-color: transparent;
 }
@@ -260,7 +213,7 @@ const adminQuery = computed(() =>
 }
 
 @media (max-width: 720px) {
-  .hide-sm, .header-brand-text small { display: none; }
+  .hide-sm { display: none; }
   .glass-header-inner { height: 62px; gap: 6px; }
   .header-brand { gap: 8px; }
   .header-brand-mark { width: 36px; height: 36px; }
@@ -269,7 +222,6 @@ const adminQuery = computed(() =>
   .header-icon-btn, .header-pill-btn { height: 36px; padding: 0 9px; }
 }
 @media (max-width: 550px) {
-  .header-status-pill { display: none; }
   .header-pill-btn span { display: none; }
 }
 @media (max-width: 340px) {

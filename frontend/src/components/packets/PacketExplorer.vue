@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import InfoHint from "@/components/common/InfoHint.vue";
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from "vue";
 import { analysisPath } from "@/api/analysis";
 import { APIError, querySignal } from "@/api/client";
@@ -687,8 +688,8 @@ watch(
       <div>
         <h2 id="packets-title">
           数据包浏览<span class="count-pill">{{ number(packets.total) }}</span>
+          <InfoHint label="协议识别说明">协议名称由 TShark 识别。</InfoHint>
         </h2>
-        <p>协议名称由 TShark 实际识别</p>
       </div>
       <button v-if="sorting" type="button" class="text-button" @click="sortPackets()">默认顺序</button>
       <button
@@ -955,6 +956,7 @@ watch(
         <h2 id="packet-detail-title">
           数据包 #{{ selected.packet_id
           }}<span class="protocol-badge">{{ selected.protocol }}</span>
+          <InfoHint label="字段定位说明">展开协议树查看字段。Hex / ASCII 仅显示已捕获内容。点击字节锁定最具体字段（绿色），悬停仅预览（琥珀色）。</InfoHint>
         </h2>
         <p>
           原始帧长 {{ number(selected.frame_length) }} B · 实际捕获
@@ -1078,7 +1080,7 @@ watch(
               : "ASCII"
         }}</span
       >
-      <Icon name="info" :size="14" /><template v-if="selectedField"
+      <template v-if="selectedField"
         ><code>{{ selectedField.name || "字段" }}</code
         ><span v-if="selectedRange"
           >偏移 {{ selectedField.position }} · 长度
@@ -1093,14 +1095,9 @@ watch(
           }}（从所选范围最高位 0 开始），高亮其所在字节</span
         ></template
       ><span v-else-if="selectedByte != null"
-        >字节 {{ selectedByte }} 未匹配可靠字段，仅锁定该字节。</span
-      ><span v-else
-        >展开协议树查看字段；Hex / ASCII
-        直接取自原始抓包，不补齐未捕获内容。</span
-      >
+        >字节 {{ selectedByte }} 未匹配可靠字段，仅锁定该字节。</span>
     </div>
-    <div class="byte-candidates" role="status">
-      <template v-if="selectedByte != null">
+    <div v-if="selectedByte != null" class="byte-candidates" role="status">
         <strong
           >字节 {{ selectedByte }} 的字段候选（{{
             byteCandidates.length
@@ -1127,14 +1124,7 @@ watch(
               · 同等精度</span
             >
           </button>
-        </div> </template
-      ><template v-else
-        ><strong>自动定位与悬停预览</strong
-        ><span
-          >点击 Hex / ASCII
-          自动锁定最具体字段；悬停只预览，不翻页、不展开、不滚动。绿底为锁定，琥珀色为预览。</span
-        ></template
-      >
+        </div>
     </div>
     <FieldTooltip
       v-if="hoverSource"

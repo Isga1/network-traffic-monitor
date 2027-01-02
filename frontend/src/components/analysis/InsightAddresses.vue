@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import InfoHint from "@/components/common/InfoHint.vue";
 import { onUnmounted, ref } from "vue";
 import { fetchCaptureOptions } from "@/api/captures";
 import { querySignal } from "@/api/client";
@@ -57,12 +58,12 @@ function submit() {
     <strong>
       <Icon name="network" :size="16" />
       {{ active?.length ? "临时重算结果" : "按本机 IP 重算远端排行" }}
+      <InfoHint v-if="active !== undefined && indexReady" label="临时统计说明">请使用采集时的地址。仅重算当前范围内有逐包索引的报文，保留原始历史记录。</InfoHint>
       <span>已识别远端 {{ number(assigned) }} 包 · 未归属 {{ number(unassigned) }} 包</span>
     </strong>
     <p v-if="active === undefined">当前节点版本不支持临时重算，请更新 Agent 后再试。</p>
     <p v-else-if="!indexReady">逐包索引已不可用，仅凭协议汇总无法还原远端。请查看仍保留索引的批次或时间范围。</p>
     <template v-else>
-      <p>请确认地址与采集时一致。仅重算当前范围内有逐包索引的报文，不修改历史记录。</p>
       <div class="address-actions">
         <input v-model="input" aria-label="临时本机 IP" placeholder="本机 IPv4 或 IPv6，多个地址用逗号分隔"
           :disabled="reading || busy" @input="message = ''" />

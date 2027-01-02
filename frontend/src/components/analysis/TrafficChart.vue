@@ -468,7 +468,6 @@ function keyboard(event: KeyboardEvent) {
       :left="left" :right="right" :truncated="truncated" />
     <p v-if="brush && Number.isFinite(selected.start)" class="brush-summary">
       <span>{{ boundaryLabel(selected.start) }} 至 {{ boundaryLabel(selected.end) }} · {{ number(selectedSeconds) }} 秒</span>
-      <span class="muted">单击或拖动框选 · 滚轮缩放选区 · 拖动顶栏平移 · 双击全选</span>
     </p>
     <div v-if="active" class="chart-tooltip" aria-live="polite">
       <span>{{ date(active.bucket_start) }}</span><span v-if="active.state">{{
@@ -562,10 +561,6 @@ function keyboard(event: KeyboardEvent) {
 .brush-summary {
   font-size: 12px;
   font-variant-numeric: tabular-nums;
-  display: flex;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 6px;
 }
 @media (prefers-reduced-motion: no-preference) {
   .traffic-series { transition: d 220ms ease-out; }

@@ -1,8 +1,10 @@
 <script setup lang="ts">
+import InfoHint from "@/components/common/InfoHint.vue";
 import { computed, onMounted, onUnmounted, reactive, ref } from "vue";
 import { fetchCaptureJobs, fetchCaptureOptions, startCapture, stopCapture } from "@/api/captures";
 import { APIError } from "@/api/client";
 import { deleteNode, fetchNodes, nodePrefix, saveNodeInfo } from "@/api/nodes";
+import { nodeError } from "@/composables/useNodeStatus";
 import type { CaptureJob, CaptureOptions, NodeInfo, Page } from "@/types";
 import type { LocalIpMode } from "@/types/addresses";
 import { localIpPayload, localIpReason } from "@/utils/analysis/local-addresses";
@@ -290,9 +292,9 @@ onUnmounted(() => {
     <div class="panel-header">
       <div>
         <h2>
-          采集节点<span class="count-pill">{{ nodes.length }}</span>
+          采集节点<span v-if="nodes.length || (!busy && !error)" class="count-pill">{{ nodes.length }}</span>
+          <InfoHint label="采集节点说明">节点独立采集并在本机保存原包与分析结果。采集期间只显示任务状态。</InfoHint>
         </h2>
-        <p>每个节点独立采集、保存原包与分析结果</p>
       </div>
       <div class="inline-actions">
         <button class="button small" :disabled="busy" @click="refreshNodes">
@@ -377,12 +379,9 @@ onUnmounted(() => {
           }}</span
           ><span class="node-capability"
             >{{
-              node.health?.capture_ready
-                ? "采集就绪"
-                : node.error ||
-                  (node.reachability === "online"
-                    ? "采集工具或网卡待检查"
-                    : "节点暂不可用")
+              nodeError(node) || (node.reachability === "online"
+                ? node.health?.capture_ready ? "采集就绪" : "采集工具或网卡待检查"
+                : "")
             }}<small v-if="node.checked_at"
               >{{ date(node.checked_at) }} 检查</small
             ></span
@@ -396,15 +395,14 @@ onUnmounted(() => {
         </div>
       </article>
     </div>
-    <div v-if="!nodes.length" class="empty">
-      登记 Agent 的管理地址与独立令牌，开始远程采集。
+    <div v-if="!nodes.length && !busy && !error" class="empty">
+      暂无登记节点
     </div>
   </section>
   <section v-if="selected" class="panel capture-control">
     <div class="panel-header">
       <div>
         <h2>创建采集 · {{ currentNode?.name }}</h2>
-        <p>完成采集与解析后，可查看流、曲线、协议字段和捕获字节</p>
       </div>
       <span v-if="active" class="badge amber">该节点有进行中的任务</span>
     </div>
@@ -481,7 +479,6 @@ onUnmounted(() => {
     <div class="panel-header">
       <div>
         <h2>采集任务 · {{ currentNode?.name }}</h2>
-        <p>采集期间仅显示任务状态，原始数据在节点本地保存</p>
       </div>
       <button
         class="button small"

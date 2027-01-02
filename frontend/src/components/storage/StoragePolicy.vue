@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import InfoHint from "@/components/common/InfoHint.vue";
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { APIError, newRequestId, querySignal } from "@/api/client";
 import {
@@ -205,8 +206,7 @@ onUnmounted(() => {
   <section class="panel iteration-panel" aria-label="存储策略">
     <div class="panel-header">
       <div>
-        <h2>存储策略</h2>
-        <p>容量是硬限制，保留时间是清理目标。异常保护也计入原包配额。</p>
+        <h2>用量与配额<InfoHint label="存储配额说明">容量是硬限制，保留时间是清理目标。异常保护也计入原包配额。</InfoHint></h2>
       </div>
       <div class="iteration-actions">
         <button class="button small" :disabled="loading || busy" @click="load">刷新状态</button>
@@ -235,7 +235,7 @@ onUnmounted(() => {
           >
         </div>
         <div>
-          <small>逐包元数据及流</small
+          <small>逐包元数据及流<InfoHint label="元数据留存说明">留存跨度可能有缺口。软配额决定共享空间的回收偏好，仍有逐包引用的会话无法单独回收。</InfoHint></small
           ><strong>{{ capacityBytes(status.usage.metadata_bytes) }}</strong
           ><span>数据库主文件 {{ bytes(status.usage.database_bytes) }}</span>
         </div>
@@ -273,7 +273,6 @@ onUnmounted(() => {
             · 按历史平均密度和软配额预计 {{ retentionDuration(status.usage.retained_windows[key].estimated_seconds!) }}
           </template>
         </span>
-        <span>跨度可能有缺口。软配额是共享空间的回收偏好，会话仍有逐包引用时不能单独回收。</span>
       </div>
       <p v-if="status.watermarks" class="muted">
         L2 当前高水位 {{ bytes(status.watermarks.high_bytes) }}，低水位 {{ bytes(status.watermarks.low_bytes) }}，
@@ -286,7 +285,7 @@ onUnmounted(() => {
         节点启动以来 L2 回收 {{ status.reclamation.batches }} 批，释放 {{ bytes(status.reclamation.released_bytes) }}。
         <template v-if="status.reclamation.delete_ms">
           删除 P95 {{ status.reclamation.delete_ms.p95_ms }} ms，最长 {{ status.reclamation.delete_ms.max_ms }} ms，
-          回收吞吐量 {{ bytes(status.reclamation.bytes_per_second ?? 0) }}/秒。
+          回收吞吐量 {{ bytes(status.reclamation.bytes_per_second) }}/秒。
         </template>
         <template v-if="status.reclamation.rollback_ratio != null">
           超额回滚 {{ status.reclamation.rollbacks }} / {{ status.reclamation.attempts }} 次写入尝试
@@ -296,6 +295,7 @@ onUnmounted(() => {
       <div v-if="status.capacity?.layers" class="muted" role="status">
         <p>
           L2 总量 · {{ status.capacity.metadata_live ? "当前账本" : status.capacity.metadata_at ? "上次统计，仅供参考" : "等待校准" }}
+          <InfoHint label="容量分项说明">分项为同一时刻的快照，持续写入或回收时，合计可能与当前 L2 总量不同。</InfoHint>
           <template v-if="status.capacity.metadata_at">
             · {{ status.capacity.metadata_exact ? "精确页数" : "保守上界" }} · {{ date(status.capacity.metadata_at) }}
           </template>
@@ -309,7 +309,6 @@ onUnmounted(() => {
           <template v-if="layer.error"> · {{ layer.error.message }}</template>
           <template v-if="layer.retry_seconds"> · {{ layer.retry_seconds }} 秒后可重试</template>
         </p>
-        <p>分项为同一时刻的快照，持续写入或回收时，合计可能与当前 L2 总量不同。</p>
       </div>
       <p v-else-if="status.capacity" class="muted" role="status">
         容量统计 · {{ capacityLabels[status.capacity.state] }}

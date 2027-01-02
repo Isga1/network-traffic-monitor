@@ -1,7 +1,9 @@
-export function number(value: number): string {
+export function number(value: number | null | undefined): string {
+  if (value == null || !Number.isFinite(value)) return "—";
   return value.toLocaleString("zh-CN");
 }
-export function bytes(value: number): string {
+export function bytes(value: number | null | undefined): string {
+  if (value == null || !Number.isFinite(value)) return "—";
   const units = ["B", "KiB", "MiB", "GiB"];
   const index =
     value > 0 ? Math.min(3, Math.floor(Math.log(value) / Math.log(1024))) : 0;

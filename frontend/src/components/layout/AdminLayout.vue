@@ -28,11 +28,6 @@ const navItems = computed(() => [
 <template>
   <div class="admin-shell">
     <aside class="admin-rail panel" aria-label="后台配置导航">
-      <div class="rail-head">
-        <span class="rail-eyebrow">ADMIN WORKSPACE</span>
-        <strong>后台配置中心</strong>
-      </div>
-
       <nav class="rail-nav">
         <button
           v-for="item in navItems"
@@ -50,13 +45,6 @@ const navItems = computed(() => [
           <span v-if="'dot' in item && item.dot" class="status-dot" />
         </button>
       </nav>
-
-      <div class="rail-foot">
-        <RouterLink class="rail-back-btn" to="/">
-          <Icon name="arrow-left" :size="15" />
-          <span>返回节点卡片首页</span>
-        </RouterLink>
-      </div>
     </aside>
 
     <section class="admin-content">
@@ -83,25 +71,6 @@ const navItems = computed(() => [
   display: flex;
   flex-direction: column;
   gap: 17px;
-}
-
-.rail-head {
-  padding: 5px 10px 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.2);
-}
-
-.rail-eyebrow {
-  font-size: 11px;
-  letter-spacing: 1.3px;
-  opacity: 0.65;
-}
-
-.rail-head strong {
-  font-size: 17px;
-  font-weight: 700;
 }
 
 .rail-nav {
@@ -133,13 +102,13 @@ const navItems = computed(() => [
 }
 
 .rail-link.active {
-  background: linear-gradient(135deg, rgba(16, 185, 129, 0.22), rgba(16, 185, 129, 0.1));
+  background: var(--selected);
   color: #047857;
   font-weight: 600;
 }
 
 .dark .rail-link.active {
-  background: linear-gradient(135deg, rgba(16, 185, 129, 0.26), rgba(16, 185, 129, 0.12));
+  background: var(--selected);
   color: #34d399;
 }
 
@@ -152,29 +121,6 @@ const navItems = computed(() => [
   font-variant-numeric: tabular-nums;
 }
 
-.rail-foot {
-  padding-top: 12px;
-  border-top: 1px solid rgba(148, 163, 184, 0.2);
-}
-
-.rail-back-btn {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  height: 43px;
-  border-radius: 12px;
-  font-size: 15px;
-  font-weight: 500;
-  background: rgba(148, 163, 184, 0.12);
-  transition: background-color 0.15s ease;
-}
-
-.rail-back-btn:hover {
-  background: rgba(16, 185, 129, 0.15);
-}
-
 .admin-content { min-width: 0; }
 
 @media (max-width: 1024px) {
@@ -185,10 +131,6 @@ const navItems = computed(() => [
   .admin-rail {
     position: static;
     padding: 12px;
-  }
-  .rail-head,
-  .rail-foot {
-    display: none;
   }
   .rail-nav {
     display: grid;

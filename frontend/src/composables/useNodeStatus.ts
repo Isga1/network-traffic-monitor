@@ -10,17 +10,17 @@ import type { HistoryCapture, NodeInfo, Page } from "@/types";
 import type { JobListItem } from "@/types/monitor";
 import type { StorageStatus } from "@/types/storage";
 import { bytes } from "@/utils/format";
-import { nodeStates } from "@/utils/labels";
+import { monitorStates, nodeStates } from "@/utils/labels";
 import { usePolling } from "./usePolling";
 
 export const panelId = "local";
+export const localImport = { name: "tasks", query: { upload: "1" } };
 export const statusPrefix = (id: string) => id === panelId ? "" : nodePrefix(encodeURIComponent(id));
 
 type StorageSummary = Pick<StorageStatus, "policy" | "usage" | "disk">;
-type MonitorSummary = Pick<JobListItem, "status" | "source_label">;
 
 export interface NodeSnapshot {
-  monitor?: MonitorSummary;
+  monitor?: JobListItem;
   monitorError?: string;
   history?: Page<HistoryCapture>;
   storage?: StorageSummary;
@@ -28,10 +28,40 @@ export interface NodeSnapshot {
   storageError?: string;
 }
 
-export function diskStatus(disk: StorageSummary["disk"]) {
-  if (!disk.safe) return "空间不足";
-  if (disk.resume_safe === false) return "未达恢复线";
-  return "水位正常";
+export function diskPercent(disk?: StorageSummary["disk"]) {
+  const ratio = disk?.free_ratio;
+  return ratio != null && Number.isFinite(ratio) && ratio >= 0 && ratio <= 1 ? ((1 - ratio) * 100).toFixed(1) + "%" : null;
+}
+
+export function diskWarning(disk?: StorageSummary["disk"]) {
+  if (disk?.safe === false) return "空间不足";
+  if (disk?.resume_safe === false) return "未达恢复线";
+}
+
+export function captureStatus(ready: boolean | undefined, snapshot?: NodeSnapshot) {
+  if (!snapshot) return "正在读取采集状态…";
+  if (snapshot.monitorError) return "监控状态暂不可用";
+  const status = snapshot.monitor?.status;
+  if (status === "running") return "持续监控中";
+  if (status) return "监控" + monitorStates[status];
+  if (ready == null) return "采集能力未知";
+  return ready ? "采集就绪" : "采集未就绪";
+}
+
+export function batchLabel(batch: HistoryCapture) {
+  if (batch.analysis_kind !== "monitor") return "批次总量";
+  return batch.count_basis === "cumulative_published_segments" ? "监控累计" : "监控可查量";
+}
+
+export function nodeError(node: NodeInfo) {
+  const { health } = node;
+  const errors = [
+    node.error,
+    health?.analysis_ready === false && (health.tshark?.message || "解析引擎未就绪"),
+    health?.capture_error,
+    health?.dumpcap?.available === false && (health.dumpcap.message || "dumpcap 未就绪"),
+  ].filter(Boolean);
+  return [...new Set(errors)].join(" · ");
 }
 
 export function describeNode(node: NodeInfo) {
@@ -39,6 +69,8 @@ export function describeNode(node: NodeInfo) {
   const health = node.health;
   const limit = isLocal ? health?.limits?.max_upload_bytes : health?.limits?.capture_max_bytes;
   const address = node.base_url || "—";
+  const status = nodeStates[node.reachability] || "未知";
+  const unavailable = ["timeout", "unauthorized", "invalid"].includes(node.reachability);
   let addressLabel = address;
   if (isLocal) addressLabel = "Panel 本地工作区";
   else if (node.transport === "wss") addressLabel = "WSS 主动隧道";
@@ -50,14 +82,14 @@ export function describeNode(node: NodeInfo) {
     transportLabel: isLocal ? "LOCAL" : node.transport === "wss" ? "WSS" :
       address.startsWith("https:") ? "HTTPS" : "HTTP",
     online: node.reachability === "online",
-    status: nodeStates[node.reachability] || "未知",
+    status: unavailable ? "离线 · " + status : status,
     checkedAt: isLocal ? null : node.checked_at,
     versionLabel: isLocal ? `v${__MONITOR_VERSION__}` : node.agent_version ? `v${node.agent_version}` : "Agent",
-    analysisReady: !!health?.analysis_ready,
-    captureReady: !!health?.capture_ready,
+    analysisReady: health?.analysis_ready,
+    captureReady: health?.capture_ready,
     tsharkVersion: health?.tshark?.version,
-    maxBytesLabel: limit ? bytes(limit) : "—",
-    error: node.error || (health && !health.analysis_ready ? health.tshark?.message || "解析引擎未就绪" : null),
+    maxBytesLabel: bytes(limit),
+    error: nodeError(node),
   };
 }
 
@@ -74,13 +106,17 @@ async function readSnapshot(id: string, detail: boolean, signal: AbortSignal): P
     id === panelId ? undefined : fetchMonitorJobs(root, 5, options),
   ]);
   const snapshot: NodeSnapshot = {};
-  if (history.status === "fulfilled") snapshot.history = history.value;
-  else snapshot.historyError = message(history.reason);
+  if (history.status === "rejected") snapshot.historyError = message(history.reason);
+  else if (Array.isArray(history.value?.items)) snapshot.history = history.value;
+  else snapshot.historyError = "未返回批次列表";
   if (storage.status === "fulfilled") snapshot.storage = storage.value;
   else snapshot.storageError = message(storage.reason);
-  if (monitors.status === "fulfilled") {
-    snapshot.monitor = monitors.value?.items.find(item => ["running", "paused", "queued", "stopping"].includes(item.status));
-  } else snapshot.monitorError = message(monitors.reason);
+  if (monitors.status === "rejected") snapshot.monitorError = message(monitors.reason);
+  else if (id !== panelId) {
+    if (Array.isArray(monitors.value?.items)) {
+      snapshot.monitor = monitors.value.items.find(item => ["running", "paused", "queued", "stopping"].includes(item.status));
+    } else snapshot.monitorError = "未返回监控任务列表";
+  }
   return snapshot;
 }
 
@@ -89,6 +125,7 @@ export function useNodeStatus(nodeId: Ref<string>, showSnapshot: Ref<boolean>) {
   const selected = computed(() => nodes.value.find(node => node.node_id === nodeId.value));
   const snapshots = shallowReactive(new Map<string, NodeSnapshot>());
   const visibility = useDocumentVisibility();
+  const registryLoaded = ref(false);
   const busy = ref(false);
   const error = ref("");
   let active: AbortController | undefined;
@@ -107,12 +144,14 @@ export function useNodeStatus(nodeId: Ref<string>, showSnapshot: Ref<boolean>) {
       const errors: string[] = [];
       if (health.status === "fulfilled") {
         items.push({
-          node_id: panelId, name: "本地观测节点", base_url: "", reachability: "online",
-          checked_at: new Date().toISOString(), health: health.value, error: null,
+          node_id: panelId, name: "本地面板", base_url: "", reachability: "online",
+          checked_at: null, health: health.value, error: null,
         });
       } else errors.push("本地面板连接失败，" + message(health.reason));
-      if (registry.status === "fulfilled") items.push(...registry.value.items);
-      else errors.push("节点列表读取失败，" + message(registry.reason));
+      registryLoaded.value = registry.status === "fulfilled" && Array.isArray(registry.value?.items);
+      if (registry.status === "rejected") errors.push("节点列表读取失败，" + message(registry.reason));
+      else if (registryLoaded.value) items.push(...registry.value.items);
+      else errors.push("节点列表读取失败，未返回节点列表");
       error.value = errors.join("。");
       nodes.value = items;
       const online = new Set(items.filter(node => node.reachability === "online").map(node => node.node_id));
@@ -151,5 +190,5 @@ export function useNodeStatus(nodeId: Ref<string>, showSnapshot: Ref<boolean>) {
     });
   }, { immediate: true });
 
-  return { nodes, selected, snapshots, error, busy, refresh };
+  return { nodes, selected, registryLoaded, snapshots, error, busy, refresh };
 }

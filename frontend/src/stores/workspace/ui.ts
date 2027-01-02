@@ -50,7 +50,6 @@ export function createUi(ctx: WorkspaceContext, route: RouteLocationNormalizedLo
         : "离线流量分析"
       : route.meta.title,
   );
-  const pageDescription = computed(() => route.meta.description);
 
   function openIps() {
     ipOpened.value = true;
@@ -113,7 +112,6 @@ export function createUi(ctx: WorkspaceContext, route: RouteLocationNormalizedLo
     addressEditor,
     packetFlowId,
     pageTitle,
-    pageDescription,
     openIps,
     drillIp,
     showEvidence,

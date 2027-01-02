@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import InfoHint from "@/components/common/InfoHint.vue";
 import { computed, onMounted, reactive, ref } from "vue";
 import { APIError } from "@/api/client";
 import {
@@ -116,14 +117,14 @@ onMounted(async () => { await Promise.all([load(), loadPresets()]); });
 </script>
 <template>
   <section class="panel detection-rules">
-    <div class="panel-header"><div><h2>异常检测策略</h2><p>以报文时间和特征覆盖评估实时任务与离线批次。</p></div></div>
+    <div class="panel-header"><h2>异常检测策略<InfoHint label="检测策略说明">以报文时间和特征覆盖评估实时任务与离线批次。预设参数可用历史回测校核。</InfoHint></h2></div>
     <div v-if="presets.length" class="iteration-toolbar">
       <label>场景预设 <select v-model="preset" aria-label="场景预设">
         <option value="">选择场景</option>
         <option v-for="entry in presets" :key="entry.id" :value="entry.id">{{ entry.name }}</option>
       </select></label>
       <button class="button small" :disabled="busy || !selected" @click="applyPreset">应用预设</button>
-      <span v-if="selected" class="muted">{{ selected.rules.length }} 条规则 · 起始参数，可用历史回测校核。</span>
+      <span v-if="selected" class="muted">{{ selected.rules.length }} 条规则</span>
     </div>
     <form class="rule-form" @submit.prevent="save">
       <div class="flow-filters">
